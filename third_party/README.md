@@ -64,6 +64,8 @@ From https://github.com/bee-san/Rubi_for_vita, commit `297530cc239cadfd328e064fa
 | `src/app/text_entry.c`, `text_entry.h` | `settings/search.c` (the system keyboard's dialog and its UTF-16 conversion) | the keyboard's type, options, password mode and a byte bound; every buffer wiped |
 | `src/app/shell_hold.c`, `shell_hold.h` | `settings/install.c` (`lock()`: `sceShellUtilLock` of the PS button and the power-off menu, `sceKernelPowerTick`) | a module of its own |
 | `src/app/applog.c`, `applog.h` | `settings/applog.c` | the app's private `log.txt`, the local time on each line, a rotation at 1 MiB; no batches |
+| `src/app/no_net.c` (the build with no engine) | `settings/no_net.c` (newlib's three SceNet calls defined to fail, so that an app with no network imports no SceNet) | the comment |
+| `tools/check_app_imports.py` | `tools/check_offline_imports.py` (the import stub sections read from the ELF) | the engine's network libraries allowed, and required with the rslib engine |
 | `host/tests/test_tmpdir.h` | `host/tests/test_tmpdir.h` | names |
 | `host/tests/stubs/` | `host/tests/settings_stubs/` and `host/tests/vita_stubs/` (the SDK's boundary: libvita2d's drawing calls, the keyboard, the controls, `sceIo`) | one SDK for every test: POSIX threads behind the SDK's threads, memory blocks, the PS button lock, scripted keyboard replies, the faults a test asks for |
 

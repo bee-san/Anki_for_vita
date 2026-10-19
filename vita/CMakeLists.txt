@@ -50,7 +50,7 @@ if(AFV_ENGINE STREQUAL rslib)
   if(NOT EXISTS "${AFV_RSLIB_VITA_LIB}")
     message(FATAL_ERROR "AFV_ENGINE=rslib needs AFV_RSLIB_VITA_LIB: the bridge's libafv_rslib.a for the Vita")
   endif()
-  list(REMOVE_ITEM AFV_APP_SRC ${AFV_ROOT}/src/app/engine_none.c)
+  list(REMOVE_ITEM AFV_APP_SRC ${AFV_ROOT}/src/app/engine_none.c ${AFV_ROOT}/src/app/no_net.c)
   set(AFV_ENGINE_SRC ${AFV_ROOT}/src/core/engine.c ${AFV_ROOT}/src/core/store_rslib.c ${AFV_ROOT}/src/core/inbox.c
     ${AFV_ROOT}/src/core/names.c ${AFV_ROOT}/src/core/jstream.c ${AFV_ROOT}/src/core/fs.c
     ${AFV_ROOT}/src/index/afv_index.c ${AFV_ROOT}/src/index/afv_index_lookup.c ${AFV_ROOT}/src/index/afv_sha256.c

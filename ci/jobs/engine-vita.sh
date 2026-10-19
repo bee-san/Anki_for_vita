@@ -14,4 +14,4 @@ export WORK=$T/rslib-vita
 echo "== the bridge (Vita staticlib, vita-z)"
 bash engine/rslib/build.sh setup vita
 echo "== the engine for the Vita"
-bash vita/build.sh "$WORK/vita/vita-z/libafv_rslib.a" "$T/engine-vita"
+bash vita/build.sh "$WORK/target-vita/armv7-sony-vita-newlibeabihf/vita-z/libafv_rslib.a" "$T/engine-vita"

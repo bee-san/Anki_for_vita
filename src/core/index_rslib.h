@@ -21,11 +21,12 @@ typedef struct {
     int64_t keys;  /* their keys, summed */
 } AfvIndexRun;
 
-/* Every client's index. mod_ms: the collection's col.mod (rsl_collection_info); now_ms: the time.
- * The arena's free space is the builder's memory (a build that does not fit reads the notes again,
- * a range of keys a pass). 0, or < 0 when the walk failed (the bridge, the card); a client's request
- * that is not valid is skipped and logged. */
+/* Every client's index. mod_ms: the collection's col.mod (rsl_collection_info); now_ms: the time;
+ * notes: the collection's notes (rsl_get_counts). The builder gets the memory one pass needs for that
+ * many notes (afv_index_mem_for), or the arena's free space when that is less (a build that does not
+ * fit reads the notes again, a range of keys a pass). 0, or < 0 when the walk failed (the bridge, the
+ * card); a client's request that is not valid is skipped and logged. */
 int afv_index_rslib(rsl_ctx *ctx, const AfvFs *fs, const char *root, AfvArena *a, int64_t mod_ms, int64_t now_ms,
-                    void (*log)(void *ud, const char *line), void *log_ud, AfvIndexRun *run);
+                    int64_t notes, void (*log)(void *ud, const char *line), void *log_ud, AfvIndexRun *run);
 
 #endif

@@ -103,12 +103,29 @@ inbox (step 2).
 | `HEADROOM`, within the arena | 9.25 MiB | One media file (≤ 8 MiB, read whole to compare and add), one definition (≤ 256 KiB) and 1 MiB for the duplicate pass and a result. |
 | The bridge's heap (newlib's malloc), beside the arena | about 8 MiB at 50,000 notes (`AFV_BRIDGE_HEAP_ESTIMATE`) | Host-measured at 7.56 MiB at 50,000 notes with `sqlite_cache_kib` 2048 and `sqlite_soft_heap_kib` 4096 (the bridge's `vita-abi2/README.txt`, `engine/rslib/tests/ram.sh`). |
 | SceNet's pool | 256 KiB, static | `src/vita/vita_net.h`: the bridge's Vita driver's value [estimate: not measured on a console]. |
-| The index build | the arena's free part | A build that does not fit takes more passes (a range of keys a pass). |
+| The index build | what one pass needs for the collection's notes (`afv_index_mem_for`), within the arena | A build that does not fit takes more passes (a range of keys a pass). |
 
 These figures add to about 20.3 MiB: the 12 MiB arena, the 8 MiB bridge heap and the 256 KiB SceNet pool.
 That is under AGENTS.md's 64 MiB for a sync of 50,000 notes and 20 MB of media [estimate: the sum of the
 figures above, not measured together on a console]. The app's own heap and stacks are the app's
 (`feat/app-ui`).
+
+**Host-measured** (`tests/engine/measure.sh`, x86-64, loopback, CI's container, the 2026-10-19 run). The
+desktop had 50,000 notes and 20 MB of media in 340 files. The Vita took an inbox of 200 notes, 100 of them
+with a 100 KB file, and an index request. Each figure is the call's own peak:
+
+| Call | Time | Arena | Bridge heap (Rust) | All malloc'd bytes | Peak RSS |
+| --- | --- | --- | --- | --- | --- |
+| The full download with media, the inbox, the send, the index | 10.0 s | 481,617 B | 6,048,569 B | 11,404,136 B | 32,648 KiB |
+| A normal sync with 20 new desktop notes, and the index | 0.32 s | 432,304 B | 1,952,020 B | 7,845,072 B | 25,212 KiB |
+
+"All malloc'd bytes" is what `engine/rslib/driver/heapcount.so` counted: the bridge's Rust, SQLite, zstd,
+rustls and libc. RSS also counts the binary's pages and the stacks.
+
+**The Vita build** (CI's engine-vita job, VitaSDK 2026.08, `-Os`, before `--gc-sections`):
+- the C layer's objects, the index included, are 40,989 B of text;
+- the smoke SELF with the bridge is `eboot.bin` 2,893,786 B;
+- its static memory is 13,149,588 B of bss: the 12 MiB arena, the 256 KiB SceNet pool and the bridge's own.
 
 ## Caps
 

@@ -781,8 +781,10 @@ int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
         int64_t mod_ms = 0, usn = 0;
         if (ui && ui->progress)
             ui->progress(ui->ud, AFV_SYNC_STAGE_INDEX, 0, 0);
-        if (rsl_collection_info(ctx, &mod_ms, &usn) == RSL_OK &&
-            !afv_index_rslib(ctx, P.fs, P.root, a, mod_ms, now_s() * 1000, log_cb, NULL, &ir) && ir.requests)
+        rsl_counts c;
+        memset(&c, 0, sizeof(c));
+        if (rsl_collection_info(ctx, &mod_ms, &usn) == RSL_OK && rsl_get_counts(ctx, &c) == RSL_OK &&
+            !afv_index_rslib(ctx, P.fs, P.root, a, mod_ms, now_s() * 1000, c.notes, log_cb, NULL, &ir) && ir.requests)
             r->index_keys = ir.keys;
     }
     goto done;

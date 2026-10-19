@@ -286,6 +286,16 @@ def scenario_accounts(srv, work):
     check(v.cli("trust", v.roots_sha())["rc"] == 0 and v.sync()["exit"] in (0, 3), "confirmed again: the sync connects")
     check(v.cli("trust", "off")["rc"] == 0 and v.sync()["rc"] == -122, "pin off: the server's CA is not trusted")
     check(v.cli("trust", v.roots_sha())["rc"] == 0, "pin on again")
+    # mutant M17: a trust change compares the file with the SHA-256 the user confirmed
+    before = v.account().get("roots_sha256")
+    check(v.cli("trust", "0" * 64)["rc"] == -122 and v.account().get("roots_sha256") == before,
+          "trust with another SHA-256 than the file's is refused, the pin unchanged")
+    # mutant M16: a pinned sign-in to AnkiWeb is refused before any network call (--no-net: the network
+    # never starts, so a regression shows as -121, not as a call to AnkiWeb)
+    r = v.cli("sign-in", "--server", "https://sync.ankiweb.net/", "--user", "u", "--trust-roots", v.roots_sha(), "--no-net",
+              password="x")
+    check(r["exit"] == 1 and r["rc"] == -122, "a pinned sign-in to AnkiWeb is refused before the network (%s)" % r)
+    check(v.account().get("roots_host") == "localhost", "the refused AnkiWeb sign-in left the account alone")
     check(srv.password not in json.dumps(acc), "the password is not stored")
     st = v.status()
     check(st.get("signed_in") is True and st.get("server") == "localhost", "status.json: signed in, the server by host only")
@@ -301,8 +311,11 @@ def scenario_accounts(srv, work):
     check(v.status().get("signed_in") is False, "status.json: signed out after a refused host key")
     check("sign in" in r.get("message", "").lower(), "the message asks to sign in again")
     check(v.sign_in()["exit"] == 0, "sign-in again")
+    with open(v.path("private", "account.json.tmp"), "w") as f:  # (mutant M03b: a leftover copy)
+        f.write("{")
     r = v.cli("sign-out")
     check(r["exit"] == 0 and not os.path.exists(v.path("private", "account.json")), "sign-out removes account.json")
+    check(not any(n.startswith("account.json") for n in os.listdir(v.path("private"))), "sign-out removes every account.json* copy")
     check(v.status().get("signed_in") is False and v.status().get("last_result") == "none", "status.json: signed out, last_result none")
     no_secrets(v, "accounts")
 
@@ -420,6 +433,10 @@ def scenario_main(srv, work):
         check(json.loads(f.read()) == {"v": 1, "app": "Anki for Vita", "app_version": "0.1.0", "interfaces": [1]},
               "interface.json")
     check_index(srv, v, "main", [("猫", "ねこ", "pair"), ("犬", "いぬ", "pair"), ("山", "やま", "pair"), ("馬", "うま", "none")])
+    m0 = os.stat(v.path("index", "rubi.idx")).st_mtime_ns
+    r = v.sync()
+    check(r["exit"] == 0 and os.stat(v.path("index", "rubi.idx")).st_mtime_ns == m0,
+          "a sync that changed nothing leaves the index file as it is (N6; %s)" % r.get("message"))
     # 3. the desktop has exactly the right notes
     srv.ref(desk, "sync")
     d = json.loads(srv.ref(desk, "dump"))
@@ -513,7 +530,10 @@ def scenario_concurrent(srv, v, desk):
     for i in range(60):
         v.inbox("rubi", "c%02d" % i, {"notetype": {"name": "Basic"}, "fields": {"Front": "並%d" % i, "Back": "x"}})
     env = dict(os.environ)
-    p = run([AFV_SYNC, "--root", v.root, "sync", "--hammer"], env=env, ok=(0, 1, 3))
+    p = run([AFV_SYNC, "--root", v.root, "sync", "--hammer", "--progress-log"], env=env, ok=(0, 1, 3))
+    prog = [l.split() for l in p.stderr.decode().splitlines() if l.startswith("progress 3 ")]  # (stage 3: INBOX)
+    check(len(prog) >= 60 and prog[-1][2] == "60" and prog[-1][3] == "60",
+          "concurrent: the inbox step reports each of its 60 notes (%s)" % (prog[-1] if prog else None))
     lines = p.stdout.decode().strip().splitlines()
     r = json.loads(lines[0]) if lines else {}
     h = json.loads(lines[1]).get("hammer", {}) if len(lines) > 1 else {}

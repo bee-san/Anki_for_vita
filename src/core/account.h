@@ -65,5 +65,9 @@ int afv_endpoint_ok(const char *e);
 /* e with its host lower-cased into out (the form the account stores): 0, or AFV_E_PARSE when e is not
  * an endpoint or out too small. */
 int afv_endpoint_lower(const char *e, char *out, size_t cap);
+/* A server moved the account (a sync's new endpoint): acc takes it, lower-cased, and loses its
+ * extra-roots pin when the new host is not the pinned one. 0 nothing to change (none, or the same),
+ * 1 changed on the same host, 2 changed to another host, AFV_E_PARSE not of the grammar (acc as it was). */
+int afv_account_follow(AfvAccount *acc, const char *new_endpoint);
 
 #endif

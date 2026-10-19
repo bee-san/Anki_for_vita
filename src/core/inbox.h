@@ -47,6 +47,8 @@ typedef struct {
     void *log_ud;
     int (*stopped)(void *ud);
     void *stop_ud;
+    void (*progress)(void *ud, int done); /* after each note's result (may be NULL) */
+    void *progress_ud;
 } AfvInboxEnv;
 
 /* Every client's inbox into the collection, results to the outbox. 0, or < 0 (a store or file

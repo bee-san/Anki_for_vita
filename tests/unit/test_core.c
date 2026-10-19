@@ -1284,6 +1284,20 @@ static void test_account(void)
         acc_set(&a, "https://evil.example\\@sync.ankiweb.net/", USER, HKEY);
         CHECK(afv_account_write(&afs, aroot, &a) == AFV_E_PARSE);
     }
+    /* a server's new endpoint (mutant M13): the pin goes when the host changes, stays on the same host */
+    {
+        AfvAccount m;
+        acc_set(&m, "https://anki.example.net/", USER, HKEY);
+        memset(m.roots_sha256, 'a', 64);
+        snprintf(m.roots_host, sizeof(m.roots_host), "anki.example.net");
+        CHECK(afv_account_follow(&m, "https://anki.example.net/") == 0 && m.roots_sha256[0]);
+        CHECK(afv_account_follow(&m, "https://ANKI.example.net/sync/") == 1 && m.roots_sha256[0] &&
+              !strcmp(m.endpoint, "https://anki.example.net/sync/"));
+        CHECK(afv_account_follow(&m, "https://evil\\@anki.example.net/") == AFV_E_PARSE &&
+              !strcmp(m.endpoint, "https://anki.example.net/sync/"));
+        CHECK(afv_account_follow(&m, "https://other.example.net/") == 2 && !m.roots_sha256[0] && !m.roots_host[0] &&
+              !strcmp(m.endpoint, "https://other.example.net/"));
+    }
     /* the host name: never a path, a port, a user name or a password */
     {
         static const char *const cases[][2] = {

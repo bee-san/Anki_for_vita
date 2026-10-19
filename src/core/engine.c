@@ -589,6 +589,20 @@ static int sign_in(AfvArena *a, const char *endpoint, const char *user, const ch
 
 /* ---------------- one sync ---------------- */
 
+/* The inbox step's progress, a note at a time (audit-afv-deep F8). */
+typedef struct {
+    const AfvSyncUi *ui;
+    int total;
+} InboxProg;
+
+static void inbox_progress(void *ud, int done)
+{
+    InboxProg *ip = (InboxProg *)ud;
+    if (ip->ui && ip->ui->progress)
+        ip->ui->progress(ip->ui->ud, AFV_SYNC_STAGE_INBOX, (uint64_t)done,
+                         (uint64_t)(done > ip->total ? done : ip->total));
+}
+
 /* The sentence for an inbox step that stopped on a problem that is not a note's (audit-afv-deep F4). */
 static void inbox_sentence(int rc, char *msg, size_t cap)
 {
@@ -634,6 +648,7 @@ static int sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r
     rsl_sync_out out;
     Prog pr = {ui, AFV_SYNC_STAGE_SYNC};
     int rc, rr = RSL_OK, synced = 0, opened = 0, pending = 0, uploaded = 0;
+    InboxProg iprog;
     int64_t mod_before = 0, usn_before = 0;
     int64_t last_sync, col_mod = 0, col_usn = 0;
     memset(r, 0, sizeof(*r));
@@ -650,6 +665,10 @@ static int sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r
     env.log = log_cb;
     env.stopped = stop_check;
     env.stop_ud = (void *)ui;
+    iprog.ui = ui;
+    iprog.total = 0;
+    env.progress = inbox_progress;
+    env.progress_ud = &iprog;
     if (afv_arena_free(a) < ARENA_BYTES) {
         afv_snprintf(r->message, sizeof(r->message), "Not enough memory to sync.");
         return r->rc = AFV_E_OOM;
@@ -700,23 +719,20 @@ static int sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r
     memset(&out, 0, sizeof(out));
     rsl_collection_info(ctx, &mod_before, &usn_before);
     rr = rsl_sync(ctx, &auth, mode == AFV_SYNC_NORMAL ? RSL_SYNC_MEDIA : 0, &out, on_progress, &pr);
-    if (rr == RSL_OK && out.new_endpoint[0] && afv_endpoint_lower(out.new_endpoint, out.new_endpoint, sizeof(out.new_endpoint))) {
-        out.new_endpoint[0] = '\0'; /* (not an address of the app's grammar: the old one stays) */
-        elog("account: the server's new address is not one the app takes: the old one stays");
-    }
-    if (rr == RSL_OK && out.new_endpoint[0]) { /* the server moved the account: kept */
-        char nh[AFV_ENDPOINT_MAX];
-        afv_endpoint_host(out.new_endpoint, nh, sizeof(nh));
-        if (acc.roots_sha256[0] && strcmp(nh, acc.roots_host)) { /* (the pin is for one host only) */
-            acc.roots_sha256[0] = acc.roots_host[0] = '\0';
-            elog("account: the account moved to another host: its extra certificate is no longer trusted");
+    if (rr == RSL_OK && out.new_endpoint[0]) { /* the server moved the account (account.c: the grammar, the pin) */
+        int had_pin = acc.roots_sha256[0] != '\0';
+        int moved = afv_account_follow(&acc, out.new_endpoint);
+        if (moved < 0) {
+            elog("account: the server's new address is not one the app takes: the old one stays");
+        } else if (moved) {
+            auth.endpoint = acc.endpoint;
+            if (had_pin && !acc.roots_sha256[0])
+                elog("account: the account moved to another host: its extra certificate is no longer trusted");
+            if (account_write(&acc))
+                elog("account: the new endpoint could not be saved");
+            else
+                elog("account: the server moved the account to a new endpoint");
         }
-        afv_snprintf(acc.endpoint, sizeof(acc.endpoint), "%s", out.new_endpoint);
-        auth.endpoint = acc.endpoint;
-        if (account_write(&acc))
-            elog("account: the new endpoint could not be saved");
-        else
-            elog("account: the server moved the account to a new endpoint");
     }
     if (rr != RSL_OK) {
         rc = map_rc(rr);
@@ -744,8 +760,9 @@ static int sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r
                  * first, and the upload sends it. upload_ok above is the server's answer for the
                  * collection as it was before the inbox, so the inbox never makes an upload possible
                  * that was not (an empty Vita over the server's collection stays refused). */
+                afv_inbox_pending(&env, a, &iprog.total, NULL);
                 if (ui && ui->progress)
-                    ui->progress(ui->ud, AFV_SYNC_STAGE_INBOX, 0, 0);
+                    ui->progress(ui->ud, AFV_SYNC_STAGE_INBOX, 0, (uint64_t)iprog.total);
                 if ((rc = afv_inbox_add(&env, a, &k))) {
                     inbox_sentence(rc, r->message, sizeof(r->message));
                     goto done;
@@ -784,8 +801,9 @@ static int sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r
      * normal sync sends what it changed (col.mod moved). */
     if (synced && !uploaded) { /* (a chosen upload took the inbox before it, and sent it) */
         int64_t mod1 = 0;
+        afv_inbox_pending(&env, a, &iprog.total, NULL);
         if (ui && ui->progress)
-            ui->progress(ui->ud, AFV_SYNC_STAGE_INBOX, 0, 0);
+            ui->progress(ui->ud, AFV_SYNC_STAGE_INBOX, 0, (uint64_t)iprog.total);
         if ((rr = rsl_collection_info(ctx, &col_mod, &col_usn)) != RSL_OK) {
             rc = map_rc(rr);
             goto bridge_error;

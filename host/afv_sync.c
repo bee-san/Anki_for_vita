@@ -65,15 +65,26 @@ static void tool_log(void *ud, const char *line)
     }
 }
 
+/* --no-net: the network never starts (a test can then show that a refusal comes before it) */
+static int no_net(void *ud)
+{
+    (void)ud;
+    return -1;
+}
+
 static int64_t tool_time(void *ud)
 {
     (void)ud;
     return (int64_t)time(NULL);
 }
 
+static int progress_log;
+
 static void tool_progress(void *ud, int stage, uint64_t done, uint64_t total)
 {
-    (void)ud, (void)stage, (void)done, (void)total;
+    (void)ud;
+    if (progress_log)
+        fprintf(stderr, "progress %d %llu %llu\n", stage, (unsigned long long)done, (unsigned long long)total);
     if (hammer_on) { /* (inside the sync: both must be refused) */
         if (afv_sync_sign_out() == AFV_E_BUSY)
             hammer_busy++;
@@ -161,6 +172,9 @@ int main(int argc, char **argv)
     p.fs = &fs;
     p.log = tool_log;
     p.unix_time = tool_time;
+    if (has_arg(argc, argv, "--no-net"))
+        p.net_start = no_net;
+    progress_log = has_arg(argc, argv, "--progress-log");
     if ((rc = afv_engine_start(&p))) {
         fprintf(stderr, "afv-sync: cannot write %s/interface.json (%d)\n", root, rc);
         return 1;

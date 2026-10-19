@@ -1258,6 +1258,8 @@ static int process(Batch *b)
         case S_DUPLICATE: b->k->duplicate++; break;
         default: b->k->rejected++; break;
         }
+        if (b->env->progress) /* (audit-afv-deep F8: a page that moves while the inbox is taken) */
+            b->env->progress(b->env->progress_ud, b->k->added + b->k->exists + b->k->duplicate + b->k->rejected);
         if ((nt->status == S_DUPLICATE || nt->status == S_REJECTED) && !nt->report_failed) /* final, reported */
             remove_note(b->env, b->a, nt);
     }

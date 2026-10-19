@@ -111,9 +111,9 @@ const GUID_MAX: usize = 64;
 const TICK: Duration = Duration::from_millis(100);
 
 #[cfg(not(feature = "insecure-http"))]
-const VERSION: &CStr = c"afv_rslib 0.2.0 (rslib 26.09.3 29bb700b)";
+const VERSION: &CStr = c"afv_rslib 0.2.1 (rslib 26.09.3 29bb700b)";
 #[cfg(feature = "insecure-http")]
-const VERSION: &CStr = c"afv_rslib 0.2.0 (rslib 26.09.3 29bb700b) +insecure-http";
+const VERSION: &CStr = c"afv_rslib 0.2.1 (rslib 26.09.3 29bb700b) +insecure-http";
 
 /// A marker that only an insecure-http build has: CI's Vita check looks for its text.
 #[cfg(feature = "insecure-http")]
@@ -129,6 +129,197 @@ pub struct RslConfig {
     io_timeout_secs: u32,
     sqlite_cache_kib: u32,
     sqlite_soft_heap_kib: u32,
+    // since 0.2.1: a caller built with the 0.2.0 header passes a smaller size, and has none
+    extra_ca_host: *const c_char,
+}
+
+/// sizeof(rsl_config) in afv_rslib 0.2.0, before extra_ca_host
+const CONFIG_SIZE_0_2_0: usize = std::mem::offset_of!(RslConfig, extra_ca_host);
+
+/// rsl_config's fields, read only as far as the caller's `size` says it has them.
+#[derive(Default)]
+struct Cfg<'a> {
+    flags: u32,
+    extra_ca_pem: Option<&'a str>,
+    io_timeout_secs: u32,
+    sqlite_cache_kib: u32,
+    sqlite_soft_heap_kib: u32,
+    extra_ca_host: Option<&'a str>,
+}
+
+unsafe fn read_config<'a>(p: *const RslConfig) -> R<Cfg<'a>> {
+    use std::ptr::addr_of;
+    if p.is_null() {
+        return Ok(Cfg::default());
+    }
+    let size = addr_of!((*p).size).read_unaligned() as usize;
+    if size < CONFIG_SIZE_0_2_0 {
+        return fail(RSL_E_ARG, "config: size");
+    }
+    let host = if size >= std::mem::size_of::<RslConfig>() {
+        opt_cstr(addr_of!((*p).extra_ca_host).read_unaligned(), "extra_ca_host")?
+    } else {
+        None
+    };
+    Ok(Cfg {
+        flags: addr_of!((*p).flags).read_unaligned(),
+        extra_ca_pem: opt_cstr(addr_of!((*p).extra_ca_pem).read_unaligned(), "extra_ca_pem")?,
+        io_timeout_secs: addr_of!((*p).io_timeout_secs).read_unaligned(),
+        sqlite_cache_kib: addr_of!((*p).sqlite_cache_kib).read_unaligned(),
+        sqlite_soft_heap_kib: addr_of!((*p).sqlite_soft_heap_kib).read_unaligned(),
+        extra_ca_host: host.filter(|h| !h.is_empty()),
+    })
+}
+
+/// Which servers the extra roots (rsl_config.extra_ca_pem) may vouch for. AGENTS.md: a self-hosted
+/// server's CA is used for that server's host name only, never for ankiweb.net or any host under
+/// it, and it does not carry over to a host the server redirects to. The bridge checks it on every
+/// connection (HostScopedVerifier), so a redirect followed inside one call (rslib follows a 308 at
+/// /sync/meta itself) never reaches another host with the extra roots.
+#[derive(Debug, Clone, PartialEq)]
+enum CaScope {
+    /// one DNS name: lower case, without a trailing dot
+    Host(String),
+    /// one IP address
+    Ip(std::net::IpAddr),
+    /// no extra_ca_host (a caller of the 0.2.0 struct, or a test): every host but AnkiWeb's
+    Any,
+}
+
+fn dns_norm(name: &str) -> String {
+    name.trim_end_matches('.').to_ascii_lowercase()
+}
+
+fn is_ankiweb(dns: &str) -> bool {
+    dns == "ankiweb.net" || dns.ends_with(".ankiweb.net")
+}
+
+/// rsl_config.extra_ca_host as a scope: an IP address (IPv6 with or without brackets), else a DNS
+/// name of letters, digits, '-' and '.'. RSL_E_ARG for anything else and for an AnkiWeb name.
+fn extra_ca_scope(host: &str) -> R<CaScope> {
+    let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        return Ok(CaScope::Ip(ip));
+    }
+    let h = dns_norm(host);
+    if h.is_empty() || h.len() > 253 || !h.bytes().all(|b| b.is_ascii_alphanumeric() || b"-.".contains(&b)) {
+        return fail(RSL_E_ARG, "extra_ca_host: not a host name");
+    }
+    if is_ankiweb(&h) {
+        return fail(RSL_E_ARG, "extra_ca_host: extra roots are never used for AnkiWeb");
+    }
+    Ok(CaScope::Host(h))
+}
+
+/// Whether the extra roots may vouch for this server: never for an AnkiWeb name, else as the scope
+/// says.
+fn extra_roots_cover(scope: &CaScope, server: &rustls::pki_types::ServerName<'_>) -> bool {
+    use rustls::pki_types::ServerName;
+    match server {
+        ServerName::DnsName(d) => {
+            let name = dns_norm(d.as_ref());
+            !is_ankiweb(&name)
+                && match scope {
+                    CaScope::Any => true,
+                    CaScope::Host(h) => *h == name,
+                    // a client may hand an address over as a name
+                    CaScope::Ip(want) => name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip == *want),
+                }
+        }
+        ServerName::IpAddress(ip) => match scope {
+            CaScope::Any => true,
+            CaScope::Ip(want) => std::net::IpAddr::from(*ip) == *want,
+            CaScope::Host(_) => false,
+        },
+        _ => false,
+    }
+}
+
+/// The certificate verifier of a context with extra roots: the extra roots (with the built-in ones)
+/// for the servers its scope covers, and only the built-in roots for any other server, such as
+/// the host a server's redirect names, or AnkiWeb. Both are rustls's own WebPKI verifier: whole
+/// chain, host name, dates.
+#[derive(Debug)]
+struct HostScopedVerifier {
+    scope: CaScope,
+    for_host: Arc<rustls::client::WebPkiServerVerifier>,
+    others: Option<Arc<rustls::client::WebPkiServerVerifier>>,
+}
+
+impl rustls::client::danger::ServerCertVerifier for HostScopedVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        server_name: &rustls::pki_types::ServerName<'_>,
+        ocsp_response: &[u8],
+        now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        let v = if extra_roots_cover(&self.scope, server_name) {
+            Some(&self.for_host)
+        } else {
+            self.others.as_ref()
+        };
+        match v {
+            Some(v) => v.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now),
+            // RSL_TLS_NO_BUILTIN_ROOTS: no root for any other host
+            None => Err(rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer)),
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.for_host.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.for_host.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.for_host.supported_verify_schemes()
+    }
+}
+
+/// The TLS configuration of a context with extra roots (rustls with ring, TLS 1.2 and 1.3, as
+/// reqwest's own).
+fn host_scoped_tls(builtin: bool, extra: Vec<rustls::pki_types::CertificateDer<'static>>, scope: CaScope) -> R<rustls::ClientConfig> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut base = rustls::RootCertStore::empty();
+    #[cfg(feature = "roots-builtin")]
+    if builtin {
+        base.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    }
+    #[cfg(not(feature = "roots-builtin"))]
+    let _ = builtin;
+    let mut with_extra = base.clone();
+    for c in extra {
+        with_extra
+            .add(c)
+            .or_else(|_| fail(RSL_E_ARG, "extra_ca_pem: a certificate is not a usable root"))?;
+    }
+    let verifier = |roots: rustls::RootCertStore| {
+        rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+            .build()
+            .or_else(|e| fail(RSL_E_TLS, format!("TLS verifier: {e}")))
+    };
+    let for_host = verifier(with_extra)?;
+    let others = if base.is_empty() { None } else { Some(verifier(base)?) };
+    Ok(rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .or_else(|e| fail(RSL_E_TLS, format!("TLS: {e}")))?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(HostScopedVerifier { scope, for_host, others }))
+        .with_no_client_auth())
 }
 
 #[repr(C)]
@@ -557,21 +748,13 @@ fn sha1_of_file(path: &Path) -> R<[u8; 20]> {
 }
 
 impl RslCtx {
-    fn new(cfg: Option<&RslConfig>) -> R<RslCtx> {
-        let (flags, extra, timeout, cache_kib, soft_kib) = match cfg {
-            Some(c) => {
-                if (c.size as usize) < std::mem::size_of::<RslConfig>() {
-                    return fail(RSL_E_ARG, "config: size");
-                }
-                (
-                    c.flags,
-                    unsafe { opt_cstr(c.extra_ca_pem, "extra_ca_pem")? },
-                    c.io_timeout_secs,
-                    c.sqlite_cache_kib,
-                    c.sqlite_soft_heap_kib,
-                )
-            }
-            None => (0, None, 0, 0, 0),
+    fn new(cfg: Cfg<'_>) -> R<RslCtx> {
+        let (flags, extra, timeout, cache_kib, soft_kib) =
+            (cfg.flags, cfg.extra_ca_pem, cfg.io_timeout_secs, cfg.sqlite_cache_kib, cfg.sqlite_soft_heap_kib);
+        let scope = match cfg.extra_ca_host {
+            Some(_) if extra.is_none() => return fail(RSL_E_ARG, "extra_ca_host needs extra_ca_pem"),
+            Some(h) => extra_ca_scope(h)?,
+            None => CaScope::Any,
         };
         sqlite_preinit()?;
         if soft_kib > 0 {
@@ -597,15 +780,17 @@ impl RslCtx {
             b = b.tls_built_in_root_certs(false);
         }
         if let Some(path) = extra {
+            // the extra roots only where their scope allows, on every connection: rustls with the
+            // bridge's verifier
             let pem = std::fs::read(path).or_else(|_| fail(RSL_E_IO, "extra_ca_pem: cannot read"))?;
-            let certs = reqwest::Certificate::from_pem_bundle(&pem)
+            let certs: Vec<_> = rustls_pemfile::certs(&mut &pem[..])
+                .collect::<Result<_, _>>()
                 .or_else(|_| fail(RSL_E_ARG, "extra_ca_pem: not a PEM certificate bundle"))?;
             if certs.is_empty() {
                 return fail(RSL_E_ARG, "extra_ca_pem: no certificate");
             }
-            for c in certs {
-                b = b.add_root_certificate(c);
-            }
+            let tls = host_scoped_tls(flags & RSL_TLS_NO_BUILTIN_ROOTS == 0, certs, scope)?;
+            b = b.use_preconfigured_tls(tls);
         } else if flags & RSL_TLS_NO_BUILTIN_ROOTS != 0 {
             return fail(RSL_E_ARG, "RSL_TLS_NO_BUILTIN_ROOTS needs extra_ca_pem");
         }
@@ -831,14 +1016,33 @@ impl RslCtx {
                 return Ok((id, RSL_DUP_FIRST_FIELD));
             }
         }
-        let did: DeckId = col.get_or_create_normal_deck(deck)?.id;
-        col.add_note(&mut note, did)?;
-        let mut id = note.id.0;
-        if n.created > 0 {
-            let now = TimestampSecs::now().0;
-            id = retime_note(col, id, n.created.min(now))?;
+        // One transaction for the deck it may make, the note with its cards, and its creation time
+        // (AGENTS.md: a sync that stops at any point leaves a consistent collection; a stop between
+        // rslib's add and the new id would leave the note with the add's time). rslib's own
+        // transactions are savepoints that nest inside this one, and only its release commits.
+        col.storage.db().execute_batch("savepoint afv_add").map_err(db_fail)?;
+        let added = (|| -> R<i64> {
+            let did: DeckId = col.get_or_create_normal_deck(deck)?.id;
+            col.add_note(&mut note, did)?;
+            let mut id = note.id.0;
+            if n.created > 0 {
+                let now = TimestampSecs::now().0;
+                id = retime_note(col, id, n.created.min(now))?;
+            }
+            Ok(id)
+        })();
+        let committed = added.and_then(|id| {
+            col.storage.db().execute_batch("release afv_add").map_err(db_fail)?;
+            Ok(id)
+        });
+        match committed {
+            Ok(id) => Ok((id, RSL_DUP_NONE)),
+            Err(e) => {
+                // nothing of the call stays (when SQLite has rolled back already, this fails: fine)
+                let _ = col.storage.db().execute_batch("rollback to afv_add; release afv_add");
+                Err(e)
+            }
         }
-        Ok((id, RSL_DUP_NONE))
     }
 
     fn find_notetype(&mut self, id: i64, name: Option<&str>) -> R<Arc<Notetype>> {
@@ -960,8 +1164,7 @@ impl RslCtx {
 }
 
 /// Gives a note just added the id and modification time of `created` (seconds UTC): the first
-/// free id from created * 1000 on, in one transaction of its own (a failure leaves the note as
-/// rslib added it, with the time of the add).
+/// free id from created * 1000 on. Runs inside rsl_add_note's transaction.
 fn retime_note(col: &Collection, old: i64, created: i64) -> R<i64> {
     let db = col.storage.db();
     let base = created.saturating_mul(1000);
@@ -1132,8 +1335,7 @@ pub extern "C" fn rsl_abi_version() -> c_int {
 
 #[no_mangle]
 pub unsafe extern "C" fn rsl_new(cfg: *const RslConfig, err: *mut c_char, err_len: usize) -> *mut RslHandle {
-    let cfg = if cfg.is_null() { None } else { Some(&*cfg) };
-    match RslCtx::new(cfg) {
+    match read_config(cfg).and_then(RslCtx::new) {
         Ok(c) => {
             copy_out_raw(err, err_len, "");
             Box::into_raw(Box::new(RslHandle {
@@ -1635,5 +1837,60 @@ mod backend_abi {
         if !b.is_null() {
             drop(Box::from_raw(b));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rustls::pki_types::ServerName;
+
+    use super::*;
+
+    fn name(s: &str) -> ServerName<'static> {
+        ServerName::try_from(s.to_string()).unwrap()
+    }
+
+    #[test]
+    fn scope_parsing() {
+        assert_eq!(extra_ca_scope("Sync.Example.ORG.").ok(), Some(CaScope::Host("sync.example.org".into())));
+        assert_eq!(extra_ca_scope("127.0.0.1").ok(), Some(CaScope::Ip("127.0.0.1".parse().unwrap())));
+        assert_eq!(extra_ca_scope("[::1]").ok(), Some(CaScope::Ip("::1".parse().unwrap())));
+        assert_eq!(extra_ca_scope("0:0:0:0:0:0:0:1").ok(), Some(CaScope::Ip("::1".parse().unwrap())));
+        for bad in ["", ".", "a b", "host/path", "user@host", "host:443", "ankiweb.net", "SYNC.AnkiWeb.net.", "x.ankiweb.net"] {
+            assert!(extra_ca_scope(bad).is_err(), "{bad:?} accepted");
+        }
+        // not AnkiWeb: only the exact name and the names under it are
+        assert!(extra_ca_scope("notankiweb.net").is_ok());
+        assert!(extra_ca_scope("ankiweb.net.example.org").is_ok());
+    }
+
+    #[test]
+    fn cover_one_host() {
+        let s = CaScope::Host("sync.example.org".into());
+        assert!(extra_roots_cover(&s, &name("sync.example.org")));
+        assert!(extra_roots_cover(&s, &name("SYNC.example.org")));
+        assert!(extra_roots_cover(&s, &name("sync.example.org.")));
+        // a redirect's other host, a sibling, a parent, an IP: not covered
+        for other in ["sync2.example.org", "example.org", "evil.sync.example.org", "127.0.0.1", "sync.ankiweb.net"] {
+            assert!(!extra_roots_cover(&s, &name(other)), "{other} covered");
+        }
+        let ip = CaScope::Ip("::1".parse().unwrap());
+        assert!(extra_roots_cover(&ip, &name("::1")));
+        let ip4 = CaScope::Ip("127.0.0.1".parse().unwrap());
+        assert!(extra_roots_cover(&ip4, &name("127.0.0.1")));
+        assert!(!extra_roots_cover(&ip4, &name("127.0.0.2")));
+        assert!(!extra_roots_cover(&ip4, &name("localhost")));
+        assert!(!extra_roots_cover(&ip, &name("127.0.0.1")));
+        assert!(!extra_roots_cover(&ip, &name("localhost")));
+    }
+
+    #[test]
+    fn never_ankiweb() {
+        for host in ["ankiweb.net", "sync.ankiweb.net", "SYNC13.AnkiWeb.Net.", "a.b.ankiweb.net"] {
+            assert!(!extra_roots_cover(&CaScope::Any, &name(host)), "{host} covered with no scope");
+        }
+        assert!(extra_roots_cover(&CaScope::Any, &name("localhost")));
+        assert!(extra_roots_cover(&CaScope::Any, &name("notankiweb.net")));
+        assert!(extra_roots_cover(&CaScope::Any, &name("10.0.0.2")));
     }
 }

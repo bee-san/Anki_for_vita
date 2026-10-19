@@ -83,6 +83,27 @@ def _depth(x):
     return 0
 
 
+def _unicode(s):
+    """The interface: no string holds a NUL (U+0000) or a lone surrogate (an escape that is not Unicode)."""
+    return "\0" not in s and not any("\ud800" <= c <= "\udfff" for c in s)
+
+
+def _strings_ok(x):
+    """Every string of the list x and of the lists in it (the objects in it are _pairs's)."""
+    return all(_unicode(v) if isinstance(v, str) else _strings_ok(v) if isinstance(v, list) else True for v in x)
+
+
+def _pairs(pairs):
+    """An object as json.loads makes it, refused (the interface's rules, in any object) for a key
+    there twice or a string that is not Unicode."""
+    obj = {}
+    for k, v in pairs:
+        if k in obj or not _unicode(k) or not _strings_ok([v]):
+            raise ValueError("a key twice, or a string that is not Unicode")
+        obj[k] = v
+    return obj
+
+
 def _name(v, empty_ok):
     if not isinstance(v, str):
         return None
@@ -100,7 +121,7 @@ def parse_request(data):
     if len(data) > REQUEST_MAX:
         return None
     try:
-        obj = json.loads(data.decode("utf-8"), parse_constant=_reject_constant)
+        obj = json.loads(data.decode("utf-8"), parse_constant=_reject_constant, object_pairs_hook=_pairs)
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     if not isinstance(obj, dict) or _depth(obj) > JSON_DEPTH:

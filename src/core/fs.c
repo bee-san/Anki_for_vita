@@ -102,27 +102,25 @@ int afv_fs_replace(const AfvFs *fs, const char *path, const void *data, size_t l
     int rc, have;
     if ((rc = with_suffix(tmp, sizeof(tmp), path, ".tmp")) || (rc = with_suffix(old, sizeof(old), path, ".old")))
         return rc;
-    /* an earlier writer stopped between steps 2 and 3: its .old is the file */
-    if (fs->size(fs->ud, path, &size) && !fs->size(fs->ud, old, &size) && (rc = fs->rename(fs->ud, old, path)))
-        return rc;
-    if ((rc = write_tmp(fs, tmp, data, len)))                       /* 1 */
-        return rc;
-    if ((rc = fs->remove(fs->ud, old)))                             /* 2 */
-        goto undo;
+    /* a leftover of an earlier write, finished or undone first (docs/interface.md): <name> there, a
+     * .old beside it is removed; <name> missing, .old is renamed back. When that fails the files stay
+     * as they are (never the only copy removed) and the next write tries again. */
     have = fs->size(fs->ud, path, &size) == 0;
-    if (have && (rc = fs->rename(fs->ud, path, old)))
-        goto undo;
-    if ((rc = fs->rename(fs->ud, tmp, path))) {                     /* 3 */
-        if (have)
-            fs->rename(fs->ud, old, path); /* (put the previous version back) */
-        goto undo;
+    if (!fs->size(fs->ud, old, &size)) {
+        if ((rc = have ? fs->remove(fs->ud, old) : fs->rename(fs->ud, old, path)))
+            return rc;
+        have = 1;
     }
+    if ((rc = write_tmp(fs, tmp, data, len)))  /* 1: <name>.tmp, flushed, closed */
+        return rc;
+    if (have && (rc = fs->rename(fs->ud, path, old))) /* 2: <name> -> <name>.old */
+        return rc;                              /* (as they are: <name> and the .tmp) */
+    if ((rc = fs->rename(fs->ud, tmp, path)))   /* 3: <name>.tmp -> <name> */
+        return rc;                              /* (as they are: a reader reads the .old) */
     if ((rc = fs->sync(fs->ud, path)))
         return rc;
-    return fs->remove(fs->ud, old);                                 /* 4 */
-undo:
-    fs->remove(fs->ud, tmp);
-    return rc;
+    fs->remove(fs->ud, old);                    /* 4: a failure leaves it to the next write */
+    return 0;
 }
 
 int afv_fs_remove_all(const AfvFs *fs, const char *path)

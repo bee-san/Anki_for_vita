@@ -1,6 +1,6 @@
 [package]
 name = "afv_rslib"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 publish = false
@@ -16,7 +16,7 @@ path = "src/lib.rs"
 default = ["roots-builtin"]
 # Mozilla's roots compiled in (webpki-roots, the version Cargo.lock pins); without it the client
 # trusts only rsl_config.extra_ca_pem (a PEM bundle the app ships and can update on the card).
-roots-builtin = ["reqwest/rustls-tls-webpki-roots"]
+roots-builtin = ["reqwest/rustls-tls-webpki-roots", "dep:webpki-roots"]
 # A counting global allocator, for the RAM measurements (rsl_heap_stats).
 heap-stats = []
 # Host tests only: allow http:// endpoints. Never in a Vita build.
@@ -34,11 +34,15 @@ anki_proto = { workspace = true }
 futures = { workspace = true }
 libsqlite3-sys = { version = "0.34.0" }
 reqwest = { workspace = true, features = ["rustls-tls-manual-roots"] }
+# The TLS client's own verifier for rsl_config.extra_ca_host (the versions reqwest uses: one copy each)
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
+rustls-pemfile = { workspace = true }
 rusqlite = { workspace = true }
 serde_json = { workspace = true }
 sha1 = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time", "macros"] }
 unicode-normalization = { workspace = true }
+webpki-roots = { version = "1", optional = true }
 
 [build-dependencies]
 cc = "1"

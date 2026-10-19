@@ -265,10 +265,8 @@ static int string(AfvJp *p, size_t *mark)
             unsigned char b = p->in[p->pos];
             if (b == '"' || b == '\\' || b < 0x20)
                 break;
-            if (pending_high) {
-                str_utf8(p, 0xFFFD); /* a lone high surrogate */
-                pending_high = 0;
-            }
+            if (pending_high) /* a lone high surrogate: malformed (docs/interface.md) */
+                return set_err(p, AFV_E_PARSE);
             if (p->str_len + 1 < p->str_cap)
                 p->str[p->str_len++] = (char)b;
             else
@@ -282,7 +280,7 @@ static int string(AfvJp *p, size_t *mark)
             TAKE(p);
             p->tok_end = p->offset;
             if (pending_high)
-                str_utf8(p, 0xFFFD);
+                return set_err(p, AFV_E_PARSE);
             p->str[p->str_len] = '\0';
             return 0;
         }
@@ -300,7 +298,7 @@ static int string(AfvJp *p, size_t *mark)
                     return AFV_JP_ERROR;
                 if (u >= 0xD800 && u < 0xDC00) {
                     if (pending_high)
-                        str_utf8(p, 0xFFFD);
+                        return set_err(p, AFV_E_PARSE);
                     pending_high = u;
                     continue;
                 }
@@ -309,21 +307,17 @@ static int string(AfvJp *p, size_t *mark)
                         str_utf8(p, 0x10000 + ((pending_high - 0xD800) << 10) + (u - 0xDC00));
                         pending_high = 0;
                     } else {
-                        str_utf8(p, 0xFFFD); /* a lone low surrogate */
+                        return set_err(p, AFV_E_PARSE); /* a lone low surrogate */
                     }
                     continue;
                 }
-                if (pending_high) {
-                    str_utf8(p, 0xFFFD);
-                    pending_high = 0;
-                }
+                if (pending_high)
+                    return set_err(p, AFV_E_PARSE);
                 str_utf8(p, u);
                 continue;
             }
-            if (pending_high) {
-                str_utf8(p, 0xFFFD);
-                pending_high = 0;
-            }
+            if (pending_high)
+                return set_err(p, AFV_E_PARSE);
             switch (c) {
             case '"': case '\\': case '/': str_putc(p, (unsigned char)c); break;
             case 'b': str_putc(p, '\b'); break;

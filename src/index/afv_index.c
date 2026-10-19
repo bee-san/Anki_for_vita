@@ -172,8 +172,9 @@ static size_t utf8_put(uint8_t *o, uint32_t cp)
 }
 
 /* A JSON string at j->p (its '"'). With out, its text decoded into out (cap bytes and a NUL): 1, or 0
- * when it does not fit or holds a lone surrogate (an escape Python decodes but cannot encode as
- * UTF-8). Without out, only checked. -1 when it is not a string (raw control characters included). */
+ * when it does not fit. Without out, only checked. -1 when it is not a string (raw control characters
+ * included) or the interface's rules make the file malformed: an escaped NUL (U+0000) or a lone
+ * surrogate (an escape that is not Unicode, such as \ud800). */
 static int jstring(Json *j, char *out, size_t cap, size_t *len)
 {
     size_t n = 0;
@@ -223,15 +224,13 @@ static int jstring(Json *j, char *out, size_t cap, size_t *len)
                 }
             }
             j->p += 4;
-            if (cp >= 0xD800 && cp <= 0xDFFF) /* lone */
-                fits = 0;
+            if (!cp || (cp >= 0xD800 && cp <= 0xDFFF)) /* NUL, or a lone surrogate */
+                return -1;
             break;
         default:
             return -1;
         }
         j->p += 2;
-        if (cp >= 0xD800 && cp <= 0xDFFF)
-            continue;
         k = utf8_put(u, cp);
         if (out && fits) {
             if (cap - (n < cap ? n : cap) >= k)
@@ -290,6 +289,113 @@ static int word(Json *j, const char *w)
     return 0;
 }
 
+/* ---- an object's keys, compared as decoded text (the interface: no key twice in any object) ---- */
+
+/* The bytes of a checked JSON string's text, one at a time (escapes decoded to UTF-8). */
+typedef struct {
+    const uint8_t *p; /* in the string, past its '"' */
+    uint8_t u[4];
+    size_t n, i;
+} JText;
+
+static int jtext_next(JText *t)
+{
+    uint32_t cp, lo;
+    if (t->i < t->n)
+        return t->u[t->i++];
+    if (*t->p == '"')
+        return -1;
+    if (*t->p != '\\')
+        return *t->p++;
+    switch (t->p[1]) {
+    case 'b': cp = 8; break;
+    case 'f': cp = 12; break;
+    case 'n': cp = 10; break;
+    case 'r': cp = 13; break;
+    case 't': cp = 9; break;
+    case 'u':
+        hex4(t->p + 2, &cp);
+        if (cp >= 0xD800 && cp <= 0xDBFF) { /* (checked: its low half follows) */
+            hex4(t->p + 8, &lo);
+            cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+            t->p += 6;
+        }
+        t->p += 4;
+        break;
+    default: cp = t->p[1]; break; /* " \\ / */
+    }
+    t->p += 2;
+    t->n = utf8_put(t->u, cp);
+    t->i = 1;
+    return t->u[0];
+}
+
+/* 1 when the checked JSON strings at a and b (their '"') hold the same text. */
+static int jtext_eq(const uint8_t *a, const uint8_t *b)
+{
+    JText x = {a + 1, {0}, 0, 0}, y = {b + 1, {0}, 0, 0};
+    for (;;) {
+        int c = jtext_next(&x);
+        if (c != jtext_next(&y))
+            return 0;
+        if (c < 0)
+            return 1;
+    }
+}
+
+/* Past a checked JSON string at p (its '"'). */
+static const uint8_t *past_string(const uint8_t *p)
+{
+    for (p++; *p != '"'; p++)
+        if (*p == '\\')
+            p++;
+    return p + 1;
+}
+
+static const uint8_t *past_ws(const uint8_t *p)
+{
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+        p++;
+    return p;
+}
+
+/* Past a checked JSON value at p. */
+static const uint8_t *past_value(const uint8_t *p)
+{
+    int depth = 0;
+    do {
+        if (*p == '"') {
+            p = past_string(p);
+            continue;
+        }
+        if (*p == '{' || *p == '[')
+            depth++;
+        else if (*p == '}' || *p == ']')
+            depth--;
+        else if (!depth) { /* a number or a word */
+            while (*p != ',' && *p != '}' && *p != ']' && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r')
+                p++;
+            return p;
+        }
+        p++;
+    } while (depth);
+    return p;
+}
+
+/* 1 when the key at k equals a key of its object before it; first: the object's first key. Every
+ * member from first up to k has been checked. (An object of m members costs m * m / 2 comparisons at
+ * most, within the 64 KiB a request may have.) */
+static int key_again(const uint8_t *first, const uint8_t *k)
+{
+    for (const uint8_t *q = first; q < k;) {
+        if (jtext_eq(q, k))
+            return 1;
+        q = past_ws(past_value(past_ws(past_ws(past_string(q)) + 1))); /* the key, ':', the value */
+        q = past_ws(q + 1);                                              /* ',' */
+    }
+    return 0;
+}
+
 /* Any JSON value, skipped (depth: the containers it is in). 0, or -1. */
 static int jskip(Json *j, int depth)
 {
@@ -310,11 +416,14 @@ static int jskip(Json *j, int depth)
             j->p++;
             return 0;
         }
-        for (;;) {
+        for (const uint8_t *first = NULL;;) {
             if (close == '}') {
+                const uint8_t *k;
                 ws(j);
-                if (jstring(j, NULL, 0, NULL) < 0)
+                k = j->p;
+                if (jstring(j, NULL, 0, NULL) < 0 || (first && key_again(first, k)))
                     return -1;
+                first = first ? first : k;
                 ws(j);
                 if (j->p >= j->end || *j->p++ != ':')
                     return -1;
@@ -356,8 +465,8 @@ static int name_value(const uint8_t *v, const uint8_t *end, char *out, int empty
 {
     Json j = {v, end};
     size_t n;
-    if (jstring(&j, out, AFV_INDEX_NAME_MAX, &n) != 1 || strlen(out) != n)
-        return -1; /* (an escaped NUL is a control character too) */
+    if (jstring(&j, out, AFV_INDEX_NAME_MAX, &n) != 1)
+        return -1;
     return name_ok(out, empty_ok) ? 0 : -1;
 }
 
@@ -376,16 +485,17 @@ int afv_index_request_parse(const char *json, size_t len, AfvIndexRequest *req)
     if (j.p < j.end && *j.p == '}') {
         j.p++;
     } else {
-        for (;;) {
+        for (const uint8_t *first = NULL;;) {
             char name[16];
-            const uint8_t **slot = NULL;
-            size_t name_len = 0;
+            const uint8_t **slot = NULL, *k;
             int rc;
             ws(&j);
-            rc = jstring(&j, name, sizeof(name) - 1, &name_len);
-            if (rc < 0)
-                return -1;
-            if (rc == 1 && strlen(name) == name_len) /* (a name with an escaped NUL is another name) */
+            k = j.p;
+            rc = jstring(&j, name, sizeof(name) - 1, NULL);
+            if (rc < 0 || (first && key_again(first, k)))
+                return -1; /* (not a string, or a key the object has already) */
+            first = first ? first : k;
+            if (rc == 1)
                 slot = !strcmp(name, "v") ? &v : !strcmp(name, "key") ? &key : !strcmp(name, "reading") ? &reading
                        : !strcmp(name, "notetypes") ? &types : NULL;
             ws(&j);
@@ -393,7 +503,7 @@ int afv_index_request_parse(const char *json, size_t len, AfvIndexRequest *req)
                 return -1;
             ws(&j);
             if (slot)
-                *slot = j.p; /* the last one counts */
+                *slot = j.p;
             if (jskip(&j, 1) < 0)
                 return -1;
             ws(&j);

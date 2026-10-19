@@ -153,11 +153,16 @@ static void test_json(void)
             CHECK(saw_err);
         }
     }
-    /* escapes: a surrogate pair, a lone surrogate (U+FFFD) */
+    /* escapes: a surrogate pair decodes; a lone surrogate is malformed (docs/interface.md) */
     {
-        const char *s = "\"\\ud83d\\ude00\\ud800x\"";
-        afv_jp_init_mem(&p, s, strlen(s), str, sizeof(str));
-        CHECK(afv_jp_next(&p) == AFV_JP_STR && !strcmp(p.str, "\xF0\x9F\x98\x80\xEF\xBF\xBDx"));
+        const char *pair = "\"\\ud83d\\ude00x\"";
+        const char *lone[] = {"\"\\ud800x\"", "\"\\ud800\"", "\"\\udc00\"", "\"\\ud800\\u0041\"", "\"\\ud800\\n\""};
+        afv_jp_init_mem(&p, pair, strlen(pair), str, sizeof(str));
+        CHECK(afv_jp_next(&p) == AFV_JP_STR && !strcmp(p.str, "\xF0\x9F\x98\x80x"));
+        for (size_t i = 0; i < sizeof(lone) / sizeof(lone[0]); i++) {
+            afv_jp_init_mem(&p, lone[i], strlen(lone[i]), str, sizeof(str));
+            CHECK(afv_jp_next(&p) == AFV_JP_ERROR);
+        }
     }
 }
 
@@ -184,6 +189,17 @@ static void put(const char *p, const char *s)
     FILE *f = fopen(p, "wb");
     fputs(s, f);
     fclose(f);
+}
+
+static AfvFs base_fs;
+
+/* a file system that cannot remove a .old (another program holds it open) */
+static int remove_but_old(void *ud, const char *path)
+{
+    size_t n = strlen(path);
+    if (n > 4 && !strcmp(path + n - 4, ".old"))
+        return AFV_E_SYNC_LOCAL;
+    return base_fs.remove(ud, path);
 }
 
 static void test_old_rule(void)
@@ -224,6 +240,16 @@ static void test_old_rule(void)
     put(q, "junk");
     CHECK(afv_fs_replace(&fs, p, "four", 4) == 0 && !exists(q));
     CHECK(afv_fs_read(&fs, &a, p, 3, 0, &data, &len) == AFV_E_TOO_LARGE);
+    /* step 4's removal of the .old fails: the write still stands, the .old stays for the next one */
+    {
+        AfvFs ff = fs;
+        base_fs = fs;
+        ff.remove = remove_but_old;
+        snprintf(q, sizeof(q), "%s.old", p);
+        CHECK(afv_fs_replace(&ff, p, "five", 4) == 0 && exists(q));
+        CHECK(afv_fs_read(&fs, &a, p, 100, 0, &data, &len) == 0 && len == 4 && !memcmp(data, "five", 4));
+        CHECK(afv_fs_replace(&fs, p, "six", 3) == 0 && !exists(q));
+    }
     /* remove_all takes every copy */
     snprintf(q, sizeof(q), "%s.old", p);
     put(q, "old");
@@ -306,6 +332,8 @@ static int f_add_note(void *ud, const AfvStoreNote *n, int64_t *nid, int *existe
     Fake *f = (Fake *)ud;
     FakeNote *x;
     size_t at = 0;
+    if (n->deck && !strcmp(n->deck, "Filtered"))
+        return AFV_E_PARSE; /* (rslib refuses a note for a filtered deck: the bridge's RSL_E_ARG) */
     for (int i = 0; i < f->n_notes; i++)
         if (!strcmp(f->notes[i].guid, n->guid)) {
             *nid = f->notes[i].nid;
@@ -463,6 +491,35 @@ static void test_inbox(void)
                             "\"deck\":\"D\",\"fields\":{\"A\":\"x\"},\"created\":1792399221}");
     note_file("rubi", "d3", "{\"v\":1,\"id\":\"d3\",\"notetype\":{\"name\":\"N3\",\"definition\":\"many.json\"},"
                             "\"deck\":\"D\",\"fields\":{\"f0\":\"x\"},\"created\":1792399222}");
+    /* definitions: the name must be the note's, the id too when the note gives one; field names
+     * unique ignoring letter case */
+    client_file("rubi", "notetypes", "other.json",
+                "{\"name\":\"Other\",\"flds\":[{\"name\":\"A\"}],\"tmpls\":[{}]}");
+    client_file("rubi", "notetypes", "case.json",
+                "{\"name\":\"Case\",\"flds\":[{\"name\":\"Word\"},{\"name\":\"word\"}],\"tmpls\":[{}]}");
+    client_file("rubi", "notetypes", "withid.json",
+                "{\"name\":\"WithId\",\"id\":5,\"flds\":[{\"name\":\"A\"}],\"tmpls\":[{}]}");
+    note_file("rubi", "e1", "{\"v\":1,\"id\":\"e1\",\"notetype\":{\"name\":\"Mine\",\"definition\":\"other.json\"},"
+                            "\"deck\":\"D\",\"fields\":{\"A\":\"x\"},\"created\":1792399230}");
+    note_file("rubi", "e2", "{\"v\":1,\"id\":\"e2\",\"notetype\":{\"name\":\"Case\",\"definition\":\"case.json\"},"
+                            "\"deck\":\"D\",\"fields\":{\"Word\":\"x\"},\"created\":1792399231}");
+    note_file("rubi", "e3", "{\"v\":1,\"id\":\"e3\",\"notetype\":{\"name\":\"WithId\",\"id\":6,\"definition\":\"withid.json\"},"
+                            "\"deck\":\"D\",\"fields\":{\"A\":\"x\"},\"created\":1792399232}");
+    /* Anki refuses a note for a filtered deck: that note only */
+    note_file("rubi", "f1", "{\"v\":1,\"id\":\"f1\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Filtered\","
+                            "\"fields\":{\"Front\":\"f\"},\"created\":1792399233}");
+    /* nested over 64 levels: malformed whatever its v */
+    {
+        char deep[400];
+        size_t at = (size_t)snprintf(deep, sizeof(deep), "{\"v\":2,\"x\":");
+        for (int i = 0; i < 70; i++)
+            deep[at++] = '[';
+        for (int i = 0; i < 70; i++)
+            deep[at++] = ']';
+        deep[at++] = '}';
+        deep[at] = 0;
+        note_file("rubi", "g1", deep);
+    }
     /* a later version of the interface: left in place, whatever its shape */
     note_file("rubi", "v2", "{\"v\":2,\"id\":\"v2\",\"whatever\":[1,2,3]}");
     note_file("rubi", "t1", "{\"v\":1,\"id\":\"t1\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
@@ -546,6 +603,8 @@ static void test_inbox(void)
     CHECK(inbox_has("rubi", "media/taken.jpg")); /* (the client's: the app never removes inbox media) */
     CHECK(result_is("rubi", "d1", "rejected", 0) && result_is("rubi", "d2", "rejected", 0) && result_is("rubi", "d3", "rejected", 0));
     CHECK(f.n_nts == 3); /* (only Mining was added: no stray note type) */
+    CHECK(result_is("rubi", "e1", "rejected", 0) && result_is("rubi", "e2", "rejected", 0) && result_is("rubi", "e3", "rejected", 0));
+    CHECK(result_is("rubi", "f1", "rejected", 0) && result_is("rubi", "g1", "rejected", 0));
     CHECK(!result_is("rubi", "v2", "rejected", 0) && !result_is("rubi", "v2", "added", 0) && inbox_has("rubi", "v2.json"));
     CHECK(result_is("rubi", "t1", "rejected", 0) && result_is("rubi", "t2", "rejected", 0) &&
           result_is("rubi", "t3", "rejected", 0) && result_is("rubi", "t4", "rejected", 0));
@@ -577,7 +636,14 @@ static void test_inbox(void)
         snprintf(p, sizeof(p), "%s/private/inbox/rubi", root);
         mkdir(p, 0755);
         snprintf(p, sizeof(p), "%s/private/inbox/rubi/.adding.json", root);
-        put(p, "{\"v\":1,\"ids\":[\"j1\",\"j2\"]}");
+        put(p, "{\"v\":1,\"time_ms\":1792400000000,\"ids\":[\"j1\",\"j2\",\"j3\"]}");
+        /* j3: added by that run, stopped before the bridge retimed it: the add's own time as its id */
+        f.notes[f.n_notes].nid = 1792400000500LL;
+        f.notes[f.n_notes].ntid = 1001;
+        snprintf(f.notes[f.n_notes].guid, sizeof(f.notes[0].guid), "GUID-J3");
+        f.n_notes++;
+        note_file("rubi", "j3", "{\"v\":1,\"id\":\"j3\",\"guid\":\"GUID-J3\",\"notetype\":{\"name\":\"Basic\"},"
+                                "\"deck\":\"Default\",\"fields\":{\"Front\":\"l\"},\"created\":1792399302}");
         f.notes[f.n_notes].nid = 1792399300000LL;
         f.notes[f.n_notes].ntid = 1001;
         snprintf(f.notes[f.n_notes].guid, sizeof(f.notes[0].guid), "GUID-J1");
@@ -591,12 +657,27 @@ static void test_inbox(void)
         note_file("rubi", "j2", "{\"v\":1,\"id\":\"j2\",\"guid\":\"GUID-J2\",\"notetype\":{\"name\":\"Basic\"},"
                                 "\"deck\":\"Default\",\"fields\":{\"Front\":\"k\"},\"created\":1792399301}");
         CHECK(afv_inbox_add(&env, &a, &k) == 0);
-        CHECK(result_is("rubi", "j1", "added", 0) && result_is("rubi", "j2", "exists", 0));
+        CHECK(result_is("rubi", "j1", "added", 0) && result_is("rubi", "j2", "exists", 0) && result_is("rubi", "j3", "added", 0));
         CHECK(!exists(p)); /* (the journal goes once the records are written) */
         /* the client removes an outbox report early: the app's own record still decides */
         snprintf(p, sizeof(p), "%s/outbox/rubi/j1.json", root);
         remove(p);
         CHECK(afv_inbox_finalize(&env, &a, &k) == 0 && result_is("rubi", "j1", "added", 1) && !inbox_has("rubi", "j1.json"));
+    }
+    /* a stop between the final record and its report: the record says final, the report and the
+     * inbox file are the old ones; the next run writes the report as the record has it, then removes
+     * the inbox file */
+    {
+        char p[600];
+        note_file("rubi", "s1", "{\"v\":1,\"id\":\"s1\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                                "\"fields\":{\"Front\":\"s\"},\"created\":1792399400}");
+        snprintf(p, sizeof(p), "%s/private/inbox/rubi/s1.json", root);
+        put(p, "{\"v\":1,\"id\":\"s1\",\"status\":\"added\",\"synced\":true,\"note_id\":1792399400000,\"time\":1,\"message\":\"\"}\n");
+        snprintf(p, sizeof(p), "%s/outbox/rubi/s1.json", root);
+        put(p, "{\"v\":1,\"id\":\"s1\",\"status\":\"added\",\"synced\":false,\"note_id\":1792399400000,\"time\":1,\"message\":\"\"}\n");
+        f.adds = 0;
+        CHECK(afv_inbox_add(&env, &a, &k) == 0 && f.adds == 0);
+        CHECK(result_is("rubi", "s1", "added", 1) && !inbox_has("rubi", "s1.json"));
     }
 }
 

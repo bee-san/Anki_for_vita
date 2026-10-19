@@ -36,10 +36,12 @@ trap 'bash "$S" stop "$NAME" > /dev/null 2>&1' EXIT
 cd "$W"
 
 ref() { timeout 900 bash "$S" ref "$NAME" --col "$W/desk/collection.anki2" "$@" < /dev/null 2>> "$W/ref.stderr"; }
-# dev ARGS: the device; its stdout (one JSON line) is kept in $out and in driver.stdout
+# dev ARGS: the device; its stdout (one JSON line) is kept in $out and in driver.stdout. It trusts
+# the test CA for localhost only (rsl_config.extra_ca_host), as the app trusts a self-hosted
+# server's CA for its host name only.
 dev() {
     out=$(timeout 900 "$DRIVER" --col "$W/dev/collection.anki2" --endpoint "$ANKI_SYNC_TLS_URL" --ca "$ANKI_SYNC_CA" \
-          "$@" < /dev/null 2>> "$W/driver.stderr")
+          --ca-host localhost "$@" < /dev/null 2>> "$W/driver.stderr")
     local rc=$?
     echo "$out" >> "$W/driver.stdout"
     echo "  dev $*: rc=$rc $out"
@@ -288,6 +290,38 @@ dev add-note Basic Mined created.guid-0003 --created $future "明日" "tomorrow"
 nid_f=$(field "$out" note_id)
 [ -n "$nid_f" ] && [ "$nid_f" -le $(( ($(date +%s) + 60) * 1000 )) ] && ok "  ... a creation time in the future becomes now" || bad "created in the future: $out"
 expect_rc 7 "rsl_note.notetype_id the collection lacks (RSL_E_NOT_FOUND)" add-note - Mined created.guid-0004 --ntid 1 x
+# a stop (SIGKILL) at any moment of an add with a creation time leaves the note with its final id
+# (created * 1000 and on) or nothing: the deck, the note and the id are one transaction. The kills
+# sweep a whole driver run, from its start to its end; a correct bridge cannot fail this check.
+t0=$(date +%s%N)
+"$DRIVER" --col "$W/dev/collection.anki2" add-note Basic "Kill::Deck0" kill.guid-0000 --created 1700000100 "殺0" "kill 0" < /dev/null > /dev/null 2>&1
+span_us=$(( ($(date +%s%N) - t0) / 1000 ))
+for i in $(seq 1 24); do
+    us=$(( span_us * i / 24 ))
+    printf -v d '%d.%06d' $((us / 1000000)) $((us % 1000000))
+    "$DRIVER" --col "$W/dev/collection.anki2" add-note Basic "Kill::Deck$i" "kill.guid-$(printf %04d "$i")" --created 1700000100 \
+        "殺$i" "kill $i" < /dev/null > /dev/null 2>&1 &
+    p=$!
+    sleep "$d"
+    kill -9 "$p" 2> /dev/null
+    wait "$p" 2> /dev/null
+done
+echo "  (a driver run took $span_us us; the kills fell from 1/24 to 24/24 of that after each start)"
+dev notes 0 --out "$W/notes_killed.txt"
+python3 - "$W/notes_killed.txt" <<'EOF' && ok "a sweep of 24 SIGKILLs over an add with a creation time: each left no note or the note with its final id, as $(cat "$W/kills.txt")" || bad "a killed add left a note with another id: $(cat "$W/kills.txt")"
+import sys
+found = {}
+for line in open(sys.argv[1], encoding="utf-8"):
+    nid, guid, _ = line.rstrip("\n").split("\t", 2)
+    if guid.startswith("kill.guid-"):
+        found.setdefault(guid, []).append(int(nid))
+exact = sum(1 for g, ids in found.items() if len(ids) == 1 and ids[0] // 1000 == 1700000100 and g != "kill.guid-0000")
+bad = [g for g, ids in found.items() if len(ids) != 1 or ids[0] // 1000 != 1700000100]
+absent = 24 - exact - sum(1 for g in bad if g != "kill.guid-0000")
+open(sys.argv[1].rsplit("/", 1)[0] + "/kills.txt", "w").write(f"{absent} stopped before the add, {exact} after it, {len(bad)} wrong")
+sys.exit(0 if not bad and "kill.guid-0000" in found else 1)
+EOF
+integrity "after the killed adds"
 dev col-info
 [ "$(field "$out" mod)" -gt "$mod0" ] && ok "rsl_collection_info: col.mod moved on after the adds" || bad "col-info after adds: $out (was $mod0)"
 expect_rc 0 "device: sync" sync --media
@@ -352,19 +386,21 @@ same "schema change, device -> desktop"
 grep -q '"client.guid-0003"' "$W/desk.json" && ok "the desktop has the device's 星 note" || bad "the desktop lacks the device's 星 note"
 
 echo "== 9. interrupted syncs leave the collection as it was; the retry converges"
-for i in $(seq 1 3000); do echo "語$i	word $i, a longer back side so the transfer takes a few hundred milliseconds"; done > "$W/bulk.tsv"
+# 8,000 notes, so that the sync lasts well past its second progress call (100 ms apart) even on a
+# fast, idle machine
+for i in $(seq 1 8000); do echo "語$i	word $i, a longer back side so the transfer takes a few hundred milliseconds"; done > "$W/bulk.tsv"
 timeout 600 "$PY" "$HERE/gen_collection.py" --col "$W/desk/collection.anki2" --add-tsv "$W/bulk.tsv" < /dev/null > /dev/null 2>> "$W/ref.stderr"
 ref sync > /dev/null
 dev counts
 before=$out
-expect_rc 4 "device: a normal sync of 3,000 new notes cancelled at its second progress call (RSL_E_CANCELLED)" --cancel-kind 1 --cancel-after 2 sync --media
+expect_rc 4 "device: a normal sync of 8,000 new notes cancelled at its second progress call (RSL_E_CANCELLED)" --cancel-kind 1 --cancel-after 2 sync --media
 dev counts
 [ "$out" = "$before" ] && ok "after the cancel: the device's counts are as before" || bad "after the cancel: $before -> $out"
 integrity "after the cancelled normal sync"
 expect_rc 0 "device: the retried sync" sync --media
 same "after the cancelled sync and its retry"
-metrics notes-3k --cache-kib 2048 notes 0
-[ "$rust_work" -lt 65536 ] && [ "$small_rust" -lt 65536 ] && ok "rsl_notes_foreach holds one row at a time: the bridge's own heap work $small_rust B at $total notes, $rust_work B at 3,000 more" || bad "notes_foreach rust work: $small_rust -> $rust_work B"
+metrics notes-8k --cache-kib 2048 notes 0
+[ "$rust_work" -lt 65536 ] && [ "$small_rust" -lt 65536 ] && ok "rsl_notes_foreach holds one row at a time: the bridge's own heap work $small_rust B at $total notes, $rust_work B at 8,000 more" || bad "notes_foreach rust work: $small_rust -> $rust_work B"
 [ "$all_work" -lt $((3 * 1048576)) ] && ok "  ... all heap work with a 2 MiB SQLite cache: $small_all B -> $all_work B (bounded by the cache)" || bad "notes_foreach all-heap work: $all_work B"
 ref force-full > /dev/null
 ref add-basic 風 wind > /dev/null
@@ -459,7 +495,7 @@ EOF
 echo "== 10. TLS and http"
 for cert in wronghost expired selfsigned; do
     bash "$S" tls "$NAME" "$cert" > /dev/null
-    expect_rc 6 "a $cert certificate is refused (RSL_E_TLS)" sync
+    expect_rc 6 "the $cert certificate is refused (RSL_E_TLS)" sync
 done
 bash "$S" tls "$NAME" good > /dev/null
 out=$(timeout 60 "$DRIVER" --col "$W/dev/collection.anki2" --endpoint "$ANKI_SYNC_TLS_URL" sync < /dev/null 2>> "$W/driver.stderr"); rc=$?
@@ -471,9 +507,55 @@ echo "$out" >> "$W/driver.stdout"
 out=$(timeout 60 "$DRIVER" --col "$W/dev/collection.anki2" --endpoint "$ANKI_SYNC_URL" --ca "$ANKI_SYNC_CA" sync < /dev/null 2>> "$W/driver.stderr"); rc=$?
 echo "$out" >> "$W/driver.stdout"
 [ $rc -eq 1 ] && echo "$out" | grep -q 'only https' && ok "http:// is refused (RSL_E_ARG, only https://)" || bad "http://: exit $rc $out"
+# the extra CA for one host name only (rsl_config.extra_ca_host)
+tls_try() { # tls_try ARGS...: one sync with the given TLS options; sets out and rc
+    out=$(timeout 60 "$DRIVER" --col "$W/dev/collection.anki2" --endpoint "$ANKI_SYNC_TLS_URL" "$@" sync < /dev/null 2>> "$W/driver.stderr"); rc=$?
+    echo "$out" >> "$W/driver.stdout"
+    echo "  tls $*: rc=$rc $out"
+}
+tls_try --ca "$ANKI_SYNC_CA" --ca-host other.invalid
+[ $rc -eq 6 ] && ok "the test CA given for another host name only: localhost's certificate refused (exit 6)" || bad "CA for another host: exit $rc $out"
+tls_try --ca "$ANKI_SYNC_CA" --ca-host other.invalid --no-builtin-roots
+[ $rc -eq 6 ] && ok "  ... and with no built-in roots, any other host has no root at all (exit 6)" || bad "CA for another host, no built-in roots: exit $rc $out"
+tls_try --ca "$ANKI_SYNC_CA" --ca-host LocalHost.
+[ $rc -eq 0 ] && ok "the host name compares without letter case or a trailing dot (LocalHost.)" || bad "CA host LocalHost.: exit $rc $out"
+tls_try --ca "$ANKI_SYNC_CA" --ca-host sync.ankiweb.net
+[ $rc -eq 1 ] && [ "$(field "$out" op)" = new ] && echo "$out" | grep -q AnkiWeb && ok "extra roots for an AnkiWeb host name are refused by rsl_new (RSL_E_ARG)" || bad "CA host sync.ankiweb.net: exit $rc $out"
+tls_try --ca "$ANKI_SYNC_CA"
+[ $rc -eq 0 ] && ok "without extra_ca_host the extra CA serves every host (tests; the app always names its host)" || bad "CA without a host: exit $rc $out"
+tls_try --old-config --ca "$ANKI_SYNC_CA" --ca-host other.invalid
+[ $rc -eq 0 ] && ok "a caller built with the 0.2.0 header (smaller rsl_config): extra_ca_host is not read" || bad "old config size: exit $rc $out"
 timeout 10 "$DRIVER" --col "$W/dev/collection.anki2" --endpoint https://sync.ankiweb.net/ sync < /dev/null > /dev/null 2>&1; rc=$?
 [ $rc -eq 2 ] && ok "the test driver refuses a server that is not on this machine (AnkiWeb's name), before any request" || bad "the driver took a remote endpoint: exit $rc"
 expect_rc 0 "the good certificate again: sync" sync --media
+
+echo "== 10a. a server's redirect (308) to another host name: the extra CA does not follow it"
+# redirector.py answers every request with 308 to the real TLS front under another host name
+# (127.0.0.1: the good certificate is for localhost and 127.0.0.1); rslib follows a 308 at
+# /sync/meta itself and reports the new endpoint
+rport=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+python3 "$HERE/redirector.py" --listen "127.0.0.1:$rport" --cert "$ANKI_SYNC_DIR/certs/good.pem" --key "$ANKI_SYNC_DIR/certs/good.key" \
+    --to "https://127.0.0.1:$ANKI_SYNC_TLS_PORT/" --log "$W/redirect.log" > "$W/redirector.out" 2>&1 < /dev/null &
+rpid=$!
+for _ in $(seq 1 100); do python3 -c "import socket,sys; s=socket.socket(); sys.exit(s.connect_ex(('127.0.0.1',$rport)))" 2>/dev/null && break; sleep 0.1; done
+redir() { # redir ARGS...: a normal sync through the redirector; sets out and rc
+    out=$(timeout 60 "$DRIVER" --col "$W/dev/collection.anki2" --endpoint "https://localhost:$rport/" "$@" sync < /dev/null 2>> "$W/driver.stderr"); rc=$?
+    echo "$out" >> "$W/driver.stdout"
+    echo "  redirect $*: rc=$rc $out"
+}
+redir --ca "$ANKI_SYNC_CA"
+[ $rc -eq 0 ] && [ "$(field "$out" new_endpoint)" = "https://127.0.0.1:$ANKI_SYNC_TLS_PORT/" ] &&
+    ok "control: with the test CA for every host, the device follows the 308 and reports the new endpoint" || bad "redirect, CA for every host: exit $rc $out"
+r0=$(grep -c '^308' "$W/redirect.log" 2>/dev/null)
+redir --ca "$ANKI_SYNC_CA" --ca-host localhost
+r1=$(grep -c '^308' "$W/redirect.log" 2>/dev/null)
+[ $rc -eq 6 ] && [ "$r1" -gt "$r0" ] && echo "$out" | grep -q UnknownIssuer &&
+    ok "with the test CA for localhost only, the redirect was served and its host (127.0.0.1) got the built-in roots only: refused (RSL_E_TLS)" ||
+    bad "redirect, CA for localhost only: exit $rc, redirects $r0 -> $r1, $out"
+kill "$rpid" 2> /dev/null
+wait "$rpid" 2> /dev/null
+dev counts
+[ "$(field "$out" rc)" = 0 ] && ok "  ... and the device's collection is still usable" || bad "after the redirects: $out"
 
 echo "== 11. no secret in any output"
 hkey=$(cat "$W/dev/collection.anki2.hkey")

@@ -111,8 +111,10 @@ typedef struct {
  * 1), "key" (a string of 1-AFV_INDEX_NAME_MAX bytes), optionally "reading" (a string
  * of at most AFV_INDEX_NAME_MAX bytes, or null) and "notetypes" (an array of at most
  * AFV_INDEX_NOTETYPES_MAX such strings, none empty); no name holds a control
- * character; other keys are ignored, and a key given twice is its last value. 0, or
- * -1 for anything else (the file is not a request: no index for that client). */
+ * character; other keys are ignored. The interface's rules for its JSON files hold
+ * first: at most AFV_INDEX_REQUEST_MAX bytes, nested at most 64 levels, no NUL
+ * (U+0000) or lone surrogate in any string, no key twice in any object. 0, or -1 for
+ * anything else (the file is not a request: no index for that client). */
 int afv_index_request_parse(const char *json, size_t len, AfvIndexRequest *req);
 /* The request's hash, the header's AFV_INDEX_H_REQUEST: BE64(SHA-256(0x03 ||
  * lower(key) || 0x1F || lower(reading) || for each note type in lower() and bytewise
@@ -188,7 +190,8 @@ size_t afv_index_mem_for(uint32_t keyed);
  * and afv_index_abort(b) when its own iteration fails. The first pass reads every key and holds them
  * while the memory has room; when they all fit it writes the file and end_pass returns 0. When they do
  * not, end_pass returns AFV_INDEX_AGAIN and wants the same notes again, once for each range of keys
- * that fits (keys by their top 8 bits): the same file in bounded memory. Nothing is allocated: the
+ * that fits (keys by their top 8 bits): the same file in bounded memory. The build keeps the first
+ * pass's note types: a later pass may give them again (a lookup) or only the notes. Nothing is allocated: the
  * build, its state at the start, lives in the mem_size bytes at mem (any alignment), which the caller
  * keeps until the end. The order of the notes does not matter. */
 typedef struct AfvIndexBuild AfvIndexBuild;
@@ -216,7 +219,7 @@ int afv_index_indexed(const AfvIndexBuild *b, int i, int64_t *id);
  * build is over. */
 int afv_index_note(AfvIndexBuild *b, int64_t notetype_id, const char *flds, size_t flds_len);
 /* The end of a pass over every note. 0: the index is written (and, begun with afv_index_publish_begin,
- * published) and *stats says what it holds. AFV_INDEX_AGAIN: give the same note types and notes again.
+ * published) and *stats says what it holds. AFV_INDEX_AGAIN: give the same notes again.
  * < 0: the build failed and is over (a write, the publication, or notes that changed between two
  * passes; a publication's .tmp is removed). With last set (the caller cannot give the notes again) a
  * build that needs another pass writes the keys it has: stats->exact 0, the header's lost count. */

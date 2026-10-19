@@ -34,6 +34,9 @@ AnkiDroid's `Sync.kt` is the reference for the flow; no code is taken from it.
    - When the server needs a full sync, the outcome is `AFV_SYNC_FULL_REQUIRED`, with `upload_ok` and
      `download_ok`. The user chooses, and the next run is a full download or upload (`rsl_full_sync`); rslib
      refuses a direction it would not offer, such as an empty collection over the server's.
+   - A chosen full upload skips the normal sync. The engine still asks the server first, so `upload_ok`
+     describes the collection before the inbox. It then takes the inbox into the Vita's collection
+     (step 2), and the upload sends it (step 3). The inbox never makes an upload possible that was not.
    - A refused host key (`RSL_E_AUTH`) signs out: the user is asked to sign in again.
    - A `new_endpoint` from the server is stored. When its host is not the pinned one, the pin is dropped.
 2. The inbox, into the collection the server has just given. GUIDs and `duplicate_check` are checked against
@@ -83,8 +86,11 @@ inbox (step 2).
 - **The add journal.** Before a batch's adds, `private/inbox/<client>/.adding.json` lists their ids. It goes
   once their records are written.
   - A run that stopped in between leaves it. The next run then reports a note whose GUID it finds as
-    `added`, not `exists`, when the note's id is the one rslib gives a note added with its `created`
-    (`created * 1000`, or the next free id).
+    `added`, not `exists`, when the note's id is one the app's own add gives:
+    - the first free id from `created * 1000` on (the bridge's add, id included, is one transaction since
+      exp/engine-rslib 7d5715c);
+    - or an id at or after the journal's time: what a bridge before 7d5715c left when a stop came between
+      its add and its retiming.
   - A note the app added never becomes `exists`.
 - **Media files** stay in the inbox: they are the client's. A media name the collection has with other bytes
   rejects the note (`rsl_media_status`). rslib stores names of `[a-z0-9._-]` unchanged, and the engine
@@ -157,9 +163,9 @@ because it is there.
   - never for AnkiWeb (`afv_host_is_ankiweb`: `ankiweb.net` and every name under it);
   - and only while the file's SHA-256 is the pinned one.
 - A changed file is refused until the user confirms it again.
-- A known limit: the bridge gets the file for the whole sync. A server that moves the account to another
-  host during that sync is trusted with the pinned CA for that sync. The engine then drops the pin for the
-  new host.
+- The bridge trusts the file for the pinned host name only (`rsl_config.extra_ca_host`, afv_rslib 0.2.1).
+  A server that moves the account to another host during a sync gets Mozilla's roots there, and the
+  engine then drops the pin.
 
 **What is never written.** No log line, outbox file or `status.json` holds:
 - a password, a host key or a user name;

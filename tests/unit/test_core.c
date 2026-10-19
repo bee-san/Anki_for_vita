@@ -465,7 +465,7 @@ static void test_inbox(void)
     static const char *const basic[] = {"Front", "Back"};
     static const char *const lapis[] = {"Expression", "ExpressionReading", "Picture"};
     static Fake f;
-    AfvStore st = {&f, f_nt_find, f_nt_add, f_foreach, f_add_note, f_media_status, f_add_media, f_remove_media};
+    AfvStore st = {&f, f_nt_find, f_nt_add, f_foreach, f_add_note, f_media_status, f_add_media, f_remove_media, NULL};
     AfvFs fs;
     AfvArena a;
     AfvInboxEnv env;

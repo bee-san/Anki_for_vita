@@ -1176,9 +1176,10 @@ static int process(Batch *b)
                 rc = 0;
             } else if (!rc && !(rc = st->media_status(st->ud, nt->media[m], data, len, &status)) &&
                        status == AFV_MEDIA_DIFFERENT) {
-                if (nt->recovering) {
-                    /* the note of an add that stopped (its journal names it): the file is the half
-                     * copy that add left, not another program's, so it is replaced (B1) */
+                if (nt->recovering || (st->media_registered && st->media_registered(st->ud, nt->media[m]) == 0)) {
+                    /* the note of an add that stopped (its journal names it), or a file the media
+                     * database has no entry for (an earlier build's stopped add): the half copy that
+                     * add left, not another program's, so it is replaced (B1) */
                     nt->media_replace |= 1u << m;
                 } else {
                     nt->status = S_REJECTED;

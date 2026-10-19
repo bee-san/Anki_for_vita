@@ -1,6 +1,7 @@
 #include "engine.h"
 
 #include <pthread.h>
+#include <stdlib.h>
 
 #include <string.h>
 
@@ -1059,6 +1060,73 @@ static int self_index(AfvArena *a, char *line, size_t cap)
     return 0;
 }
 
+/* TLS: the bridge's probe (a handshake and the certificate's checks, no request) of host[:port]. */
+static int self_tls(AfvArena *a, const char *tls_host, char *line, size_t cap)
+{
+    char host[AFV_ENDPOINT_MAX];
+    const char *colon;
+    long port = 443;
+    rsl_tls_probe_out out;
+    rsl_ctx *ctx;
+    int rr;
+    if (!tls_host || !tls_host[0])
+        tls_host = "sync.ankiweb.net";
+    colon = strrchr(tls_host, ':');
+    if (colon && !strchr(colon, ']')) {
+        port = strtol(colon + 1, NULL, 10);
+        afv_snprintf(host, sizeof(host), "%.*s", (int)(colon - tls_host), tls_host);
+    } else {
+        afv_snprintf(host, sizeof(host), "%s", tls_host);
+    }
+    {
+        AfvAccount acc;
+        char ep[AFV_ENDPOINT_MAX];
+        const char *pem = NULL;
+        size_t pem_len = 0;
+        ctx = NULL;
+        if (port >= 1 && port <= 65535 && afv_account_read(P.fs, P.root, &acc) == 0 && acc.roots_sha256[0] &&
+            afv_snprintf(ep, sizeof(ep), "https://%s:%ld/", host, port) > 0)
+            roots_for(a, ep, acc.roots_sha256, acc.roots_host, &pem, &pem_len); /* (the pin, for its host only) */
+        afv_account_wipe(&acc);
+        if (port >= 1 && port <= 65535)
+            ctx = bridge_new(pem, pem_len, host);
+    }
+    if (!ctx) {
+        afv_snprintf(line, cap, "TLS: the probe could not start.");
+        return AFV_E_TLS;
+    }
+    memset(&out, 0, sizeof(out));
+    rr = rsl_tls_probe(ctx, host, (uint16_t)port, &out);
+    rsl_free(ctx);
+    if (rr != RSL_OK) {
+        afv_snprintf(line, cap, "TLS: %s: %s", host, sentence(rr));
+        return map_rc(rr);
+    }
+    afv_snprintf(line, cap, "TLS: %s: TLS 1.%d, the certificate checks out (valid until %lld, the Vita's clock %lld).",
+                 host, out.tls_version == 0x0304 ? 3 : 2, (long long)out.not_after, (long long)out.now);
+    return 0;
+}
+
+/* ROOTS: the bundled roots' count and their pin (SHA-256), as the bridge compiled them in. */
+static int self_roots(char *line, size_t cap)
+{
+    uint32_t count = 0;
+    uint8_t sha[32];
+    char hex[17];
+    static const char digits[] = "0123456789abcdef";
+    if (rsl_builtin_roots(&count, sha) != RSL_OK) {
+        afv_snprintf(line, cap, "Roots: the bundled roots could not be read.");
+        return AFV_E_TLS;
+    }
+    for (int i = 0; i < 8; i++) {
+        hex[2 * i] = digits[sha[i] >> 4];
+        hex[2 * i + 1] = digits[sha[i] & 15];
+    }
+    hex[16] = '\0';
+    afv_snprintf(line, cap, "Roots: %u bundled roots, pin %s.", (unsigned)count, hex);
+    return 0;
+}
+
 int afv_sync_self_test(AfvArena *a, int step, const char *tls_host, const AfvSyncUi *ui, char *line, size_t cap)
 {
     int rc;
@@ -1074,11 +1142,8 @@ int afv_sync_self_test(AfvArena *a, int step, const char *tls_host, const AfvSyn
     case AFV_SELF_COLLECTION: rc = self_collection(line, cap); break;
     case AFV_SELF_INBOX: rc = self_inbox(a, line, cap); break;
     case AFV_SELF_INDEX: rc = self_index(a, line, cap); break;
-    case AFV_SELF_TLS:
-    case AFV_SELF_ROOTS:
-        afv_snprintf(line, cap, "%s: not in this build yet (the bridge's probe).", step == AFV_SELF_TLS ? "TLS" : "Roots");
-        rc = AFV_E_NO_ENGINE;
-        break;
+    case AFV_SELF_TLS: rc = self_tls(a, tls_host, line, cap); break;
+    case AFV_SELF_ROOTS: rc = self_roots(line, cap); break;
     default: rc = AFV_E_SYNC_LOCAL; break;
     }
     elog("self check: step %d %s", step, rc ? "failed" : "passed"); /* (no step names a user, a key or card text) */

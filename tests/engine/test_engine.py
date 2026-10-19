@@ -332,6 +332,10 @@ def scenario_main(srv, work):
     with open(os.path.join(mdir, "taken.jpg"), "wb") as f:
         f.write(b"DESKTOP-BYTES")
     srv.ref(desk, "add-media", os.path.join(mdir, "taken.jpg"))
+    # a filtered deck, made by Anki's own code (engine audit B1: a note for it is rejected)
+    py = os.environ.get("ANKI_PYTHON", "/opt/venv-anki/bin/python")
+    run([py, "-c", "import sys\nfrom anki.collection import Collection\ncol = Collection(sys.argv[1])\n"
+         "col.decks.new_filtered('Filt')\ncol.close()\n", desk], timeout=120)
     srv.ref(desk, "sync", "--full", "upload")
     v = Vita(srv, os.path.join(work, "vita"))
     check(v.sign_in()["exit"] == 0, "main: sign-in")
@@ -372,6 +376,8 @@ def scenario_main(srv, work):
                             "media": ["shared.jpg"]})
     v.media("rubi", "shared.jpg", shared)
     v.inbox("rubi", "UPPER", {"notetype": {"name": "Basic"}, "fields": {"Front": "大"}})  # a bad id: left alone
+    v.inbox("rubi", "r30", {"notetype": {"name": "Basic"}, "deck": "Filt", "fields": {"Front": "濾"}})
+    v.inbox("rubi", "r31", {"notetype": {"name": "Basic"}, "deck": "fILT", "fields": {"Front": "濾2"}})
     v.inbox("rubi", "r26", {"notetype": {"name": "Basic"}, "fields": {"Front": "", "Back": "空欄"}})  # Anki still makes a card
     v.inbox("rubi", "r27", {"notetype": {"name": "Basic"}, "fields": {"Front": "多"}, "tags": ["t%d" % i for i in range(33)]})
     v.inbox("rubi", "r28", {"notetype": {"name": "Basic"}, "fields": {"Front": "古"}, "created": 1000000000})
@@ -402,7 +408,7 @@ def scenario_main(srv, work):
     expect = {"r01": "added", "r02": "added", "r03": "added", "r04": "duplicate", "r05": "rejected", "r10": "rejected",
               "r11": "rejected", "r12": "rejected", "r13": "rejected", "r14": "rejected", "r15": "rejected", "r16": "rejected",
               "r17": "rejected", "r18": "rejected", "r19": "rejected", "r21": "added", "r26": "added", "r27": "rejected",
-              "r28": "rejected", "r29": "rejected"}
+              "r28": "rejected", "r29": "rejected", "r30": "rejected", "r31": "rejected"}
     del expect["r15"]  # (a later version of the interface: left in place, below)
     expect.update({k: "rejected" for k in hostile})
     for nid, want in sorted(expect.items()):
@@ -419,6 +425,7 @@ def scenario_main(srv, work):
         msg = (v.result("rubi", nid) or {}).get("message", "")
         check("media file name" in msg and hostile[nid] not in msg, "rubi/%s: the message names the rule, not the name" % nid)
     check("a-z" in (v.result("rubi", "r07") or {}).get("message", ""), "rubi/r07: the media name rule (a-z 0-9 . _ -)")
+    check("filtered deck" in (v.result("rubi", "r30") or {}).get("message", ""), "rubi/r30: a filtered deck rejects the note (the real bridge)")
     check((v.result("rubi", "r05") or {}).get("note_id") == 0, "a rejected note's note_id is 0")
     check(all((v.result("rubi", k) or {}).get("message") == "" for k in ("r01", "r02", "r04")), "messages are empty unless rejected")
     check(v.status().get("unknown") == 1, "status.json: unknown 1 (the v 2 note)")
@@ -445,7 +452,7 @@ def scenario_main(srv, work):
     for front in added:
         check(len(notes_by(d, "Front", front)) == 1, "desktop: one note %s" % front)
     check(len(notes_by(d, "Word", "魚")) == 1, "desktop: the note of the new note type")
-    for front in ["誤", "取", "無", "型", "名", "版", "長", "定", "大", "外", "多", "古", "重"] + ["敵" + k for k in hostile]:  # (版: r15, left in place)
+    for front in ["誤", "取", "無", "型", "名", "版", "長", "定", "大", "外", "多", "古", "重", "濾", "濾2"] + ["敵" + k for k in hostile]:  # (版: r15, left in place)
         check(not notes_by(d, "Front", front), "desktop: no rejected note %s" % front)
     check(len(notes_by(d, "Front", "<b>犬</b>")) == 1 and not notes_by(d, "Front", "犬"), "desktop: the duplicate was not added")
     check(len(d["notes"]) == 2 + len(added) + 1, "desktop: %d notes (2 + %d added + 1)" % (len(d["notes"]), len(added)))
@@ -519,8 +526,11 @@ def scenario_selftest(srv, v):
     check(r["rc"] == 0 and "nothing written" in r.get("line", ""), "self-test index: %s" % r.get("line"))
     after = tree_state(v.root)
     check(before == after, "self-test: the dry runs changed no file (%s)" % sorted(set(before.items()) ^ set(after.items()))[:4])
-    r = v.cli("self-test", "tls")
-    check(r["rc"] == -130, "self-test tls: not in this build yet (%s)" % r.get("line"))
+    port = srv.env["ANKI_SYNC_TLS_URL"].rstrip("/").rsplit(":", 1)[1]
+    r = v.cli("self-test", "tls", "--tls-host", "localhost:%s" % port)
+    check(r["rc"] == 0 and "certificate checks out" in r.get("line", ""), "self-test tls (the pinned local front): %s" % r.get("line"))
+    r = v.cli("self-test", "roots")
+    check(r["rc"] == 0 and re.search(r"\d+ bundled roots, pin [0-9a-f]{16}", r.get("line", "")), "self-test roots: %s" % r.get("line"))
     no_secrets(v, "self-test")
 
 

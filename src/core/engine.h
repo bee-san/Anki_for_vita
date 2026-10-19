@@ -135,7 +135,7 @@ int afv_sync_trust(AfvArena *a, const char *trust_sha256);
  *     collection, counts only, nothing changed;
  *   AFV_SELF_INDEX: every request read and its index built from the collection into nothing (no file
  *     written), keys counted.
- * TLS and ROOTS need the bridge's probe calls: until it has them they return AFV_E_NO_ENGINE. */
+ * tls_host may name a port ("localhost:58677"); NULL or "": sync.ankiweb.net. */
 enum { AFV_SELF_TLS, AFV_SELF_ROOTS, AFV_SELF_COLLECTION, AFV_SELF_INBOX, AFV_SELF_INDEX, AFV_SELF_STEPS };
 int afv_sync_self_test(AfvArena *a, int step, const char *tls_host, const AfvSyncUi *ui, char *line, size_t cap);
 

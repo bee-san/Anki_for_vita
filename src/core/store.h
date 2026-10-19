@@ -51,6 +51,9 @@ typedef struct {
     /* Removes the collection's media file of that name: only for this app's own leftover (an add that
      * stopped midway, docs/engine.md), never another program's file. 0 or < 0. */
     int (*remove_media)(void *ud, const char *name);
+    /* 1 when the collection's media database has an entry for the name, 0 when not (a file there with
+     * no entry is a leftover of an add of an earlier build that stopped), < 0. May be NULL. */
+    int (*media_registered)(void *ud, const char *name);
 } AfvStore;
 
 #endif

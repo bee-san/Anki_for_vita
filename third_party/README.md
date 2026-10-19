@@ -64,6 +64,10 @@ The rest of the C layer was written for this project, under AGPL-3.0-or-later:
 
 - `src/core/` (`engine`, `inbox`, `names`, `fs`, `jstream`, `roots`, `store_rslib`, `index_rslib`,
   `errors.h`, `port.h`, `store.h`), first on this repository's `exp/engine-c` and then over the bridge;
+- `src/core/account.c` and `account.h` (the account file), moved here from `feat/app-ui`'s `src/app/account.c`
+  and `host/tests/test_account.c` (anki-sync-ui; written for this app, first as a draft for a Rubi page, no
+  code from elsewhere). They now run over `AfvFs` instead of sceIo, use the `.old` rule instead of a `.bak`,
+  hold the extra-roots pin, and keep no `last_sync`. Their tests are ported into `tests/unit/test_core.c`;
 - `src/vita/`, `host/`, `vita/`;
 - `tests/unit/` and `tests/engine/`. The test CA in `tests/unit/test_core.c` was generated for that test
   with `openssl req -x509`.

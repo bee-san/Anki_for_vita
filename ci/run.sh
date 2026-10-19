@@ -15,7 +15,7 @@
 # built. A job that cannot do without says so in a line `# ci-network: host` in its file.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-list() { for f in ci/jobs/*.sh; do basename "$f" .sh; done | tr '\n' ' ' | sed 's/ $//'; echo; }
+list() { shopt -s nullglob; for f in ci/jobs/*.sh; do basename "$f" .sh; done | tr '\n' ' ' | sed 's/ $//'; echo; }
 case "${1:-}" in
   --list) list ;;
   "") echo "ci/run.sh: which job? (the jobs: $(list))" >&2; exit 2 ;;

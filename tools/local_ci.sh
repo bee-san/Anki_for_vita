@@ -84,23 +84,27 @@ for line in text.splitlines():
 PY
 }
 
-# image_for JOB: builds (once) and prints the tag of the job's image
+# image_for JOB: builds (once) the job's image and sets IMAGE to its tag. Called directly, not in a
+# command substitution, so that a signal during the build runs the trap at once.
 image_for() {
   local job=$1 df=ci/Dockerfile
   [ -f "$work/ci/Dockerfile.$job" ] && df=ci/Dockerfile.$job
   local key
   key=$( { cat "$work/$df"
            context_sources "$work/$df" | while read -r src; do
-             [ -e "$work/$src" ] && (cd "$work" && find "$src" -type f -print0 | sort -z | xargs -0 -r sha256sum)
+             (cd "$work" && shopt -s nullglob && for f in $src; do
+                find "$f" -type f -print0 | sort -z | xargs -0 -r sha256sum; done)
            done
          } | sha256sum | cut -c1-16)
   local tag="afv-ci-$(basename "$df" | tr 'A-Z.' 'a-z-'):$key"
+  IMAGE=$tag
   if ! "$engine" image inspect "$tag" >/dev/null 2>&1; then
     echo "local_ci: building $tag from $df" >&2
-    timeout "${AFV_CI_BUILD_TIMEOUT:-3600}" "$engine" build -q -t "$tag" -f "$work/$df" "$work" < /dev/null >/dev/null ||
-      { echo "local_ci: $df does not build" >&2; return 1; }
+    timeout "${AFV_CI_BUILD_TIMEOUT:-3600}" "$engine" build -q -t "$tag" -f "$work/$df" "$work" < /dev/null >/dev/null &
+    jobpid=$!
+    if ! wait "$jobpid"; then jobpid=; echo "local_ci: $df does not build" >&2; return 1; fi
+    jobpid=
   fi
-  echo "$tag"
 }
 
 network_for() {
@@ -113,8 +117,13 @@ summary=$OUT/summary.txt
 echo "local_ci: $commit ($(git -C "$ROOT" log -1 --format=%cI "$commit"))" > "$summary"
 status=0
 for job in "${JOBS[@]}"; do
-  if [[ ! "$job" =~ ^[a-z0-9-]+$ ]]; then echo "local_ci: bad job name '$job'" >&2; exit 2; fi
-  if ! image=$(image_for "$job"); then echo "$job: FAIL (its image does not build)" >> "$summary"; status=1; continue; fi
+  if [[ ! "$job" =~ ^[a-z0-9-]+$ ]] || [ ! -f "$work/ci/jobs/$job.sh" ]; then
+    echo "local_ci: $commit has no job '$job' (its jobs: $(bash "$work/ci/run.sh" --list))" >&2; exit 2
+  fi
+done
+for job in "${JOBS[@]}"; do
+  if ! image_for "$job"; then echo "$job: FAIL (its image does not build)" >> "$summary"; status=1; continue; fi
+  image=$IMAGE
   id=$("$engine" image inspect --format '{{.Id}}' "$image" | cut -c8-19)
   net=$(network_for "$job")
   start=$(date +%s)

@@ -33,14 +33,16 @@ its copy of the collection, its media, its own record of each inbox note, its lo
 | `ROOT/index/<client>.idx` | the app, after every sync that leaves the collection in step with the server | the app | the client, offline, at any time |
 
 The app never writes into `inbox/` and never removes a client's media or note type files. A client
-never writes into `outbox/` or `index/<client>.idx`.
+never writes into `outbox/` or `index/<client>.idx`. A client creates its own `inbox/<client>/`, its
+`media/` and `notetypes/`, and `index/` when it asks for an index; the app creates `outbox/<client>/`.
 
 ## Names
 
 - `<client>`: 1-32 characters of `[a-z0-9_-]`. Rubi uses `rubi`.
 - `<id>`: 1-64 characters of `[a-z0-9_-]`, chosen by the client and stable. The same id is the
   same note, so handing a note in twice is harmless. Lower case only: names that differ only in
-  letter case may be one file on the memory card.
+  letter case may be one file on the memory card [inference: exFAT compares names without regard to
+  case; to test on a console].
 - `<name>` of a media file: the name the note's fields use, 1-120 characters of `[a-z0-9._-]`, so
   that Anki stores it unchanged and the fields' references stay right (Anki 26.09.3's rslib,
   `media/files.rs`, rewrites other names: capitals, `[ ] < > : " / ? * ^ \ |`, control characters,
@@ -57,10 +59,14 @@ never writes into `outbox/` or `index/<client>.idx`.
 
 ## Files
 
-Every file of the interface is a JSON object in valid UTF-8 with `"v": 1`, at most 65,536 bytes (a
-note type definition at most 262,144 bytes). A file that is not valid UTF-8, holds a NUL (U+0000)
-anywhere, holds a duplicate key in any object, or is over its size is malformed. Keys a reader does
-not know are ignored.
+Every JSON file of the interface (all but the media files and the binary index) is a JSON object
+in valid UTF-8 with `"v": 1`, at most 65,536 bytes (a note type definition at most 262,144 bytes),
+nested at most 64 levels. A JSON file is malformed when it is not valid UTF-8, holds a NUL (U+0000)
+anywhere or a string that is not Unicode (an escaped lone surrogate such as `"\ud800"`), holds a
+duplicate key in any object, or breaks its size or depth. These rules hold for every version, so the
+app checks them before it reads `v`. Keys a reader does not know are ignored.
+
+A media file is 1 byte to 8 MiB.
 
 ### Writing a file (both sides)
 
@@ -82,7 +88,8 @@ bee-san/Rubi_for_vita docs/one-vpk-install.md), so the writer:
 The other side may hold one of these files open at that moment. When a rename or a removal fails,
 the writer leaves the files as they are (it never removes the only copy) and tries again at its
 next write. A writer that finds a leftover `<name>.tmp` or `<name>.old` first finishes or undoes
-it: `<name>` there, a `.old` beside it is removed; `<name>` missing, `.old` is renamed back.
+it: a `.tmp` is removed; `<name>` there, a `.old` beside it is removed; `<name>` missing, `.old` is
+renamed back. A client that removes a final result removes its `.old` too.
 
 Readers:
 
@@ -94,8 +101,9 @@ Readers:
 
 A client writes a note's media files and note type file first and its `<id>.json` last, so the app
 never sees a note whose files are not all there. Once it has written an inbox file, a client never
-rewrites or deletes it: the app may be reading it. To change a note, it hands it in again under a
-new id.
+rewrites or deletes it: the app may be reading it. The interface cannot change a note: handed in
+again under a new id, it is a second note (a derived GUID is new), or `exists` (the same GUID given),
+or `duplicate`.
 
 ## interface.json
 
@@ -118,7 +126,7 @@ when `interfaces` does not list a version the client speaks. It tells the user i
 
 - `signed_in`: whether the app has a sync account.
 - `server`: the server's host name only. Never a user name, a path or a key.
-- `last_sync`: seconds UTC of the last sync that ended without an error; 0 = never.
+- `last_sync`: seconds UTC of the last sync that completed (`last_result` `ok`); 0 = never.
 - `last_result`: one of
   - `ok`;
   - `error`;
@@ -165,19 +173,23 @@ The keys:
 - `notetype`: how the app finds the note type.
   - By `id` (a number) when one is given and the collection has it; else by `name`, compared as
     Anki compares note type names (case-insensitively).
+  - A note gives at least one of `id` and `name`, each at most 255 bytes for a name.
   - When neither is there and `definition` names a file in `inbox/<client>/notetypes/`, the app adds
     that note type to the collection. That is a new note type, which needs no full sync. The file is
     Anki's schema-11 note type JSON (`NotetypeSchema11`), and the app checks it as Anki does before
     it adds anything:
+    - its `name`, and its `id` when the note gives one, equal the note's `notetype` (so the next note
+      finds the type it added);
     - a standard note type (`"type": 0`); cloze note types are not taken;
-    - 1-64 fields with unique, non-empty names; 1-32 templates;
-    - from the file the app takes the name, the fields, the templates, the CSS and the sort field;
-      it sets the id (the file's when no note type has it, else a new one), the modification time
-      (now) and the sync state of a new note type.
+    - 1-64 fields with non-empty names, unique as Anki compares them (case-insensitively); 1-32
+      templates;
+    - the app takes the whole definition as Anki reads a schema-11 note type, except the id, the
+      modification time and the sync state, which it sets: the file's id when no note type has it,
+      else a new one; now; and those of a new note type.
   - The app never changes a note type the collection has.
-- `deck`: a deck name, with `::` between levels, compared as Anki compares deck names
-  (case-insensitively). Created when the collection does not have it, with its missing parents, as
-  Anki does.
+- `deck`: a deck name of at most 1,024 bytes, with `::` between levels, compared as Anki compares
+  deck names (case-insensitively). Created when the collection does not have it, with its missing
+  parents, as Anki does. A filtered deck's name rejects the note.
 - `fields`: Anki's field HTML, by the note type's field names, compared exactly (case-sensitively).
   - At most 64 fields.
   - A name the note type does not have rejects the note.
@@ -189,9 +201,11 @@ The keys:
 - `created`: seconds UTC, from 1136073600 (2006-01-01) to 4102444800 (2100-01-01): the note's
   creation and modification time.
 - `duplicate_check` (optional): 1-4 of the note's field names. The app looks for a note of this note
-  type whose listed fields equal this note's, compared as the duplicate index compares them
-  (below). When there is one, the note is not added, and its result is `duplicate`. Absent, there
-  is no such check. The GUID check always applies.
+  type whose listed fields equal this note's, after the normalisation of the duplicate index
+  (below): the first listed field compared as an index key, the second (when there is one) as its
+  reading, with katakana folded to hiragana, and any others as keys. A field over 4,096 bytes is not
+  compared, so it finds no note. When there is a note, this one is not added, and its result is
+  `duplicate`. Absent, there is no such check. The GUID check always applies.
 
 The note gets the cards Anki makes for it, and at least one, as Anki does. Its media files go into
 the collection's media and sync with it; a media file whose name the collection already has with
@@ -212,8 +226,13 @@ other bytes rejects the note.
    note's (the memory card, the collection) stops the sync, and every note stays where it was for
    the next one.
 3. It sends the new notes: a normal sync, or the full upload the user chose.
-4. It writes the results, and removes the inbox files whose result is final.
+4. It marks the sent notes' results `synced`, and removes the inbox files whose result is final.
 5. It writes the duplicate indexes.
+
+The app writes each note's result as it takes the note in step 2: `added` or `exists` with
+`synced: false`, or the final `rejected` or `duplicate`, whose inbox file it removes at once. With
+a full upload the user chose, step 1 is skipped (the Vita's collection replaces the server's), and
+the inbox's notes go into the Vita's collection before step 3's upload.
 
 A sync that stops between steps 2 and 3 (an error, Cancel, the power) leaves the added notes in the
 Vita's collection, not yet on the server: their results stay `added` with `synced: false`, and the
@@ -262,6 +281,7 @@ A client asks once, and again whenever it wants other fields:
 ```
 
 - `notetypes`: the note types to index, by name. Empty: every note type that has a `key` field.
+  The app serves at most 64 requests (clients).
 - `key`: a field name.
 - `reading` (optional): a second field paired with `key`.
 
@@ -294,9 +314,11 @@ Every file says `"v"`, and `interface.json` lists the versions the app speaks.
 - A change that a version-1 reader would misread gets a new number.
 - The app keeps reading version-1 inbox files.
 - **An unknown `v`:**
-  - the app leaves an inbox file with a `v` it does not know where it is, unread and unchanged; it
-    counts it in `status.json`'s `unknown`, and its Inbox screen tells the user to update the app;
-  - a client treats an outbox, status or index file with a `v` it does not know as absent.
+  - the app leaves an inbox file with a `v` it does not know where it is, unprocessed and unchanged;
+    it counts it in `status.json`'s `unknown`, and its Inbox screen tells the user to update the
+    app. It writes no index for a request with a `v` it does not know;
+  - a client treats an outbox, status or index file with a `v` it does not know as absent, and an
+    `interface.json` with a `v` it does not know as an app it cannot use.
 
 ## Security
 

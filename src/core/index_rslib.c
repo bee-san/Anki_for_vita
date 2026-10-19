@@ -216,7 +216,7 @@ static void say(void (*log)(void *, const char *), void *ud, const char *fmt, ..
 }
 
 int afv_index_rslib(rsl_ctx *ctx, const AfvFs *fs, const char *root, AfvArena *a, int64_t mod_ms, int64_t now_ms,
-                    void (*log)(void *ud, const char *line), void *log_ud, AfvIndexRun *run)
+                    int64_t notes, void (*log)(void *ud, const char *line), void *log_ud, AfvIndexRun *run)
 {
     size_t mark = afv_arena_mark(a);
     char dir[AFV_PATH_MAX];
@@ -255,6 +255,8 @@ int afv_index_rslib(rsl_ctx *ctx, const AfvFs *fs, const char *root, AfvArena *a
         }
         mem_size = afv_arena_free(a);
         mem_size = mem_size > 65536u ? (mem_size - 65536u) & ~(size_t)7 : 0;
+        if (notes >= 0 && notes < (int64_t)UINT32_MAX && afv_index_mem_for((uint32_t)notes) < mem_size)
+            mem_size = (afv_index_mem_for((uint32_t)notes) + 7u) & ~(size_t)7; /* (one pass for every note) */
         if (mem_size < afv_index_min_mem() || !(mem = afv_arena_alloc(a, mem_size))) {
             say(log, log_ud, "index: not enough memory to build an index");
             afv_arena_release(a, m2);

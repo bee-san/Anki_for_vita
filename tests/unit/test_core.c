@@ -703,6 +703,16 @@ static void test_inbox(void)
         remove(p);
         CHECK(afv_inbox_finalize(&env, &a, &k) == 0 && result_is("rubi", "j1", "added", 1) && !inbox_has("rubi", "j1.json"));
     }
+    /* E1: a first duplicate_check field that is empty once normalised compares nothing: no duplicate */
+    f.notes[f.n_notes].nid = 1792399600000LL;
+    f.notes[f.n_notes].ntid = 1001;
+    snprintf(f.notes[f.n_notes].guid, sizeof(f.notes[0].guid), "EMPTY-FRONT");
+    snprintf(f.notes[f.n_notes].flds, sizeof(f.notes[0].flds), "<img src=\"a.jpg\">\x1f" "same");
+    f.n_notes++;
+    note_file("rubi", "q1", "{\"v\":1,\"id\":\"q1\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                            "\"fields\":{\"Front\":\"<br>\",\"Back\":\"same\"},\"duplicate_check\":{\"fields\":[\"Front\",\"Back\"]},"
+                            "\"created\":1792399601}");
+    CHECK(afv_inbox_add(&env, &a, &k) == 0 && result_is("rubi", "q1", "added", 0));
     /* B1: an add that stopped while copying a note's media file left it half-copied; the journal
      * names the note, so the leftover is replaced and the note added (not rejected) */
     {

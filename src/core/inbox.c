@@ -1097,6 +1097,10 @@ static int process(Batch *b)
             if (!(nt->dup_norm[k] = afv_arena_strndup(b->a, nt->ordered[nt->dup_idx[k]], n)))
                 return AFV_E_OOM;
             nt->dup_len[k] = afv_index_normalize(nt->dup_norm[k], n, reading_flag(k));
+            if (k == 0 && !nt->dup_len[0]) {
+                nt->dup_ok = 0; /* (an empty key compares nothing: docs/interface.md, E1) */
+                break;
+            }
         }
         if (nt->n_dup && nt->dup_ok)
             nt->dup_hash = key_hash(nt->nt->id, nt->dup_norm, nt->dup_len, nt->n_dup);

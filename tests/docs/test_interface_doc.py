@@ -200,7 +200,7 @@ class Rules(unittest.TestCase):
         "A name the note type does not have rejects the note.",
         "At most 64 fields.",
         "the first listed field compared as an index key, the second (when there is one) as its reading",
-        "A field over 4,096 bytes is not compared, so it finds no note.",
+        "A field over 4,096 bytes is not compared, so it finds no note, and neither does a first listed field that is empty once normalised.",
         "The app serves at most 64 requests (clients).",
         "Created when the collection does not have it, with its missing parents, as Anki does.",
         "compared exactly (case-sensitively)",
@@ -277,7 +277,7 @@ class Rules(unittest.TestCase):
 
 # The whole document, pinned: its SHA-256 with runs of white space folded to one space. A change to
 # the interface changes this number in the same pull request, and is listed in issue #1.
-INTERFACE_SHA256 = "26c6d0936e98e651e88e51b231e4ec810d74132d67e40307c44c1c7df9c9863f"
+INTERFACE_SHA256 = "35e9b675951a2c75d881e1d8406db3bbb30a9be29f9af9d4185dab757a8885f7"
 
 
 class Pinned(unittest.TestCase):

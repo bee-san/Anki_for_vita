@@ -475,7 +475,7 @@ int afv_sync_sign_in(AfvArena *a, const char *endpoint, const char *user, const 
 static int sign_in(AfvArena *a, const char *endpoint, const char *user, const char *password, const char *trust_sha256,
                    const AfvSyncUi *ui, char *msg, size_t cap)
 {
-    char host[AFV_ENDPOINT_MAX];
+    char host[AFV_ENDPOINT_MAX], ep[AFV_ENDPOINT_MAX];
     const char *use = NULL;
     size_t use_len = 0, mark = afv_arena_mark(a);
     AfvAccount acc;
@@ -492,10 +492,12 @@ static int sign_in(AfvArena *a, const char *endpoint, const char *user, const ch
     }
     if (!endpoint || !*endpoint)
         endpoint = AFV_ANKIWEB;
-    if (strlen(endpoint) >= AFV_ENDPOINT_MAX) {
-        afv_snprintf(msg, cap, "The server's address is too long.");
+    /* one grammar before any use (audit-afv-app F1): what the pages show is the host that is used */
+    if (afv_endpoint_lower(endpoint, ep, sizeof(ep))) {
+        afv_snprintf(msg, cap, "Type the server's address as https://name/ (or https://name:port/path/).");
         return AFV_E_SYNC_SERVER;
     }
+    endpoint = ep;
     afv_endpoint_host(endpoint, host, sizeof(host));
     if (trust_sha256) { /* (checked before any network call) */
         if (!host[0] || afv_host_is_ankiweb(host)) {
@@ -647,6 +649,10 @@ static int sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r
         ui->progress(ui->ud, AFV_SYNC_STAGE_CHECK, 0, 0);
     memset(&out, 0, sizeof(out));
     rr = rsl_sync(ctx, &auth, mode == AFV_SYNC_NORMAL ? RSL_SYNC_MEDIA : 0, &out, on_progress, &pr);
+    if (rr == RSL_OK && out.new_endpoint[0] && afv_endpoint_lower(out.new_endpoint, out.new_endpoint, sizeof(out.new_endpoint))) {
+        out.new_endpoint[0] = '\0'; /* (not an address of the app's grammar: the old one stays) */
+        elog("account: the server's new address is not one the app takes: the old one stays");
+    }
     if (rr == RSL_OK && out.new_endpoint[0]) { /* the server moved the account: kept */
         char nh[AFV_ENDPOINT_MAX];
         afv_endpoint_host(out.new_endpoint, nh, sizeof(nh));

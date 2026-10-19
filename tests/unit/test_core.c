@@ -1205,6 +1205,47 @@ static void test_account(void)
         CHECK(afv_account_remove(&afs, aroot) == AFV_E_SYNC_LOCAL && aholds(NULL) == 0);
         fi_fail_sync = 0;
     }
+    /* the endpoint's one grammar (audit-afv-app F1: h6/url_probes.txt's cases and more) */
+    {
+        static const char *const refused[] = {
+            "https://alice:s3cret@anki.example.net/", "https://u:p@ss@anki.example.net/",
+            "https://sync.ankiweb.net\\@evil.example/", "https://evil.example\\@sync.ankiweb.net/",
+            "https://sync.ankiweb%2Enet/", "https://anki.example.net/?a=b", "https://anki.example.net:notaport/",
+            "Https://anki.example.net/", "https://anki.example.net\\users\\alice", "http://anki.example.net/",
+            "https://anki.example.net/#x", "https://", "https://.a/", "https://a./", "https://a..b/", "https://-a/",
+            "https://a:0/", "https://a:65536/", "https://a:/", "https://[]/", "https://[::1/", "https://a b/",
+            "https://a/b c", "https://a/%41", "ftp://a/", "anki.example.net", ""};
+        static const char *const taken[][2] = {
+            {"https://[::1]:27701/", "https://[::1]:27701/"},
+            {"https://anki.example.net/sync-prefix", "https://anki.example.net/sync-prefix"},
+            {"https://ANKI.Example.NET:27701/", "https://anki.example.net:27701/"},
+            {"https://sync.ankiweb.net/", "https://sync.ankiweb.net/"}, {"https://192.168.1.10:8080/", "https://192.168.1.10:8080/"},
+            {"https://localhost:58677/", "https://localhost:58677/"}, {"https://[2001:DB8::1]/", "https://[2001:db8::1]/"},
+            {"https://a.b/c_d/~e-f/", "https://a.b/c_d/~e-f/"}};
+        char out[AFV_ENDPOINT_MAX];
+        for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++)
+            if (afv_endpoint_ok(refused[i])) {
+                fprintf(stderr, "FAIL endpoint taken: %s\n", refused[i]);
+                failures++;
+            }
+        checks++;
+        for (size_t i = 0; i < sizeof(taken) / sizeof(taken[0]); i++)
+            CHECK(afv_endpoint_ok(taken[i][0]) && !afv_endpoint_lower(taken[i][0], out, sizeof(out)) && !strcmp(out, taken[i][1]));
+        /* a stored account whose endpoint breaks the grammar, or has capitals in its host, is unreadable */
+        areset();
+        {
+            const char *t = "{\"v\":1,\"endpoint\":\"https://evil.example\\\\@sync.ankiweb.net/\",\"user\":\"" USER "\",\"hkey\":\"" HKEY "\"}";
+            aput("account.json", t, strlen(t));
+            CHECK(aholds(USER) == -1);
+        }
+        {
+            const char *t = "{\"v\":1,\"endpoint\":\"https://ANKI.example.net/\",\"user\":\"" USER "\",\"hkey\":\"" HKEY "\"}";
+            aput("account.json", t, strlen(t));
+            CHECK(aholds(USER) == -1);
+        }
+        acc_set(&a, "https://evil.example\\@sync.ankiweb.net/", USER, HKEY);
+        CHECK(afv_account_write(&afs, aroot, &a) == AFV_E_PARSE);
+    }
     /* the host name: never a path, a port, a user name or a password */
     {
         static const char *const cases[][2] = {

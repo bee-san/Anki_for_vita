@@ -19,6 +19,7 @@
 #              (driver/rsl_driver.c) and heapcount.so, in WORK/host
 #   host-vfs   the same with the Vita's SQLite VFS (SQLITE_OS_OTHER, bridge/csrc/sqlite_vfs.c),
 #              in WORK/host-vfs
+#   unit       the bridge's own Rust unit tests (cargo test --lib: the extra roots' host scope)
 #   vita       the staticlib for armv7-sony-vita-newlibeabihf with each profile of PROFILES
 #              (default "vita-z vita-s": opt-level z / s, lto fat, codegen-units 1, panic abort),
 #              every build path remapped (--remap-path-prefix, -ffile-prefix-map) to /afv/...
@@ -144,6 +145,11 @@ step_host() {
     host_driver "$WORK/target-host" "$WORK/host"
 }
 
+step_unit() {
+    (cd "$ANKI" && CARGO_TARGET_DIR=$WORK/target-host cargo +"$HOST_TOOLCHAIN" test --locked -p afv_rslib --release \
+        --features heap-stats --lib -j"$JOBS" < /dev/null)
+}
+
 step_host_vfs() {
     (cd "$ANKI" && CARGO_TARGET_DIR=$WORK/target-host-vfs LIBSQLITE3_FLAGS=$SQLITE_VITA_FLAGS \
         cargo +"$HOST_TOOLCHAIN" build --locked -p afv_rslib --release --features heap-stats,vfs -j"$JOBS" < /dev/null)
@@ -251,12 +257,13 @@ step_licences() {
         python3 "$HERE/ci/crate_licences.py" "$HERE/Cargo.lock" > "$HERE/licences-vita.tsv"
 }
 
-[ $# -gt 0 ] || { sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ $# -gt 0 ] || { sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 for s in "$@"; do
     case $s in
         setup) step_setup ;;
         host) step_host ;;
         host-vfs) step_host_vfs ;;
+        unit) step_unit ;;
         vita) step_vita ;;
         vita-link) step_vita_link ;;
         check-vita) step_check_vita ;;

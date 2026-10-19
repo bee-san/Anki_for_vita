@@ -72,11 +72,13 @@ typedef struct rsl_config {
                                     under it: the downloaded file's integrity check); 0: none.
                                     The Vita: 4096 */
     /* afv_rslib 0.2.1 (a caller built with the 0.2.0 header passes the smaller size: NULL here) */
-    const char *extra_ca_host;   /* the one host name extra_ca_pem is trusted for: any other host,
-                                    such as one a server's redirect names, gets only the built-in
-                                    roots (none with RSL_TLS_NO_BUILTIN_ROOTS). RSL_E_ARG for an
-                                    AnkiWeb name. NULL: extra_ca_pem for every host (tests); the
-                                    app always gives the host the user confirmed (AGENTS.md) */
+    const char *extra_ca_host;   /* the one host name (or IP address) extra_ca_pem is trusted for,
+                                    checked on every connection: any other host, such as one a
+                                    server's 308 redirect names, gets only the built-in roots (none
+                                    with RSL_TLS_NO_BUILTIN_ROOTS). RSL_E_ARG for an AnkiWeb name.
+                                    NULL: every host (tests; the app always gives the host the user
+                                    confirmed, AGENTS.md). With or without it, the extra roots never
+                                    vouch for ankiweb.net or any host under it */
 } rsl_config;
 
 typedef struct rsl_auth {
@@ -180,9 +182,10 @@ int rsl_full_sync(rsl_ctx *ctx, const rsl_auth *auth, int upload, uint32_t flags
                   rsl_progress_fn progress, void *user_data);
 int rsl_media_sync(rsl_ctx *ctx, const rsl_auth *auth, rsl_progress_fn progress, void *user_data);
 
-/* Adds a note (and its cards), in one transaction with the deck it may make. A note whose GUID is
- * in the collection is not added again: *note_id is the existing note's and *duplicate
- * RSL_DUP_GUID. */
+/* Adds a note (and its cards) in one transaction with the deck it may make and its creation time:
+ * after a stop at any point the collection has the note with its final id, or nothing of the call
+ * (since afv_rslib 0.2.1). A note whose GUID is in the collection is not added again: *note_id is
+ * the existing note's and *duplicate RSL_DUP_GUID. */
 int rsl_add_note(rsl_ctx *ctx, const rsl_note *note, uint32_t flags, int64_t *note_id, int32_t *duplicate);
 /* Adds a file to the media folder; final_name gets the name it has there, which the note's fields
  * must use: rslib stores a name in Anki's normal form (NFC; the characters [ ] < > : " / ? * ^ \ |

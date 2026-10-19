@@ -182,12 +182,25 @@ class Rules(unittest.TestCase):
 
     PINNED = (
         "at most 65,536 bytes (a note type definition at most 262,144 bytes)",
-        "holds a NUL (U+0000) anywhere, holds a duplicate key in any object",
+        "holds a NUL (U+0000) anywhere or a string that is not Unicode (an escaped lone surrogate",
+        "holds a duplicate key in any object, or breaks its size or depth",
+        "These rules hold for every version, so the app checks them before it reads `v`.",
+        "A media file is 1 byte to 8 MiB.",
         "most significant digit first, of the first 64 bits (big-endian) of the SHA-256 of `<client>:<id>`; a value of 0 gives `a`",
         "1-32 characters from 0x21 to 0x7E",
         "The app never changes a note type the collection has.",
         "a standard note type (`\"type\": 0`); cloze note types are not taken",
-        "1-64 fields with unique, non-empty names; 1-32 templates",
+        "1-64 fields with non-empty names, unique as Anki compares them (case-insensitively); 1-32 templates",
+        "its `name`, and its `id` when the note gives one, equal the note's `notetype`",
+        "except the id, the modification time and the sync state, which it sets",
+        "A note gives at least one of `id` and `name`",
+        "a deck name of at most 1,024 bytes",
+        "A filtered deck's name rejects the note.",
+        "A name the note type does not have rejects the note.",
+        "At most 64 fields.",
+        "the first listed field compared as an index key, the second (when there is one) as its reading",
+        "A field over 4,096 bytes is not compared, so it finds no note.",
+        "The app serves at most 64 requests (clients).",
         "Created when the collection does not have it, with its missing parents, as Anki does.",
         "compared exactly (case-sensitively)",
         "at most 32 Anki tags, each 1-100 bytes, with no space, no U+3000",
@@ -201,10 +214,25 @@ class Rules(unittest.TestCase):
         "an inbox file whose result is already final is removed, never taken again",
         "A client trusts an index only when the request hash in its header is that of the client's own request.",
         "A missing, older, foreign or damaged index means \"unknown\", never \"not there\".",
-        "the app leaves an inbox file with a `v` it does not know where it is, unread and unchanged",
+        "the app leaves an inbox file with a `v` it does not know where it is, unprocessed and unchanged",
+        "It writes no index for a request with a `v` it does not know",
         "a client treats an outbox, status or index file with a `v` it does not know as absent",
         "The interface is not a privilege boundary between apps.",
         "flush it to the card (`sceIoSyncByFd`)",
+        "writes `<name>.tmp`, flushes it (`sceIoSyncByFd`) and closes it",
+        "a `.tmp` is removed; `<name>` there, a `.old` beside it is removed; `<name>` missing, `.old` is renamed back",
+        "A client that removes a final result removes its `.old` too.",
+        "ignore every `*.tmp` file",
+        "A client writes a note's media files and note type file first and its `<id>.json` last",
+        "Once it has written an inbox file, a client never rewrites or deletes it",
+        "The client may remove a final result.",
+        "their inbox files are still there, so the same sync adds them again",
+        "removes the inbox files whose result is final",
+        "always `false` for `duplicate` and `rejected`",
+        "`time`: seconds UTC when the app wrote the result",
+        "`last_sync`: seconds UTC of the last sync that completed",
+        "The app writes each note's result as it takes the note in step 2",
+        "the inbox's notes go into the Vita's collection before step 3's upload",
         "try again up to 3 times, 100 ms apart, before treating the file as absent",
         "it never removes the only copy",
     )
@@ -239,10 +267,24 @@ class Rules(unittest.TestCase):
     def test_the_inbox_steps_are_in_their_order(self):
         steps = re.sub(r"\s+", " ", section("## What a sync does with the inbox", "## A result"))
         order = ["brings its collection up to date with the server", "It takes the inbox's notes",
-                 "It sends the new notes", "It writes the results", "It writes the duplicate indexes"]
+                 "It sends the new notes", "It marks the sent notes' results `synced`",
+                 "It writes the duplicate indexes"]
         at = [steps.find(s) for s in order]
         self.assertTrue(all(i >= 0 for i in at), at)
         self.assertEqual(at, sorted(at))
+
+
+# The whole document, pinned: its SHA-256 with runs of white space folded to one space. A change to
+# the interface changes this number in the same pull request, and is listed in issue #1.
+INTERFACE_SHA256 = "3e1f3206d80a083c7fbaa74963a7da4f276c8b7d13e2d29e1ec254db666b9442"
+
+
+class Pinned(unittest.TestCase):
+    def test_the_document_is_the_pinned_one(self):
+        digest = hashlib.sha256(FLAT.strip().encode()).hexdigest()
+        self.assertEqual(digest, INTERFACE_SHA256,
+                         "docs/interface.md changed: if that is intended, set INTERFACE_SHA256 to "
+                         f"{digest} in tests/docs/test_interface_doc.py and list the change in issue #1")
 
 
 class Guid(unittest.TestCase):

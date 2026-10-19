@@ -245,5 +245,28 @@ call failing in turn, a publication stopped between the renames, and one the eng
 
 ## Measured
 
-The figures of the host's tests are in their output (`measure:` lines). Index sizes follow from the
-format: 128 + 4 (2^B + 1) + 8 N bytes.
+On the host (x86-64, the C builder `afv-index` built RelWithDebInfo, notes from a stream file;
+2026-10-19, at this document's commit's builder). Synthetic Lapis collections of Jiten's frequency
+list's words (`Word,Form` pairs of `freq_media4.csv`: 327,635 words with readings; 5 % of notes mined
+twice, 10 % with HTML around the word, 5 % with the reading in katakana, 3 % without one, 3 % Basic
+notes), schema 18:
+
+| notes | keyed | keys | B | largest bucket | file | one pass: time, memory | in 256 KiB: passes, time | C = Python |
+| ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |
+| 1,000 | 978 | 961 | 6 | 25 | 8,076 B | 0.0017 s, 30,816 B | 1, 0.0017 s | yes |
+| 10,000 | 9,681 | 9,478 | 10 | 20 | 80,052 B | 0.016 s, 104,544 B | 1, 0.016 s | yes |
+| 100,000 | 96,906 | 95,029 | 13 | 27 | 793,132 B | 0.16 s, 800,864 B | 5, 0.77 s | yes |
+| 500,000 | 484,845 | 396,350 | 15 | 33 | 3,302,004 B | 0.82 s, 3,905,632 B | 19, 14.6 s | yes |
+
+"Memory" is the builder's whole memory (the block it is given; it allocates nothing else): the least
+that holds every key in one pass, then a 256 KiB block, which gives the same file in more passes.
+A real-looking collection, made through Anki 26.09.3's own backend: Rubi's `.apkg` packages (706 Lapis
+notes) and 3,000 more Lapis notes, uploaded to the disposable local official sync server and fully
+downloaded by a second desktop (schema 18, integrity check ok): 3,706 notes, 3,510 keys, B = 8, a
+29,236 B index in 6.3 ms and 55,392 B, the reference's bytes, and every note's word found.
+
+A lookup on the host, the file in the page cache: 21.6-21.8 µs with its open and close; a word's two
+keys 1.4 µs. On a Vita a lookup is file I/O: about 15 ms for the open and the header and about 4 ms a
+read [estimate, from Rubi's measured dictionary lookups: 15.3 ms + 3.82 ms a read]. Rubi's reader runs
+14,694 Cortex-A9 instructions a lookup with its keys (86 % SHA-256) [measured under qemu-arm with the
+Vita compiler's objects]. Index sizes follow from the format: 128 + 4 (2^B + 1) + 8 N bytes.

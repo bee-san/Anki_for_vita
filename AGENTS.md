@@ -18,9 +18,9 @@ The plan and the decisions are tracked in issue #1.
   - what was not verified;
   - which pull request it builds on, if any.
 - **CI evidence is local.** GitHub Actions may not run on this private repository, and it does not
-  run on draft pull requests. `bash tools/local_ci.sh` runs CI's jobs (`ci/run.sh`) in their pinned
-  containers on a clean export of a commit. Its summary goes into the pull request body under
-  "CI (local)".
+  run on draft pull requests. `bash tools/local_ci.sh` runs CI's jobs (`ci/run.sh`), each in its
+  pinned container (`ci/Dockerfile.<job>`, else `ci/Dockerfile`), on a clean export of a commit;
+  Actions runs that same script. Its summary goes into the pull request body under "CI (local)".
 
 ## What the app is, and is not
 

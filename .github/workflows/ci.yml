@@ -1,12 +1,14 @@
 name: CI
-# CI's jobs are ci/run.sh's: the same steps run here and in tools/local_ci.sh (in the same Ubuntu
-# 24.04, pinned there by digest). GitHub Actions may not run on this private repository, and it does
-# not run on draft pull requests, which every pull request here is (the owner's rule): a pull
-# request's body then carries tools/local_ci.sh's summary instead (AGENTS.md).
+# CI is tools/local_ci.sh: each job of ci/run.sh in its pinned container (ci/Dockerfile.<job>, else
+# ci/Dockerfile), on a clean export of the commit. Actions runs that same script, so its runs and a
+# local run are the same steps in the same images. Actions may not run on this private repository,
+# and it does not run on draft pull requests, which every pull request here is (the owner's rule): a
+# pull request's body then carries a local run's summary instead (AGENTS.md).
 on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -19,9 +21,15 @@ concurrency:
 jobs:
   docs:
     name: docs (the file interface)
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && xargs -a ci/apt-packages.txt sudo apt-get install -y --no-install-recommends
-      - run: bash ci/run.sh docs
+      - run: bash tools/local_ci.sh --out ci-logs docs
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-logs-docs
+          path: ci-logs/
+          retention-days: 7

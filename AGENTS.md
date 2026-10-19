@@ -46,7 +46,9 @@ The plan and the decisions are tracked in issue #1.
 - **HTTPS only.**
   - The whole certificate chain is verified, and the host name checked, against a pinned root set
     built from a pinned Mozilla bundle; a new release updates the set.
-  - A self-hosted server's own CA may be added in `ux0:data/Anki_for_vita/extra_roots.pem`.
+  - A self-hosted server's own CA may be added by the user in
+    `ux0:data/Anki_for_vita/private/extra_roots.pem` (no client writes there). While extra roots are
+    in use, the Account screen says so.
   - TLS 1.2 or later.
   - No option ever accepts an unverified certificate.
 - **No plain HTTP on the Vita.** `http://` exists only in a host test build with
@@ -98,8 +100,9 @@ The plan and the decisions are tracked in issue #1.
   pull request.
 - Code may be copied or adapted from AnkiDroid (GPL-3.0), its backend Anki-Android-Backend and
   Anki's rslib (AGPL-3.0), bee-san/Rubi_for_vita (GPL-3.0) or anything else whose licence allows
-  it. Record it in [third_party/README.md](third_party/README.md) in the same commit: the source
-  repository, its commit, the paths, the licence and what was changed.
+  it. Record it in `third_party/README.md` in the same commit: the source repository, its commit,
+  the paths, the licence and what was changed. The first change that brings in third-party code
+  creates that file.
 - A pinned dependency is recorded with its URL, version, SHA-256 and licence file.
 
 ## Code

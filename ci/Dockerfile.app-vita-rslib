@@ -1,5 +1,8 @@
-# CI job app-vita-rslib (ci/jobs/app-vita-rslib.sh): the rslib-vita job's image (ci/Dockerfile.rslib-vita):
-# VitaSDK 2026.08 by digest, plus the bridge's pinned toolchain (engine/rslib/ci/install-toolchain.sh).
+# CI job app-vita-rslib (ci/jobs/app-vita-rslib.sh): the rslib-vita job's image (ci/Dockerfile.rslib-vita:
+# VitaSDK 2026.08 by digest, plus the bridge's pinned toolchain, engine/rslib/ci/install-toolchain.sh),
+# with the app's pinned libvita2d in /opt/afv-vita-deps (tools/setup_vita_deps.py), as app-vita's.
 FROM vitasdk/vitasdk@sha256:fd82d88ff456d118eef16533ebf9a3a6ae0e292684fb8a3a35f15f0707b4692d
 COPY engine/rslib/ci/install-toolchain.sh /tmp/install-toolchain.sh
 RUN bash /tmp/install-toolchain.sh /opt/afv-toolchain && chmod -R a+rX /opt/afv-toolchain
+COPY tools/setup_vita_deps.py /tmp/setup_vita_deps.py
+RUN python3 /tmp/setup_vita_deps.py --prefix /opt/afv-vita-deps && chmod -R a+rX /opt/afv-vita-deps

@@ -36,8 +36,12 @@
 #define AFV_MESSAGE_MAX 256
 /* The bridge's own heap at its peak, beside the arena [host-measured, anki-sync-rust's report on
  * Anki_for_vita #1: 7.06 MiB full download, 7.56 MiB normal sync, 5.59 MiB full upload at 50,000
- * notes; 6.05 MiB media, 20 MB in 340 files]. */
+ * notes; 6.05 MiB media, 20 MB in 340 files], before the largest media file's term: rslib holds a
+ * media file whole, about AFV_BRIDGE_HEAP_PER_MEDIA_X10 / 10 times its size on top [host-measured
+ * by audit-afv-engine at 8345f73: 43.6 MB for one 20 MiB file, 18.7 MB for an inbox file at its
+ * 8 MiB cap]. docs/engine.md, Memory. */
 #define AFV_BRIDGE_HEAP_ESTIMATE (8u * 1024u * 1024u)
+#define AFV_BRIDGE_HEAP_PER_MEDIA_X10 21u
 
 /* The app's files, under the platform's root (ux0:data/Anki_for_vita on the Vita). */
 #define AFV_PRIVATE "private"

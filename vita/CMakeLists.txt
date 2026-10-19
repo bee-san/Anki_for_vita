@@ -91,7 +91,15 @@ target_include_directories(AnkiForVita PRIVATE ${AFV_ROOT}/src/app ${AFV_ROOT}/s
   ${AFV_ROOT}/engine/rslib/bridge/include ${AFV_ROOT}/third_party/jsmn ${AFV_VITA_DEPS}/include)
 target_link_directories(AnkiForVita PRIVATE ${AFV_VITA_DEPS}/lib)
 target_compile_options(AnkiForVita PRIVATE -O2 -Wall -Wextra -Werror -ffunction-sections -fdata-sections)
-target_link_options(AnkiForVita PRIVATE -Wl,-q,--gc-sections)
+# VitaSDK's linker script with segment 1 one 64 KiB step later (tools/vita_ldscript.py: vita-elf-create
+# needs room for the SCE data after segment 0, which a text ending near a 64 KiB boundary does not leave).
+set(AFV_LDSCRIPT ${CMAKE_CURRENT_BINARY_DIR}/vita_app.ld)
+execute_process(COMMAND ${Python3_EXECUTABLE} ${AFV_ROOT}/tools/vita_ldscript.py ${CMAKE_C_COMPILER} ${AFV_LDSCRIPT}
+  RESULT_VARIABLE _afv_ld)
+if(NOT _afv_ld EQUAL 0)
+  message(FATAL_ERROR "tools/vita_ldscript.py failed")
+endif()
+target_link_options(AnkiForVita PRIVATE -Wl,-q,--gc-sections -Wl,-T,${AFV_LDSCRIPT})
 target_link_libraries(AnkiForVita vita2d ${AFV_APP_LIBS}
   SceGxm_stub SceDisplay_stub SceCtrl_stub SceTouch_stub ScePvf_stub ScePgf_stub SceIme_stub SceCommonDialog_stub
   SceSysmodule_stub SceAppMgr_stub SceAppUtil_stub SceRtc_stub SceRegistryMgr_stub SceShellSvc_stub

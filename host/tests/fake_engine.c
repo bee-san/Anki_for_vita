@@ -21,7 +21,23 @@ static pthread_mutex_t gate_lock = PTHREAD_MUTEX_INITIALIZER;
 static int at_gate, opened;
 static AfvFs card_fs;     /* src/vita/vita_fs.c: sceIo, the scripted card's */
 static int64_t last_sync; /* the engine keeps it in status.json; the fake in memory */
+static int in_call; /* a sign-in or a sync is inside the fake (under gate_lock) */
+int afv_fake_overlaps;
 AfvExtraRoots afv_fake_roots;
+
+static void enter(int on)
+{
+    pthread_mutex_lock(&gate_lock);
+    in_call = on;
+    pthread_mutex_unlock(&gate_lock);
+}
+
+static void overlap_check(void)
+{
+    pthread_mutex_lock(&gate_lock);
+    afv_fake_overlaps += in_call;
+    pthread_mutex_unlock(&gate_lock);
+}
 int afv_fake_roots_rc, afv_fake_roots_reads, afv_fake_trust_rc, afv_fake_trust_calls;
 char afv_fake_trusted[65], afv_fake_pin[65];
 
@@ -50,6 +66,7 @@ void afv_fake_reset(void)
     afv_fake_roots_rc = afv_fake_roots_reads = afv_fake_trust_rc = afv_fake_trust_calls = 0;
     afv_fake_trusted[0] = afv_fake_pin[0] = '\0';
     last_sync = 0;
+    afv_fake_overlaps = in_call = 0;
 }
 
 static const AfvFs *card(void)
@@ -123,7 +140,9 @@ int afv_sync_account_load(AfvSyncAccount *a)
 {
     char host[AFV_ENDPOINT_MAX];
     AfvAccount acc;
-    int rc = afv_account_read(card(), AFV_APP_ROOT, &acc);
+    int rc;
+    overlap_check();
+    rc = afv_account_read(card(), AFV_APP_ROOT, &acc);
     memset(a, 0, sizeof(*a));
     if (rc == 0) {
         a->signed_in = 1;
@@ -144,12 +163,14 @@ int afv_sync_account_load(AfvSyncAccount *a)
 
 int afv_sync_sign_out(void)
 {
+    overlap_check();
     afv_fake_pin[0] = '\0';
     return afv_account_remove(card(), AFV_APP_ROOT);
 }
 
 int afv_sync_extra_roots_info(AfvArena *a, AfvExtraRoots *out)
 {
+    overlap_check();
     afv_fake_roots_reads++;
     memset(out, 0, sizeof(*out));
     if (!a || !a->base)
@@ -164,6 +185,7 @@ int afv_sync_trust(AfvArena *a, const char *trust_sha256)
 {
     AfvSyncAccount acc;
     char host[AFV_ENDPOINT_MAX];
+    overlap_check();
     afv_fake_trust_calls++;
     snprintf(afv_fake_trusted, sizeof(afv_fake_trusted), "%s", trust_sha256 ? trust_sha256 : "");
     if (!a || !a->base)
@@ -229,8 +251,8 @@ int afv_sync_sign_in(AfvArena *a, const char *endpoint, const char *user, const 
     return afv_sync_sign_in_trusting(a, endpoint, user, password, NULL, ui, msg, cap);
 }
 
-int afv_sync_sign_in_trusting(AfvArena *a, const char *endpoint, const char *user, const char *password,
-                              const char *trust_sha256, const AfvSyncUi *ui, char *msg, size_t cap)
+static int sign_in_body(AfvArena *a, const char *endpoint, const char *user, const char *password,
+                        const char *trust_sha256, const AfvSyncUi *ui, char *msg, size_t cap)
 {
     AfvFakeCall *c = afv_fake_ncalls < AFV_FAKE_STEPS ? &afv_fake_calls[afv_fake_ncalls++] : &afv_fake_calls[0];
     const AfvFakeStep *s;
@@ -268,7 +290,7 @@ int afv_sync_sign_in_trusting(AfvArena *a, const char *endpoint, const char *use
     return s->rc;
 }
 
-int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
+static int run_body(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
 {
     AfvFakeCall *c = afv_fake_ncalls < AFV_FAKE_STEPS ? &afv_fake_calls[afv_fake_ncalls++] : &afv_fake_calls[0];
     const AfvFakeStep *s;
@@ -299,9 +321,29 @@ int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
     if (s->message)
         snprintf(r->message, sizeof(r->message), "%s", s->message);
     if (!s->rc && s->save) {
-        AfvSyncAccount acc;
-        if (afv_sync_account_load(&acc) == 0 && acc.signed_in)
+        AfvAccount acc;
+        if (afv_account_read(card(), AFV_APP_ROOT, &acc) == 0)
             last_sync = afv_test_sdk.utc;
+        afv_account_wipe(&acc);
     }
     return r->rc;
+}
+
+int afv_sync_sign_in_trusting(AfvArena *a, const char *endpoint, const char *user, const char *password,
+                              const char *trust_sha256, const AfvSyncUi *ui, char *msg, size_t cap)
+{
+    int rc;
+    enter(1);
+    rc = sign_in_body(a, endpoint, user, password, trust_sha256, ui, msg, cap);
+    enter(0);
+    return rc;
+}
+
+int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
+{
+    int rc;
+    enter(1);
+    rc = run_body(a, mode, ui, r);
+    enter(0);
+    return rc;
 }

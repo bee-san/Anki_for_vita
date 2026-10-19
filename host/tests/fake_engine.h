@@ -45,6 +45,9 @@ extern AfvPlatform afv_fake_platform;
  * (or fails with afv_fake_roots_rc); a trusting sign-in or afv_sync_trust sets the pin, which
  * afv_sync_account_load reports (extra_roots_changed when afv_fake_roots no longer has its SHA-256),
  * for the account's host only and never AnkiWeb's. */
+/* Calls of the account, extra-roots, trust or sign-out functions made while a sign-in or a sync was
+ * inside the engine (engine.h: one call at a time; audit-afv-deep F1): the app must make none. */
+extern int afv_fake_overlaps;
 extern AfvExtraRoots afv_fake_roots;
 extern int afv_fake_roots_rc, afv_fake_roots_reads;
 extern int afv_fake_trust_rc;       /* what afv_sync_trust returns, before it checks anything (0: it does) */

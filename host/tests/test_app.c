@@ -650,6 +650,90 @@ static void an_unreadable_extra_roots_file(void)
     password_wiped();
 }
 
+/* audit-afv-deep F1: while a sync is inside the engine, page changes, Start and a touch on a tab make
+ * no engine call (the pages keep the account and the extra-roots file as last read); the job's end
+ * reads them again. */
+static void no_engine_call_while_a_sync_runs(void)
+{
+    AfvFakeStep gated = {0};
+    int reads;
+    fresh_card();
+    TEST_ASSERT(afv_fake_account(OWN "/", USER, 0) == 0);
+    afv_fake_roots_file(1);
+    snprintf(afv_fake_pin, sizeof(afv_fake_pin), "%s", afv_fake_roots.file_sha256);
+    start_app();
+    gated.gate = 1;
+    gated.save = 1;
+    afv_fake_script(&gated);
+    press(CROSS); /* Sync now, on the Sync page */
+    wait_gate();
+    reads = afv_fake_roots_reads;
+    for (int i = 0; i < 8; i++)
+        press(SCE_CTRL_SELECT); /* every page twice */
+    press(SCE_CTRL_SELECT);
+    press(SCE_CTRL_SELECT);
+    press(SCE_CTRL_SELECT); /* the Account page */
+    press(SCE_CTRL_START);
+    press(SCE_CTRL_TRIANGLE); /* (refused while busy) */
+    tap(120, 76); /* the Account tab */
+    TEST_CHECK_(afv_fake_overlaps == 0, "%d engine calls during the sync", afv_fake_overlaps);
+    TEST_CHECK(afv_fake_roots_reads == reads && afv_fake_trust_calls == 0);
+    TEST_CHECK(shown("Signed in as " USER) && shown("CA in use for anki.example.net"));
+    afv_fake_open();
+    wait_idle();
+    TEST_CHECK(afv_fake_overlaps == 0 && afv_fake_roots_reads > reads); /* read again once it ended */
+    nothing_held("a sync with page changes");
+}
+
+static int all_zero(const char *p, size_t n)
+{
+    for (size_t i = 0; i < n; i++)
+        if (p[i])
+            return 0;
+    return 1;
+}
+
+/* audit-afv-deep F6, M14a: the worker wipes the password as soon as the engine returns, before the
+ * job is reaped (no frame runs here, so nothing reaps it). */
+static void the_password_is_wiped_when_the_engine_returns(void)
+{
+    AfvFakeStep ok = {0};
+    AfvJobResult r;
+    char msg[160];
+    int wiped = 0;
+    boot();
+    afv_fake_script(&ok);
+    snprintf(afv_job_password(), AFV_PASSWORD_MAX, "%s", PASSWORD);
+    TEST_ASSERT(afv_job_sign_in("", USER, NULL, msg, sizeof(msg)) == 0);
+    for (int i = 0; i < 5000 && !wiped; i++) {
+        wiped = all_zero(afv_job_password(), AFV_PASSWORD_MAX);
+        if (!wiped)
+            usleep(1000);
+    }
+    TEST_CHECK_(wiped, "the password is still in the buffer, the job not reaped");
+    TEST_CHECK(afv_fake_ncalls == 1 && !strcmp(afv_fake_calls[0].password, PASSWORD));
+    for (int i = 0; i < 5000 && !afv_job_reap(&r); i++)
+        usleep(1000);
+    TEST_CHECK(r.kind == AFV_JOB_SIGN_IN);
+}
+
+/* M14b: the reap wipes the password buffer whatever the job, so that nothing typed outlives a job. */
+static void the_reap_wipes_a_leftover_password(void)
+{
+    AfvFakeStep ok = {0};
+    AfvJobResult r;
+    char msg[160];
+    int reaped = 0;
+    boot_signed_in("");
+    afv_fake_script(&ok);
+    TEST_ASSERT(afv_job_sync(AFV_SYNC_NORMAL, msg, sizeof(msg)) == 0);
+    snprintf(afv_job_password(), AFV_PASSWORD_MAX, "%s", PASSWORD); /* left in the buffer during the job */
+    for (int i = 0; i < 5000 && !(reaped = afv_job_reap(&r)); i++)
+        usleep(1000);
+    TEST_ASSERT(reaped && r.kind == AFV_JOB_SYNC);
+    TEST_CHECK(all_zero(afv_job_password(), AFV_PASSWORD_MAX));
+}
+
 /* http:// is refused (the Vita's build), or accepted in the host test build with AFV_SYNC_ALLOW_HTTP. */
 static void an_http_address_with_the_test_flag(void)
 {
@@ -1377,6 +1461,9 @@ TEST_LIST = {
     {"no_trust_question_for_ankiweb", no_trust_question_for_ankiweb},
     {"the_pin_on_the_account_page", the_pin_on_the_account_page},
     {"an_unreadable_extra_roots_file", an_unreadable_extra_roots_file},
+    {"no_engine_call_while_a_sync_runs", no_engine_call_while_a_sync_runs},
+    {"the_password_is_wiped_when_the_engine_returns", the_password_is_wiped_when_the_engine_returns},
+    {"the_reap_wipes_a_leftover_password", the_reap_wipes_a_leftover_password},
     {"other_bad_addresses", other_bad_addresses},
     {"the_keyboard_cancelled_at_each_step", the_keyboard_cancelled_at_each_step},
     {"a_wrong_password", a_wrong_password},

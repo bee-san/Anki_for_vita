@@ -182,11 +182,24 @@ static void utc_words(int64_t utc, char *out, size_t cap)
 
 /* ---------------- what is on the card ---------------- */
 
+/* 1 while a sign-in or a sync runs: the engine is the worker's then (engine.h: one call at a time;
+ * its file layer has no lock: audit-afv-deep F1), so the main thread calls none of it and the pages
+ * keep the account and the extra-roots file as they last read them; the job's end reads them again. */
+static int engine_busy(void)
+{
+    AfvJobState s;
+    afv_job_state(&s);
+    return s.kind == AFV_JOB_SIGN_IN || s.kind == AFV_JOB_SYNC;
+}
+
 /* The extra-roots file's first certificate, for the Account page and the trust questions. */
 static void read_roots(void)
 {
     AfvArena a;
-    void *mem = malloc(ROOTS_ARENA);
+    void *mem;
+    if (engine_busy())
+        return;
+    mem = malloc(ROOTS_ARENA);
     memset(&roots, 0, sizeof(roots));
     if (!mem) {
         roots_rc = AFV_E_OOM;
@@ -217,6 +230,8 @@ static int roots_trust(const char *sha)
 
 static void refresh_account(void)
 {
+    if (engine_busy())
+        return;
     account_rc = afv_sync_account_load(&account);
     if (account_rc < 0)
         memset(&account, 0, sizeof(account));

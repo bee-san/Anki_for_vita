@@ -16,8 +16,9 @@
 #endif
 
 /* newlib's heap, taken whole at the start: libvita2d's structures, the system font's library and the
- * keyboard's. The app's own code does not malloc, and the engine works in its own block (src/app/job.h).
- * [estimate: newlib's default heap would be larger; 16 MiB leaves an engine's small allocations room] */
+ * keyboard's, the extra-roots reader's 160 KiB (src/app/app.c read_roots, roots_trust: taken for each call
+ * and freed), and with the engine the bridge's own heap (48 MiB then: vita/CMakeLists.txt). The engine's
+ * C layer works in its own block (src/app/job.h). [estimate: 16 MiB leaves the build with no engine room] */
 #ifndef AFV_HEAP_BYTES
 #define AFV_HEAP_BYTES (16 * 1024 * 1024)
 #endif

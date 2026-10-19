@@ -35,11 +35,14 @@ console's own Enter and Cancel (○ and × swap with `/CONFIG/SYSTEM/button_assi
 Sign in is a question, then the system keyboard, step by step:
 
 1. **Sign in to**: *AnkiWeb* / *My own server* / *Cancel*. One's own server's address is typed
-   (`SCE_IME_TYPE_URL`, starting from `https://` or the address typed before). It must be
-   `https://` with a host name and no space; `http://` is refused (*Only https:// addresses: the
-   password and the server's key must be encrypted on the way.*), except in the host test build with
-   `AFV_SYNC_ALLOW_HTTP`, which a Vita build refuses to compile (`#error` in `src/app/app.c`). A `/`
-   is added at its end, as Anki's own settings take it.
+   (`SCE_IME_TYPE_URL`, starting from `https://` or the address typed before). It must be the
+   engine's one endpoint grammar (`src/core/account.h` `afv_endpoint_ok`; audit-afv-app F1):
+   `https://`, a host of `[A-Za-z0-9.-]` or a bracketed IPv6 literal, an optional port 1-65535, a path
+   of `[A-Za-z0-9._~/-]`; never a user name or password (`@`), `\`, `%`, `?`, `#` or a space, and the
+   page says which. The scheme is taken in any letter case, the host is stored in lower case
+   (`afv_endpoint_lower`), and a `/` is added at its end, as Anki's own settings take it. `http://` is
+   refused in every build (*Only https:// addresses: the password and the server's key must be
+   encrypted on the way.*).
 2. The user name (`SCE_IME_TYPE_MAIL`: AnkiWeb's is an e-mail address), the one typed before offered.
 3. The password, masked (`SCE_IME_DIALOG_TEXTBOX_MODE_PASSWORD`), never offered back.
 
@@ -95,15 +98,15 @@ or a sync, for the whole job:
 
 | Memory | Size | Where from |
 | --- | --- | --- |
-| The engine's block | `afv_sync_arena_bytes()`, rounded up to 4 KiB | the engine (the fake's: 1 MiB + 5 B, so 1,052,672 B) |
-| The worker's stack | 256 KiB (`AFV_JOB_STACK`) | [estimate] the engine's pull request measures its need and sets it |
-| newlib's heap | 16 MiB (`AFV_HEAP_BYTES`, `src/app/main.c`) | [estimate] libvita2d's structures, the font and keyboard libraries; the app's own code does not `malloc` |
-| The app's static buffers | 27,200 B of `.bss` (the inbox count's work and file buffers 17,440 B, the text layouts 5,068 B, a job's result 1,856 B, the counts 980 B, the question 848 B, ...) | [measured: `arm-vita-eabi-nm` of the linked ELF] |
+| The engine's block | `afv_sync_arena_bytes()`, rounded up to 4 KiB (12 MiB with the rslib engine) | the engine (the fake's: 1 MiB + 5 B, so 1,052,672 B) |
+| The worker's stack | 2 MiB with the engine (`AFV_JOB_STACK`, `0x200000` in the ELF), 256 KiB without | [estimate] rslib's stack use on the console is not measured |
+| newlib's heap | 48 MiB with the engine (`AFV_HEAP_BYTES`, `0x03000000` in the ELF), 16 MiB without | [estimate] for the bridge's own heap (engine.h `AFV_BRIDGE_HEAP_ESTIMATE`, 8 MiB [host-measured]), libvita2d, the font and keyboard libraries, and the extra-roots reader's 160 KiB, taken with `malloc` for each read of the file and freed (`read_roots`, `roots_trust`) |
+| The app's static buffers | the Inbox count's 148,576 B (`c.0`: a note read whole and its strings, to read its `v` as the engine does), the text layouts 5,324 B, a job's result 3,752 B, the counts 1,044 B, the question 852 B, ... | [measured: `arm-vita-eabi-nm` of the no-engine ELF at 2c4321f] |
 | newlib's thread structures | 276,480 B of `.bss` (`reent_list`) | [measured: the same] |
 
-The Vita build of `9dc3d1d` (no engine: `src/app/engine_none.c`): `eboot.bin` 91,411 B, the VPK
-92,592 B; the ELF's text 105,364 B, data 4,496 B, bss 312,720 B [measured: `ci/jobs/app-vita.sh` in
-vitasdk/vitasdk:2026.08 by digest].
+The Vita build of `2c4321f` with no engine: `eboot.bin` 104,110 B, the VPK 117,164 B (with LICENSE.txt);
+the ELF's text 120,148 B, data 4,548 B, bss 446,976 B [measured: vitasdk/vitasdk:2026.08 by digest].
+With the engine, the release builder's figures (below) are the current ones.
 
 ## The log
 
@@ -136,7 +139,6 @@ ASan and UBSan. CI's job is `ci/jobs/app-host.sh`; `ci/jobs/app-vita.sh` builds 
 | `counts` | every result status, what a reader skips, results under their `.old` name, unreadable results, more clients than listed, a stop, an unreadable folder |
 | `app` | the pages' layout and tabs; sign-in to AnkiWeb and to one's own server, an `http://` address, bad addresses, the keyboard cancelled at each step, an answer too long for its room, a wrong password, a stop; sign out confirmed, cancelled and failed; an unreadable account; syncs with no changes and synced, stopped half way, every error, the clock, a refused key; the full-sync question both ways, one way and none, Upload's confirmation; no memory, no thread; the keep-awake tick; leaving during a sync, a sign-in and a count; the Inbox page's rows, touch and stick; the log; the PS button lock, the block and the thread released after every job; the extra-roots pin (the question, a file of several certificates refused, the triangle in every state, AnkiWeb); no engine call while a sync runs (F1); each password wipe on its own (F6 M14a, M14b) |
 | `app_testbuild` | the test build (`AFV_TEST_BUILD`): its version and five tabs, the Self-test page and its rows, a failing and a stopped run, Export logs (nothing secret in any file), the verbose log |
-| `app_http` | the same app built with `AFV_SYNC_ALLOW_HTTP`: an `http://` address is used |
 | `main` | the Vita entry's loop until Cancel, its exit, the platform it gives the engine, no font |
 | `engine_none` | the Vita build's engine stand-in |
 
@@ -245,7 +247,6 @@ no network: `ci/Dockerfile.app-vita-rslib` is engine-vita's image with libvita2d
 from the tree as engine-vita does and links the app with it; `app-vita` stays the build with no engine
 (its image carries libvita2d too).
 
-What the engine's link still needs:
-
-- its worker stack's need (`AFV_JOB_STACK`, 2 MiB [estimate]) and its heap's (`AFV_HEAP_BYTES`,
-  48 MiB [estimate] for engine.h's `AFV_BRIDGE_HEAP_ESTIMATE`, 8 MiB [host-measured], with room);
+What the engine's link still needs: its worker stack's need (`AFV_JOB_STACK`, 2 MiB [estimate]) and its
+heap's (`AFV_HEAP_BYTES`, 48 MiB [estimate] for engine.h's `AFV_BRIDGE_HEAP_ESTIMATE`, 8 MiB
+[host-measured], with room), both measured on a console.

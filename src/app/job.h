@@ -19,10 +19,10 @@
 #include "counts.h"
 #include "selftest.h"
 
-/* The worker's stack. The engine runs on it: the C engine's deepest call chain (SQLite's parser and
- * its B-tree, BearSSL's handshake, zstd's decoder, the JSON stream) is not measured yet; 256 KiB is
- * an estimate with room, the main thread's default stack on the Vita. The host tests' fake engine
- * needs little. The engine's pull request states the measured need and sets this. [estimate] */
+/* The worker's stack. The engine runs on it: with the rslib engine, Anki's Rust code and its SQLite,
+ * rustls and zstd, 2 MiB (vita/CMakeLists.txt: Rust threads' default stack) [estimate: not measured on a
+ * console]; without an engine, 256 KiB, the main thread's default stack on the Vita. The host tests'
+ * fake engine needs little. */
 #ifndef AFV_JOB_STACK
 #define AFV_JOB_STACK (256u * 1024u)
 #endif

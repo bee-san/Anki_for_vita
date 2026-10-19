@@ -47,8 +47,9 @@ where `lower` folds ASCII A-Z only and `t1, t2, ...` are the note types' names, 
 ascending byte order, each once. Two requests that are equal once normalised so (the same key,
 reading and note type names, ASCII case and order aside) have the same hash. Requests that only
 happen to index the same notes may not: `[]` and `["Lapis"]` hash differently even in a collection
-whose only note type with the field is Lapis. The index's header carries it, so a client can tell that an index is the one it asked for.
-For the request above it is `050ce21040448110`; with `"notetypes": ["Lapis"]`, `a655ea21cddf8c3b`.
+whose only note type with the field is Lapis. The index's header carries it, so a client can tell
+that an index is the one it asked for. For the request above it is `050ce21040448110`; with
+`"notetypes": ["Lapis"]`, `a655ea21cddf8c3b`.
 
 ## The keys
 
@@ -91,9 +92,10 @@ byte by byte in three passes; nothing grows.
    after it (the first `]`: `a[]b]` is not a group) and at least one byte between them, and a
    non-empty *base* before it, is a furigana group `base[text]`. The base is what the output holds
    since the last space, the last group or the start (a `>` does not end it: in `x>y[z]` the base is
-   `x>y`, where Anki's pattern stops at `>`). The group becomes its base (a form) or its text (a reading), and a space before the base
-   is removed with it (Anki's `{{furigana:}}` and `{{kana:}}` pattern `" ?([^ >]+?)\[(.+?)\]"` on text
-   whose HTML is gone). So `日本[にほん] 語[ご]` is `日本語` as a form, `にほんご` as a reading.
+   `x>y`, where Anki's pattern stops at `>`). The group becomes its base (a form) or its text (a
+   reading), and a space before the base is removed with it (Anki's `{{furigana:}}` and `{{kana:}}`
+   pattern `" ?([^ >]+?)\[(.+?)\]"` on text whose HTML is gone).
+   So `日本[にほん] 語[ご]` is `日本語` as a form, `にほんご` as a reading.
 3. **Folding**, reading the bytes left to right: a byte E0-EF followed by two bytes 80-BF is read
    whole, as the code point its bits give (an overlong form too: `E0 80 89` reads as a tab); the two
    bytes `C2 A0` read as U+00A0; any other byte is read alone. A whitespace character so read
@@ -258,10 +260,10 @@ notes of each of the 256 ranges fit the block's key array (about (block − 22,6
 host); when one range does not fit, the file holds what fitted and says so (flag bit 0 clear, the
 keys it could not hold counted in `lost`). A pass that gives another number of notes than the first
 fails the build (a note changed in place is not noticed: the engine's collection does not change
-during a build). With `last` set (the caller cannot give the notes again) it writes the keys it has and says
-so (flag bit 0 clear, the header's count of keys it could not hold). `afv_index_begin` builds into
-any sink instead of a publication; `afv_index_build` and `afv_index_publish` take the notes from a
-source that is read again for each pass (the host tool and the tests).
+during a build). With `last` set (the caller cannot give the notes again) it writes the keys it has
+and says so (flag bit 0 clear, the header's count of keys it could not hold). `afv_index_begin`
+builds into any sink instead of a publication; `afv_index_build` and `afv_index_publish` take the
+notes from a source that is read again for each pass (the host tool and the tests).
 
 The header counts the notes of the index's note types, so an engine that gives only those (as the
 loop above does) and one that gives every note write the same file.
@@ -309,15 +311,15 @@ notes), schema 18:
 
 "Memory" is the builder's whole memory (the block it is given; it allocates nothing else): the least
 that holds every key in one pass, then a 256 KiB block, which gives the same file in more passes
-(each of its ranges fits it at these sizes).
-A real-looking collection, made through Anki 26.09.3's own backend: Rubi's `.apkg` packages (706 Lapis
-notes) and 3,000 more Lapis notes, uploaded to the disposable local official sync server and fully
-downloaded by a second desktop (schema 18, integrity check ok): 3,706 notes, 3,510 keys, B = 8, a
-29,236 B index in 6.3 ms and 55,392 B, the reference's bytes, and every note's word found.
+(each of its ranges fits it at these sizes). A real-looking collection, made through Anki 26.09.3's
+own backend: Rubi's `.apkg` packages (706 Lapis notes) and 3,000 more Lapis notes, uploaded to the
+disposable local official sync server and fully downloaded by a second desktop (schema 18, integrity
+check ok): 3,706 notes, 3,510 keys, B = 8, a 29,236 B index in 6.3 ms and 55,392 B, the reference's
+bytes, and every note's word found.
 
 A lookup on the host, the file in the page cache: 21.6-21.8 µs with its open and close; a word's two
-keys 1.4 µs. On a Vita a lookup is file I/O: about 15 ms for the open and the header and about 4 ms for each of
-the two reads after it, about 23 ms in all [estimate, from Rubi's measured dictionary lookups:
-15.3 ms + 3.82 ms a read]. Rubi's reader runs
-14,694 Cortex-A9 instructions a lookup with its keys (86 % SHA-256) [measured under qemu-arm with the
-Vita compiler's objects]. Index sizes follow from the format: 128 + 4 (2^B + 1) + 8 N bytes.
+keys 1.4 µs. On a Vita a lookup is file I/O: about 15 ms for the open and the header and about 4 ms
+for each of the two reads after it, about 23 ms in all [estimate, from Rubi's measured dictionary
+lookups: 15.3 ms + 3.82 ms a read]. Rubi's reader runs 14,694 Cortex-A9 instructions a lookup with
+its keys (86 % SHA-256) [measured under qemu-arm with the Vita compiler's objects]. Index sizes
+follow from the format: 128 + 4 (2^B + 1) + 8 N bytes.

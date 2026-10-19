@@ -1,6 +1,6 @@
 /* The app's one worker thread (AGENTS.md: a sync runs on a worker thread; the screen keeps drawing):
  * a sign-in or a sync through the engine (src/core/engine.h), or the Inbox page's count
- * (src/app/inbox.h). One job at a time. The main thread starts it, draws its progress, cancels it and,
+ * (src/app/counts.h). One job at a time. The main thread starts it, draws its progress, cancels it and,
  * once it has ended, joins it (afv_job_reap). For a sign-in or a sync, for the whole job:
  *
  * - the engine's arena is one block of afv_sync_arena_bytes() rounded up to 4 KiB, taken with
@@ -16,7 +16,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "engine.h"
-#include "inbox.h"
+#include "counts.h"
 
 /* The worker's stack. The engine runs on it: the C engine's deepest call chain (SQLite's parser and
  * its B-tree, BearSSL's handshake, zstd's decoder, the JSON stream) is not measured yet; 256 KiB is
@@ -36,7 +36,7 @@ typedef struct {
     int mode;                      /* a sync's AFV_SYNC_NORMAL / _FULL_DOWNLOAD / _FULL_UPLOAD */
     AfvSyncResult sync;            /* a sync's result */
     char message[AFV_MESSAGE_MAX]; /* a sign-in's sentence for the screen (a sync's: sync.message) */
-    AfvInboxCounts counts;         /* a count's */
+    AfvCounts counts;         /* a count's */
     uint64_t bytes_down, bytes_up; /* the most a full download / upload reported */
     size_t arena_size, arena_peak; /* the block, and the most of it the engine used */
     char endpoint[AFV_ENDPOINT_MAX]; /* a sign-in's server */

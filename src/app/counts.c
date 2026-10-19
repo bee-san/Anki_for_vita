@@ -1,4 +1,4 @@
-#include "inbox.h"
+#include "counts.h"
 
 #include <psp2/io/dirent.h>
 #include <psp2/io/fcntl.h>
@@ -14,22 +14,22 @@
 
 #define MISSING ((int)0x80010002u) /* ENOENT */
 
-int afv_inbox_valid_client(const char *s)
+int afv_counts_valid_client(const char *s)
 {
     size_t n = 0;
     for (; s[n]; n++)
         if (!((s[n] >= 'a' && s[n] <= 'z') || (s[n] >= '0' && s[n] <= '9') || s[n] == '_' || s[n] == '-'))
             return 0;
-    return n >= 1 && n <= AFV_INBOX_CLIENT_MAX;
+    return n >= 1 && n <= AFV_COUNTS_CLIENT_MAX;
 }
 
-int afv_inbox_note_file(const char *s, int *len)
+int afv_counts_note_file(const char *s, int *len)
 {
     size_t n = strlen(s), k;
     if (n < 6 || strcmp(s + n - 5, ".json"))
         return 0;
     n -= 5;
-    if (n < 1 || n > AFV_INBOX_ID_MAX)
+    if (n < 1 || n > AFV_COUNTS_ID_MAX)
         return 0;
     for (k = 0; k < n; k++) /* lower case only (docs/interface.md: names differing in case may be one file) */
         if (!((s[k] >= 'a' && s[k] <= 'z') || (s[k] >= '0' && s[k] <= '9') || s[k] == '_' || s[k] == '-'))
@@ -88,7 +88,7 @@ typedef struct {
 static int pending_note(void *ctx, const SceIoDirent *e)
 {
     Pending *p = (Pending *)ctx;
-    p->n += SCE_S_ISREG(e->d_stat.st_mode) && afv_inbox_note_file(e->d_name, NULL);
+    p->n += SCE_S_ISREG(e->d_stat.st_mode) && afv_counts_note_file(e->d_name, NULL);
     return 0;
 }
 
@@ -97,7 +97,7 @@ static int pending_client(void *ctx, const SceIoDirent *e)
     Pending *p = (Pending *)ctx;
     char dir[600];
     int rc;
-    if (!SCE_S_ISDIR(e->d_stat.st_mode) || !afv_inbox_valid_client(e->d_name))
+    if (!SCE_S_ISDIR(e->d_stat.st_mode) || !afv_counts_valid_client(e->d_name))
         return 0;
     snprintf(dir, sizeof(dir), "%s/%s", AFV_APP_INBOX, e->d_name);
     rc = list(dir, "a client's inbox", pending_note, p, &p->budget);
@@ -106,9 +106,9 @@ static int pending_client(void *ctx, const SceIoDirent *e)
     return rc ? -1 : 0;
 }
 
-int afv_inbox_pending(void)
+int afv_counts_waiting(void)
 {
-    Pending p = {0, AFV_INBOX_SCAN_MAX, 0};
+    Pending p = {0, AFV_COUNTS_SCAN_MAX, 0};
     int rc = list(AFV_APP_INBOX, "the inbox", pending_client, &p, &p.budget);
     if (rc < 0 || p.rc < 0)
         return AFV_E_SYNC_LOCAL;
@@ -118,14 +118,14 @@ int afv_inbox_pending(void)
 /* ---------------- the counts ---------------- */
 
 typedef struct {
-    AfvInboxCounts *out;
+    AfvCounts *out;
     int (*stopped)(void *ud);
     void (*progress)(void *ud, int files);
     void *ud;
     int budget;
-    AfvInboxClient *client;
-    unsigned char work[AFV_INBOX_RESULT_MAX * 3 + 1024] __attribute__((aligned(8)));
-    char text[AFV_INBOX_RESULT_MAX + 1];
+    AfvCountsClient *client;
+    unsigned char work[AFV_COUNTS_RESULT_MAX * 3 + 1024] __attribute__((aligned(8)));
+    char text[AFV_COUNTS_RESULT_MAX + 1];
 } Count;
 
 static int stop_now(Count *c)
@@ -134,7 +134,7 @@ static int stop_now(Count *c)
 }
 
 /* A client seen in the inbox or the outbox: its slot (kept sorted by name), or NULL past the limit. */
-static void add_client(AfvInboxCounts *out, const char *name)
+static void add_client(AfvCounts *out, const char *name)
 {
     int at = 0;
     for (; at < out->clients; at++) {
@@ -144,8 +144,8 @@ static void add_client(AfvInboxCounts *out, const char *name)
         if (cmp > 0)
             break;
     }
-    if (out->clients == AFV_INBOX_CLIENTS) {
-        if (at == AFV_INBOX_CLIENTS) {
+    if (out->clients == AFV_COUNTS_CLIENTS) {
+        if (at == AFV_COUNTS_CLIENTS) {
             out->more_clients++;
             return;
         }
@@ -161,7 +161,7 @@ static void add_client(AfvInboxCounts *out, const char *name)
 static int client_seen(void *ctx, const SceIoDirent *e)
 {
     Count *c = (Count *)ctx;
-    if (SCE_S_ISDIR(e->d_stat.st_mode) && afv_inbox_valid_client(e->d_name))
+    if (SCE_S_ISDIR(e->d_stat.st_mode) && afv_counts_valid_client(e->d_name))
         add_client(c->out, e->d_name);
     return 0;
 }
@@ -185,10 +185,10 @@ static void classify(Count *c, const char *path)
         c->client->unreadable++;
         return;
     }
-    while (n < AFV_INBOX_RESULT_MAX + 1 && (k = sceIoRead(fd, c->text + n, (SceSize)(AFV_INBOX_RESULT_MAX + 1 - n))) > 0)
+    while (n < AFV_COUNTS_RESULT_MAX + 1 && (k = sceIoRead(fd, c->text + n, (SceSize)(AFV_COUNTS_RESULT_MAX + 1 - n))) > 0)
         n += k;
     sceIoClose(fd);
-    if (n <= 0 || n > AFV_INBOX_RESULT_MAX) {
+    if (n <= 0 || n > AFV_COUNTS_RESULT_MAX) {
         c->client->unreadable++;
         return;
     }
@@ -229,22 +229,22 @@ static int there(const char *path)
 static int result_file(void *ctx, const SceIoDirent *e)
 {
     Count *c = (Count *)ctx;
-    char path[600], name[AFV_INBOX_ID_MAX + 8];
+    char path[600], name[AFV_COUNTS_ID_MAX + 8];
     size_t n = strlen(e->d_name);
     if (stop_now(c))
         return -1;
     counted(c);
     if (!SCE_S_ISREG(e->d_stat.st_mode))
         return 0;
-    if (n > 4 && n - 4 <= AFV_INBOX_ID_MAX + 5 && !strcmp(e->d_name + n - 4, ".old")) {
+    if (n > 4 && n - 4 <= AFV_COUNTS_ID_MAX + 5 && !strcmp(e->d_name + n - 4, ".old")) {
         memcpy(name, e->d_name, n - 4);
         name[n - 4] = '\0';
-        if (!afv_inbox_note_file(name, NULL))
+        if (!afv_counts_note_file(name, NULL))
             return 0;
         snprintf(path, sizeof(path), "%s/%s/%s", AFV_APP_OUTBOX, c->client->name, name);
         if (there(path)) /* the new one is there too: it counts */
             return 0;
-    } else if (!afv_inbox_note_file(e->d_name, NULL))
+    } else if (!afv_counts_note_file(e->d_name, NULL))
         return 0;
     snprintf(path, sizeof(path), "%s/%s/%s", AFV_APP_OUTBOX, c->client->name, e->d_name);
     classify(c, path);
@@ -260,7 +260,7 @@ static int note_file(void *ctx, const SceIoDirent *e)
     if (stop_now(c))
         return -1;
     counted(c);
-    if (!SCE_S_ISREG(e->d_stat.st_mode) || !afv_inbox_note_file(e->d_name, NULL))
+    if (!SCE_S_ISREG(e->d_stat.st_mode) || !afv_counts_note_file(e->d_name, NULL))
         return 0;
     /* a note with a result is counted by its result (an added one not on the server yet keeps its file) */
     snprintf(path, sizeof(path), "%s/%s/%s", AFV_APP_OUTBOX, c->client->name, e->d_name);
@@ -277,7 +277,7 @@ static int note_file(void *ctx, const SceIoDirent *e)
     return 0;
 }
 
-int afv_inbox_count(AfvInboxCounts *out, int (*stopped)(void *ud), void (*progress)(void *ud, int files), void *ud)
+int afv_counts_read(AfvCounts *out, int (*stopped)(void *ud), void (*progress)(void *ud, int files), void *ud)
 {
     static Count c; /* the worker's: one count at a time */
     char dir[600];
@@ -288,7 +288,7 @@ int afv_inbox_count(AfvInboxCounts *out, int (*stopped)(void *ud), void (*progre
     c.stopped = stopped;
     c.progress = progress;
     c.ud = ud;
-    c.budget = AFV_INBOX_SCAN_MAX;
+    c.budget = AFV_COUNTS_SCAN_MAX;
     if ((k = list(AFV_APP_INBOX, "the inbox", client_seen, &c, &c.budget)) < 0)
         rc = k;
     if (!rc && (k = list(AFV_APP_OUTBOX, "the outbox", client_seen, &c, &c.budget)) < 0)

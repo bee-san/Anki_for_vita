@@ -33,7 +33,7 @@ target_link_libraries(afv_test_sdk PUBLIC Threads::Threads)
 # The app's code but its Vita entry and its engine (src/app/main.c, engine_none.c).
 set(AFV_APP_SRC
   ${AFV_ROOT}/src/app/account.c ${AFV_ROOT}/src/app/applog.c ${AFV_ROOT}/src/app/buttons_vita.c
-  ${AFV_ROOT}/src/app/draw.c ${AFV_ROOT}/src/app/inbox.c ${AFV_ROOT}/src/app/job.c ${AFV_ROOT}/src/app/json.c
+  ${AFV_ROOT}/src/app/draw.c ${AFV_ROOT}/src/app/counts.c ${AFV_ROOT}/src/app/job.c ${AFV_ROOT}/src/app/json.c
   ${AFV_ROOT}/src/app/linebreak.c ${AFV_ROOT}/src/app/shell_hold.c ${AFV_ROOT}/src/app/text_entry.c
   ${AFV_ROOT}/src/app/text_layout.c ${AFV_ROOT}/src/app/utf.c ${AFV_ROOT}/src/core/arena.c)
 add_library(afv_app_common STATIC ${AFV_APP_SRC})
@@ -47,9 +47,9 @@ add_executable(afv-applog-tests ${AFV_ROOT}/host/tests/test_applog.c)
 target_link_libraries(afv-applog-tests afv_app_common)
 add_test(NAME applog COMMAND afv-applog-tests)
 
-add_executable(afv-inbox-tests ${AFV_ROOT}/host/tests/test_inbox.c)
-target_link_libraries(afv-inbox-tests afv_app_common)
-add_test(NAME inbox COMMAND afv-inbox-tests)
+add_executable(afv-counts-tests ${AFV_ROOT}/host/tests/test_counts.c)
+target_link_libraries(afv-counts-tests afv_app_common)
+add_test(NAME counts COMMAND afv-counts-tests)
 
 # The screens with the fake engine; once as the Vita builds them (http:// refused), once with the
 # host test flag AFV_SYNC_ALLOW_HTTP (only its own test runs there).

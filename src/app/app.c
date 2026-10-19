@@ -21,7 +21,7 @@
 #include "buttons_vita.h"
 #include "draw.h"
 #include "errors.h"
-#include "inbox.h"
+#include "counts.h"
 #include "job.h"
 #include "paths.h"
 #include "secure_wipe.h"
@@ -77,7 +77,7 @@ static AfvStickScroll stick;
 static AfvSyncAccount account;
 static int account_rc, extra_roots;
 static int pending = -1;            /* inbox notes waiting, by listing */
-static AfvInboxCounts counts;
+static AfvCounts counts;
 static int counts_valid, inbox_selected, inbox_top;
 static char status[480];
 static int status_error;
@@ -206,7 +206,7 @@ static void show(int p)
     if (p == AFV_PAGE_ACCOUNT || p == AFV_PAGE_SYNC)
         refresh_account();
     if (p == AFV_PAGE_SYNC)
-        pending = afv_inbox_pending();
+        pending = afv_counts_waiting();
     if (p == AFV_PAGE_INBOX)
         start_count();
 }
@@ -554,7 +554,7 @@ static void sync_done(const AfvJobResult *r)
             s->notes_duplicate, s->notes_rejected, s->notes_done, s->notes_pending, down, up, s->media_up, s->media_down,
             (long long)s->notes, s->index_keys, (unsigned)r->arena_peak, (unsigned)r->arena_size);
     refresh_account();
-    pending = afv_inbox_pending();
+    pending = afv_counts_waiting();
     counts_valid = 0;
     if (page == AFV_PAGE_INBOX) /* the results changed: counted again */
         start_count();
@@ -926,7 +926,7 @@ static void draw_inbox(const AfvJobState *s)
         return;
     }
     for (int r = 0; r < ROWS && inbox_top + r < counts.clients; r++) {
-        const AfvInboxClient *c = &counts.c[inbox_top + r];
+        const AfvCountsClient *c = &counts.c[inbox_top + r];
         int y = ROW_Y + r * ROW_PITCH;
         size_t n;
         afv_card(y, ROW_H, inbox_top + r == inbox_selected);
@@ -1041,7 +1041,7 @@ int afv_app_init(const AfvPlatform *p)
     status_error = 0;
     show(AFV_PAGE_ACCOUNT);
     if (account.signed_in)
-        page = AFV_PAGE_SYNC, pending = afv_inbox_pending();
+        page = AFV_PAGE_SYNC, pending = afv_counts_waiting();
     return 0;
 }
 

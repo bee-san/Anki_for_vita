@@ -1,4 +1,4 @@
-/* The Inbox page's counts (src/app/inbox.c) over a memory card of files laid out as
+/* The Inbox page's counts (src/app/counts.c) over a memory card of files laid out as
  * docs/interface.md's: clients' inbox notes and their outbox results of every status, the files a
  * reader skips (*.tmp, bad names, folders), a result found under its .old name, unreadable results,
  * more clients than the page lists, a stop half way, the scan's limit, and a directory that cannot be
@@ -12,7 +12,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "errors.h"
-#include "inbox.h"
+#include "counts.h"
 #include "paths.h"
 #include "sdk.h"
 
@@ -59,7 +59,7 @@ static void result(const char *client, const char *id, const char *status, int s
     put(path, text);
 }
 
-static const AfvInboxClient *client(const AfvInboxCounts *c, const char *name)
+static const AfvCountsClient *client(const AfvCounts *c, const char *name)
 {
     for (int i = 0; i < c->clients; i++)
         if (!strcmp(c->c[i].name, name))
@@ -70,11 +70,11 @@ static const AfvInboxClient *client(const AfvInboxCounts *c, const char *name)
 /* Every status counted where it belongs; a note with a result is counted by its result. */
 static void every_status_is_counted(void)
 {
-    AfvInboxCounts c;
-    const AfvInboxClient *r;
+    AfvCounts c;
+    const AfvCountsClient *r;
     reset();
-    TEST_CHECK(afv_inbox_pending() == 0);
-    TEST_CHECK(afv_inbox_count(&c, NULL, NULL, NULL) == 0 && c.clients == 0 && !c.more_clients);
+    TEST_CHECK(afv_counts_waiting() == 0);
+    TEST_CHECK(afv_counts_read(&c, NULL, NULL, NULL) == 0 && c.clients == 0 && !c.more_clients);
     note("rubi", "n1");                 /* waiting */
     note("rubi", "n2");                 /* waiting */
     note("rubi", "n3");
@@ -88,8 +88,8 @@ static void every_status_is_counted(void)
     note("other-app_2", "a");
     result("other-app_2", "b", "added", 1);
     result("third", "c", "rejected", 0); /* a client in the outbox only */
-    TEST_CHECK(afv_inbox_pending() == 5);
-    TEST_ASSERT(afv_inbox_count(&c, NULL, NULL, NULL) == 0);
+    TEST_CHECK(afv_counts_waiting() == 5);
+    TEST_ASSERT(afv_counts_read(&c, NULL, NULL, NULL) == 0);
     TEST_CHECK(c.clients == 3 && !c.more_clients && !c.truncated);
     /* by name */
     TEST_CHECK(!strcmp(c.c[0].name, "other-app_2") && !strcmp(c.c[1].name, "rubi") && !strcmp(c.c[2].name, "third"));
@@ -107,8 +107,8 @@ static void every_status_is_counted(void)
 /* What a reader skips: *.tmp files, names that are not a client's or a note's, folders, an upper-case id. */
 static void what_is_not_a_note_is_skipped(void)
 {
-    AfvInboxCounts c;
-    const AfvInboxClient *r;
+    AfvCounts c;
+    const AfvCountsClient *r;
     reset();
     note("rubi", "ok");
     put(AFV_APP_INBOX "/rubi/half.json.tmp", "{");
@@ -134,24 +134,24 @@ static void what_is_not_a_note_is_skipped(void)
         snprintf(path, sizeof(path), AFV_APP_INBOX "/rubi/%s", longest);
         put(path, "{}"); /* 65: not one */
     }
-    TEST_CHECK(afv_inbox_pending() == 2);
-    TEST_ASSERT(afv_inbox_count(&c, NULL, NULL, NULL) == 0);
+    TEST_CHECK(afv_counts_waiting() == 2);
+    TEST_ASSERT(afv_counts_read(&c, NULL, NULL, NULL) == 0);
     TEST_CHECK(c.clients == 1);
     TEST_ASSERT((r = client(&c, "rubi")) != NULL);
     TEST_CHECK_(r->waiting == 2 && !r->unsynced && !r->added && !r->unreadable, "%d waiting %d unreadable", r->waiting,
                 r->unreadable);
-    TEST_CHECK(afv_inbox_valid_client("a") && afv_inbox_valid_client("rubi_2-x") && !afv_inbox_valid_client("") &&
-               !afv_inbox_valid_client("A") && !afv_inbox_valid_client("a.b") &&
-               !afv_inbox_valid_client("123456789012345678901234567890123"));
+    TEST_CHECK(afv_counts_valid_client("a") && afv_counts_valid_client("rubi_2-x") && !afv_counts_valid_client("") &&
+               !afv_counts_valid_client("A") && !afv_counts_valid_client("a.b") &&
+               !afv_counts_valid_client("123456789012345678901234567890123"));
 }
 
 /* A result under its .old name (a writer stopped between its renames) counts, once; unreadable ones
  * are counted as such. */
 static void old_and_unreadable_results(void)
 {
-    AfvInboxCounts c;
-    const AfvInboxClient *r;
-    char big[AFV_INBOX_RESULT_MAX + 64];
+    AfvCounts c;
+    const AfvCountsClient *r;
+    char big[AFV_COUNTS_RESULT_MAX + 64];
     reset();
     note("rubi", "a");
     put(AFV_APP_OUTBOX "/rubi/a.json.old", "{\"v\":1,\"status\":\"added\",\"synced\":false}"); /* only the .old */
@@ -167,33 +167,33 @@ static void old_and_unreadable_results(void)
     memcpy(big, "{\"status\":\"added\"}", 18);
     put(AFV_APP_OUTBOX "/rubi/h.json", big);  /* over the size a result is read at */
     put(AFV_APP_OUTBOX "/rubi/i.json", "{\"v\":1,\"status\":\"duplicate\",\"synced\":\"yes\"}");
-    TEST_ASSERT(afv_inbox_count(&c, NULL, NULL, NULL) == 0);
+    TEST_ASSERT(afv_counts_read(&c, NULL, NULL, NULL) == 0);
     TEST_ASSERT((r = client(&c, "rubi")) != NULL);
     TEST_CHECK_(!r->waiting && r->unsynced == 1 && r->added == 1 && r->duplicate == 1 && r->unreadable == 6,
                 "%d waiting, %d unsynced, %d added, %d duplicate, %d unreadable", r->waiting, r->unsynced, r->added,
                 r->duplicate, r->unreadable);
     /* a result that cannot be opened */
     afv_test_io.fail_open_read = "outbox/rubi/b.json";
-    TEST_ASSERT(afv_inbox_count(&c, NULL, NULL, NULL) == 0);
+    TEST_ASSERT(afv_counts_read(&c, NULL, NULL, NULL) == 0);
     TEST_CHECK(client(&c, "rubi")->added == 0 && client(&c, "rubi")->unreadable == 7);
 }
 
 /* More clients than the page lists: the first by name, the rest counted. */
 static void more_clients_than_the_page_lists(void)
 {
-    AfvInboxCounts c;
+    AfvCounts c;
     reset();
-    for (int i = AFV_INBOX_CLIENTS + 4; i > 0; i--) { /* made in reverse order */
+    for (int i = AFV_COUNTS_CLIENTS + 4; i > 0; i--) { /* made in reverse order */
         char name[16];
         snprintf(name, sizeof(name), "c%02d", i);
         note(name, "x");
     }
-    TEST_ASSERT(afv_inbox_count(&c, NULL, NULL, NULL) == 0);
-    TEST_CHECK(c.clients == AFV_INBOX_CLIENTS && c.more_clients == 4);
-    TEST_CHECK(!strcmp(c.c[0].name, "c01") && !strcmp(c.c[AFV_INBOX_CLIENTS - 1].name, "c16"));
+    TEST_ASSERT(afv_counts_read(&c, NULL, NULL, NULL) == 0);
+    TEST_CHECK(c.clients == AFV_COUNTS_CLIENTS && c.more_clients == 4);
+    TEST_CHECK(!strcmp(c.c[0].name, "c01") && !strcmp(c.c[AFV_COUNTS_CLIENTS - 1].name, "c16"));
     for (int i = 0; i < c.clients; i++)
         TEST_CHECK(c.c[i].waiting == 1);
-    TEST_CHECK(afv_inbox_pending() == AFV_INBOX_CLIENTS + 4);
+    TEST_CHECK(afv_counts_waiting() == AFV_COUNTS_CLIENTS + 4);
 }
 
 static int stop_after, polls;
@@ -213,7 +213,7 @@ static void on_progress(void *ud, int files)
 /* A stop half way returns AFV_E_CANCELLED; progress goes up to the files read. */
 static void a_stop_and_the_progress(void)
 {
-    AfvInboxCounts c;
+    AfvCounts c;
     reset();
     for (int i = 0; i < 40; i++) {
         char id[8];
@@ -222,26 +222,26 @@ static void a_stop_and_the_progress(void)
     }
     stop_after = 10;
     polls = progress_calls = 0;
-    TEST_CHECK(afv_inbox_count(&c, stop_soon, on_progress, NULL) == AFV_E_CANCELLED && c.rc == AFV_E_CANCELLED);
+    TEST_CHECK(afv_counts_read(&c, stop_soon, on_progress, NULL) == AFV_E_CANCELLED && c.rc == AFV_E_CANCELLED);
     TEST_CHECK(c.files <= 11);
     stop_after = 1000000;
     polls = progress_calls = 0;
-    TEST_CHECK(afv_inbox_count(&c, stop_soon, on_progress, NULL) == 0 && c.files == 40);
+    TEST_CHECK(afv_counts_read(&c, stop_soon, on_progress, NULL) == 0 && c.files == 40);
     TEST_CHECK(progress_calls >= 2 && progress_last == 40);
 }
 
 /* A folder that cannot be read: AFV_E_SYNC_LOCAL, logged with its place, never a file's name. */
 static void an_unreadable_folder(void)
 {
-    AfvInboxCounts c;
+    AfvCounts c;
     reset();
     note("rubi", "secretword");
     afv_test_io.fail_dopen = "inbox/rubi";
-    TEST_CHECK(afv_inbox_count(&c, NULL, NULL, NULL) == AFV_E_SYNC_LOCAL);
-    TEST_CHECK(afv_inbox_pending() == AFV_E_SYNC_LOCAL);
+    TEST_CHECK(afv_counts_read(&c, NULL, NULL, NULL) == AFV_E_SYNC_LOCAL);
+    TEST_CHECK(afv_counts_waiting() == AFV_E_SYNC_LOCAL);
     afv_test_io.fail_dopen = NULL;
     afv_test_io.fail_dread = "inbox";
-    TEST_CHECK(afv_inbox_count(&c, NULL, NULL, NULL) == AFV_E_SYNC_LOCAL);
+    TEST_CHECK(afv_counts_read(&c, NULL, NULL, NULL) == AFV_E_SYNC_LOCAL);
     afv_test_io.fail_dread = NULL;
     {
         char text[8192] = "";
@@ -267,7 +267,7 @@ TEST_LIST = {
 
 int main(int argc, char **argv)
 {
-    if (!afv_test_tmpdir("inbox"))
+    if (!afv_test_tmpdir("counts"))
         return 2;
     return acutest_main(argc, argv);
 }

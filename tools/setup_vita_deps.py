@@ -15,6 +15,7 @@ from pathlib import Path
 import shutil
 import sys
 import tarfile
+import time
 import urllib.request
 
 PACKAGES = {
@@ -27,8 +28,16 @@ def fetch(name, digest, cache):
     archive = cache / (name + ".tar.xz")
     if not archive.exists() or hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
         tmp = archive.with_suffix(".part")
-        with urllib.request.urlopen(URL.format(name), timeout=120) as response, tmp.open("wb") as out:
-            shutil.copyfileobj(response, out)
+        for attempt in range(1, 5):  # a download that times out is tried again, later each time
+            try:
+                with urllib.request.urlopen(URL.format(name), timeout=120) as response, tmp.open("wb") as out:
+                    shutil.copyfileobj(response, out)
+                break
+            except OSError as error:
+                if attempt == 4:
+                    raise SystemExit(f"setup_vita_deps: {name}: {error}")
+                print(f"setup_vita_deps: {name}: {error}; again in {5 * attempt} s", file=sys.stderr)
+                time.sleep(5 * attempt)
         tmp.replace(archive)
     got = hashlib.sha256(archive.read_bytes()).hexdigest()
     if got != digest:

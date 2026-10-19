@@ -17,7 +17,7 @@ opens on the Sync page when an account is stored, else on Account.
 | --- | --- | --- |
 | **Account** | "Not signed in", "Signed in as *user*" or "The account file cannot be read"; the server (AnkiWeb with its host, or one's own server's host name); the last sync. Below: the AnkiWeb note (signed out, or signed in to AnkiWeb): *Anki for Vita is not an approved AnkiWeb client yet: AnkiWeb may refuse it. A self-hosted Anki sync server works.* While `private/extra_roots.pem` is there: *Extra certificate authorities in use* (AGENTS.md). | Sign in, or Sign out |
 | **Sync** | "Sync now"; the inbox's notes waiting (a listing of `inbox/<client>/*.json`), the last sync's time and how the last try ended; while it runs, its stage and progress (bytes for a full download or upload, counts otherwise) and a bar; a short "How it works". | Sync now |
-| **Inbox** | One row per client (an app that hands in notes), four rows in view: *n waiting, n added, n not on the server yet, n duplicate, n rejected* (and *n unreadable*), counted on the worker from the inbox and the outbox (`src/app/inbox.c`, docs/interface.md). Up/Down (they wrap), the left stick (it stops at the ends) and a touch choose a row; Start counts again. | none |
+| **Inbox** | One row per client (an app that hands in notes), four rows in view: *n waiting, n added, n not on the server yet, n duplicate, n rejected* (and *n unreadable*), counted on the worker from the inbox and the outbox (`src/app/counts.c`, docs/interface.md). Up/Down (they wrap), the left stick (it stops at the ends) and a touch choose a row; Start counts again. | none |
 | **About** | The version; what the app does; the file interface; the AnkiWeb note; the licence, **AGPL-3.0-or-later** (the app links Anki's rslib), and where the source is. | none |
 
 `build/app-host/afv-render-pages DIR > frames.jsonl` (`host/tests/render_pages.c`) drives the app into
@@ -129,7 +129,7 @@ ASan and UBSan. CI's job is `ci/jobs/app-host.sh`; `ci/jobs/app-vita.sh` builds 
 | --- | --- |
 | `account` | the account file: a round trip, 40 malformed files and every cut of a valid one, a failure and a power cut at each of a save's calls, sign out with leftovers and failed removals, the host name, the log |
 | `applog` | a line with the local time, a line cut at its cap, the rotation at 1 MiB (one older file kept), nothing while off |
-| `inbox` | every result status, what a reader skips, results under their `.old` name, unreadable results, more clients than listed, a stop, an unreadable folder |
+| `counts` | every result status, what a reader skips, results under their `.old` name, unreadable results, more clients than listed, a stop, an unreadable folder |
 | `app` | the pages' layout and tabs; sign-in to AnkiWeb and to one's own server, an `http://` address, bad addresses, the keyboard cancelled at each step, an answer too long for its room, a wrong password, a stop; sign out confirmed, cancelled and failed; an unreadable account; syncs with no changes and synced, stopped half way, every error, the clock, a refused key; the full-sync question both ways, one way and none, Upload's confirmation; no memory, no thread; the keep-awake tick; leaving during a sync, a sign-in and a count; the Inbox page's rows, touch and stick; the log; the PS button lock, the block and the thread released after every job |
 | `app_http` | the same app built with `AFV_SYNC_ALLOW_HTTP`: an `http://` address is used |
 | `main` | the Vita entry's loop until Cancel, its exit, the platform it gives the engine, no font |
@@ -149,13 +149,33 @@ Account page shows), `afv_sync_sign_out`, `afv_sync_sign_in`, `afv_sync_run`, `a
 The stages are `AFV_SYNC_STAGE_*`, with bytes for a full download or upload; a result's `message` is
 one or two sentences, the server's own as given.
 
-Until the Vita build links the engine, its engine is `src/app/engine_none.c`: no network; the account
-is `src/app/account.c`'s file (an earlier build's reads, and Sign out removes it); a sign-in or a sync
-says that this build cannot. The host tests' fake engine (`host/tests/fake_engine.c`) keeps its account
-there too. What the engine's link still needs:
+The Vita build's engine is a choice (`vita/CMakeLists.txt` `AFV_ENGINE`):
 
-- its worker stack's need (`AFV_JOB_STACK`) and its heap's (`AFV_HEAP_BYTES`: engine.h's
-  `AFV_BRIDGE_HEAP_ESTIMATE`, 8 MiB [host-measured by the bridge], beside the 12 MiB arena);
-- `net_start` (SceNet and SceNetCtl initialised once, before the first network call);
+- `none` (the default, and CI's `app-vita` job, which has no Rust toolchain): `src/app/engine_none.c`.
+  No network code at all; the account is `src/app/account.c`'s file (an earlier build's reads, and
+  Sign out removes it); a sign-in or a sync says that this build cannot. The host tests' fake engine
+  (`host/tests/fake_engine.c`) keeps its account there too.
+- `rslib` with `AFV_RSLIB_VITA_LIB` (the bridge's `libafv_rslib.a` for `armv7-sony-vita-newlibeabihf`,
+  `engine/rslib/build.sh setup vita`): feat/engine's C layer (`src/core`, `src/index`, `src/vita/fs.c`)
+  and `src/vita/net.c` (`net_start`: SceNet's module, `sceNetInit` with a 256 KiB static pool,
+  `sceNetCtlInit`, once), with newlib's heap at 48 MiB and the worker's stack at 2 MiB [estimates]. The
+  app is AGPL-3.0-or-later then. `tools/check_app_imports.py` checks the eboot: no network library
+  without the engine; SceNet and SceNetCtl, never SceHttp or SceSsl, with it.
+
+**The rslib link, measured** (the vitasdk 2026.08 container, 2026-10-19): feat/engine `a5f264d`'s
+`store_rslib.c` calls the bridge's ABI 2 (`rsl_notetype_find`, `rsl_notetype_get`,
+`rsl_notetype_add_schema11`, `rsl_notes_foreach`, `rsl_media_status`), but the committed
+`engine/rslib/bridge/include/afv_rslib.h` and the only Vita build of the bridge (exp/engine-rslib
+`2c234e3`, anki-sync-rust's `fresh/target-vita/.../vita-z/libafv_rslib.a`) are ABI 1. With ABI 2's
+header, everything compiles and links but those five functions. With them stubbed (an experiment,
+not committed): `eboot.bin` 2,915,513 B, the VPK 2,898,324 B, text 4,150,228 B, data 12,996 B, bss
+603,892 B (SceNet's pool included), 23 import libraries, the network's SceNet and SceNetCtl only. The
+app's link waits for the bridge's ABI 2 for the Vita.
+
+What the engine's link still needs:
+
+- the bridge's ABI 2, committed and built for the Vita;
+- its worker stack's need (`AFV_JOB_STACK`, 2 MiB [estimate]) and its heap's (`AFV_HEAP_BYTES`,
+  48 MiB [estimate] for engine.h's `AFV_BRIDGE_HEAP_ESTIMATE`, 8 MiB [host-measured], with room);
 - `src/vita/fs.h` renamed (its `#include "fs.h"` finds itself, not `src/core/fs.h`; the builds here
   include `src/core/fs.h` ahead of it).

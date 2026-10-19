@@ -11,6 +11,9 @@
 #include "fs.h"
 #include "paths.h"
 #include "../vita/fs.h" /* afv_vita_fs: feat/engine's sceIo files */
+#if AFV_WITH_NET
+#include "../vita/net.h" /* afv_vita_net_start: SceNet for the engine */
+#endif
 
 /* newlib's heap, taken whole at the start: libvita2d's structures, the system font's library and the
  * keyboard's. The app's own code does not malloc, and the engine works in its own block (src/app/job.h).
@@ -46,8 +49,10 @@ int main(void)
     p.fs = &fs;
     p.log = engine_log;
     p.unix_time = unix_time;
-    /* p.net_start (SceNet started before the first network call: src/vita/net.c) comes with the
-     * engine's Vita port; src/app/engine_none.c, this build's engine without it, needs none. */
+#if AFV_WITH_NET
+    p.net_start = afv_vita_net_start; /* SceNet before the engine's first network call */
+#endif
+    /* (a build with no engine, src/app/engine_none.c, has no network code at all) */
     if (afv_app_init(&p) < 0) {
         sceKernelExitProcess(1);
         return 1;

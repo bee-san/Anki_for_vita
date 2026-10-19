@@ -1,11 +1,18 @@
 # Anki for Vita for the Vita: the app (src/app) as a normal application, its VPK (title ID
-# ANKV00001) with the LiveArea placeholder art (assets/), and the checks a release needs:
-# tools/check_app_assets.py on the VPK (the PNG rules and param.sfo). The engine of this build is
-# src/app/engine_none.c until the engine's branch (bee-san/Anki_for_vita#1) is wired in: it has no
-# network code at all.
+# ANKV00001) with the LiveArea placeholder art (assets/), and the VPK's check (tools/check_app_assets.py:
+# the PNG rules and param.sfo).
+#
+# Its engine (AFV_ENGINE):
+#   none   src/app/engine_none.c: no network code at all; a sign-in or a sync says that this build
+#          cannot (the default, and CI's app-vita job, which has no Rust toolchain);
+#   rslib  feat/engine's C layer (src/core, src/index, src/vita) over Anki's rslib behind the bridge's
+#          C ABI: AFV_RSLIB_VITA_LIB names the bridge's static library for armv7-sony-vita-newlibeabihf
+#          (engine/rslib/build.sh setup vita: WORK/target-vita/armv7-sony-vita-newlibeabihf/vita-z/
+#          libafv_rslib.a). The app is AGPL-3.0-or-later then (it links rslib).
 #
 #   python3 tools/setup_vita_deps.py --prefix build/vita-deps
-#   cmake -S vita -B build/vita -DCMAKE_BUILD_TYPE=Release -DAFV_VITA_DEPS=$PWD/build/vita-deps
+#   cmake -S vita -B build/vita -DCMAKE_BUILD_TYPE=Release -DAFV_VITA_DEPS=$PWD/build/vita-deps \
+#     [-DAFV_ENGINE=rslib -DAFV_RSLIB_VITA_LIB=/path/libafv_rslib.a]
 #   cmake --build build/vita
 cmake_minimum_required(VERSION 3.16)
 if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
@@ -27,21 +34,50 @@ set(AFV_VITA_DEPS ${AFV_ROOT}/build/vita-deps CACHE PATH "the pinned VitaSDK pac
 if(NOT EXISTS ${AFV_VITA_DEPS}/include/vita2d.h)
   message(FATAL_ERROR "no libvita2d in ${AFV_VITA_DEPS}: run python3 tools/setup_vita_deps.py --prefix ${AFV_VITA_DEPS}")
 endif()
-set(AFV_APP_VERSION "0.1.0") # src/core/engine.h AFV_APP_VERSION; the VPK's APP_VER below
-set(AFV_APP_VER "00.10")
+set(AFV_ENGINE none CACHE STRING "the app's engine: none or rslib")
+set_property(CACHE AFV_ENGINE PROPERTY STRINGS none rslib)
+set(AFV_RSLIB_VITA_LIB "" CACHE FILEPATH "the rslib bridge's static library for the Vita (AFV_ENGINE=rslib)")
+set(AFV_APP_VER "00.10") # the VPK's APP_VER (src/core/engine.h AFV_APP_VERSION 0.1.0)
 
 file(GLOB AFV_APP_SRC ${AFV_ROOT}/src/app/*.c)
-# src/vita/fs.c: the engine's files over sceIo (feat/engine), given to the engine by src/app/main.c. Its
-# #include "fs.h" finds its own src/vita/fs.h first (the same name as src/core/fs.h's): src/core/fs.h is
-# included ahead of it.
-add_executable(AnkiForVita ${AFV_APP_SRC} ${AFV_ROOT}/src/core/arena.c ${AFV_ROOT}/src/vita/fs.c)
+# src/vita/fs.c: the engine's files over sceIo, which src/app/main.c gives the engine. Its #include "fs.h"
+# finds its own src/vita/fs.h first (the same name as src/core/fs.h's): src/core/fs.h goes ahead of it.
+set(AFV_VITA_SRC ${AFV_ROOT}/src/core/arena.c ${AFV_ROOT}/src/vita/fs.c)
 set_source_files_properties(${AFV_ROOT}/src/vita/fs.c PROPERTIES COMPILE_OPTIONS "-include;${AFV_ROOT}/src/core/fs.h")
-target_include_directories(AnkiForVita PRIVATE ${AFV_ROOT}/src/app ${AFV_ROOT}/src/core ${AFV_ROOT}/third_party/jsmn
-  ${AFV_VITA_DEPS}/include)
+set(AFV_APP_LIBS)
+set(AFV_APP_DEFS)
+if(AFV_ENGINE STREQUAL rslib)
+  if(NOT EXISTS "${AFV_RSLIB_VITA_LIB}")
+    message(FATAL_ERROR "AFV_ENGINE=rslib needs AFV_RSLIB_VITA_LIB: the bridge's libafv_rslib.a for the Vita")
+  endif()
+  list(REMOVE_ITEM AFV_APP_SRC ${AFV_ROOT}/src/app/engine_none.c)
+  set(AFV_ENGINE_SRC ${AFV_ROOT}/src/core/engine.c ${AFV_ROOT}/src/core/store_rslib.c ${AFV_ROOT}/src/core/inbox.c
+    ${AFV_ROOT}/src/core/names.c ${AFV_ROOT}/src/core/jstream.c ${AFV_ROOT}/src/core/fs.c
+    ${AFV_ROOT}/src/index/afv_index.c ${AFV_ROOT}/src/index/afv_index_lookup.c ${AFV_ROOT}/src/index/afv_sha256.c
+    ${AFV_ROOT}/src/vita/net.c)
+  # the engine's code with its own warnings (feat/engine's CMakeLists.txt): not the app's -Werror
+  set_source_files_properties(${AFV_ENGINE_SRC} PROPERTIES COMPILE_OPTIONS "-Wno-error;-Wno-unused-parameter")
+  list(APPEND AFV_VITA_SRC ${AFV_ENGINE_SRC})
+  # The bridge, with newlib's threads and SceNet's sockets under it (its own driver's link:
+  # engine/rslib/build.sh vita-link).
+  set(AFV_APP_LIBS ${AFV_RSLIB_VITA_LIB} pthread SceNet_stub SceNetCtl_stub)
+  # Anki's own heap beside the engine's arena (src/core/engine.h AFV_BRIDGE_HEAP_ESTIMATE, 8 MiB
+  # [host-measured]), with room [estimate]; Rust's threads' default stack for the worker that runs it
+  # [estimate: rslib's stack use on the console is not measured].
+  set(AFV_APP_DEFS AFV_WITH_NET=1 AFV_HEAP_BYTES=48*1024*1024 AFV_JOB_STACK=2u*1024u*1024u)
+  message(STATUS "Anki for Vita: the rslib engine (${AFV_RSLIB_VITA_LIB}); the app is AGPL-3.0-or-later")
+else()
+  message(STATUS "Anki for Vita: no engine (src/app/engine_none.c), no network code")
+endif()
+
+add_executable(AnkiForVita ${AFV_APP_SRC} ${AFV_VITA_SRC})
+target_compile_definitions(AnkiForVita PRIVATE ${AFV_APP_DEFS})
+target_include_directories(AnkiForVita PRIVATE ${AFV_ROOT}/src/app ${AFV_ROOT}/src/core ${AFV_ROOT}/src/index
+  ${AFV_ROOT}/engine/rslib/bridge/include ${AFV_ROOT}/third_party/jsmn ${AFV_VITA_DEPS}/include)
 target_link_directories(AnkiForVita PRIVATE ${AFV_VITA_DEPS}/lib)
 target_compile_options(AnkiForVita PRIVATE -O2 -Wall -Wextra -Werror -ffunction-sections -fdata-sections)
 target_link_options(AnkiForVita PRIVATE -Wl,-q,--gc-sections)
-target_link_libraries(AnkiForVita vita2d
+target_link_libraries(AnkiForVita vita2d ${AFV_APP_LIBS}
   SceGxm_stub SceDisplay_stub SceCtrl_stub SceTouch_stub ScePvf_stub ScePgf_stub SceIme_stub SceCommonDialog_stub
   SceSysmodule_stub SceAppMgr_stub SceAppUtil_stub SceRtc_stub SceRegistryMgr_stub SceShellSvc_stub
   SceProcessmgr_stub SceIofilemgr_stub SceLibKernel_stub SceSysmem_stub m)
@@ -61,3 +97,9 @@ add_custom_target(afv_app_assets ALL
   COMMAND ${Python3_EXECUTABLE} ${AFV_ROOT}/tools/check_app_assets.py ${CMAKE_CURRENT_BINARY_DIR}/Anki_for_vita.vpk
   DEPENDS Anki_for_vita.vpk-vpk ${AFV_ROOT}/tools/check_app_assets.py
   COMMENT "Checking the VPK's LiveArea art and param.sfo")
+# What the eboot imports: no network library without the engine; SceNet and SceNetCtl with it, never
+# SceHttp or SceSsl (the bridge's TLS is its own, rustls with Mozilla's roots).
+add_custom_target(afv_app_imports ALL
+  COMMAND ${Python3_EXECUTABLE} ${AFV_ROOT}/tools/check_app_imports.py --engine ${AFV_ENGINE} $<TARGET_FILE:AnkiForVita>
+  DEPENDS AnkiForVita ${AFV_ROOT}/tools/check_app_imports.py
+  COMMENT "Checking the app's import libraries")

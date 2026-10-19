@@ -78,7 +78,7 @@ static int worker_main(SceSize args, void *argp)
         memcpy(result.message, result.sync.message, sizeof(result.message));
         result.message[sizeof(result.message) - 1] = '\0';
     } else {
-        result.rc = afv_inbox_count(&result.counts, on_stopped, on_files, NULL);
+        result.rc = afv_counts_read(&result.counts, on_stopped, on_files, NULL);
     }
     sceKernelLockMutex(lock, 1, NULL);
     finished = 1;

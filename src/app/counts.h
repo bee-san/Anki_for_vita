@@ -5,8 +5,8 @@
  * <id>.json with a valid id (a *.tmp being written) is not counted; a result found only under its
  * <id>.json.old name (a writer stopped between its renames) counts, as the interface says to read it;
  * a result that is neither there nor under its .old name is looked for 3 times, 100 ms apart. A note
- * with no result whose "v" is not 1 is counted as unknown: the app leaves it alone, and the Inbox page
- * says to update the app (docs/interface.md, "Versions"). */
+ * with no result whose "v" is 2 or more (the engine's rule) is counted as unknown: the app leaves it
+ * alone, and the Inbox page says to update the app (docs/interface.md, "Versions"). */
 #ifndef AFV_APP_COUNTS_H
 #define AFV_APP_COUNTS_H
 
@@ -14,7 +14,7 @@
 #define AFV_COUNTS_CLIENT_MAX 32    /* a client's name: 1-32 of [a-z0-9_-] */
 #define AFV_COUNTS_ID_MAX 64        /* a note's id: 1-64 of [a-z0-9_-] */
 #define AFV_COUNTS_RESULT_MAX 4096  /* a result file read at most (a longer one is unreadable) */
-#define AFV_COUNTS_NOTE_MAX 65536   /* an inbox file's limit (docs/interface.md): read to find its "v" */
+#define AFV_COUNTS_NOTE_MAX 65536   /* an inbox file's limit (src/core/inbox.h AFV_INBOX_JSON_MAX): read for its "v" */
 #define AFV_COUNTS_SCAN_MAX 200000  /* directory entries one count reads at most */
 
 typedef struct {

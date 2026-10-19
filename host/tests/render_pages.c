@@ -96,7 +96,14 @@ int main(int argc, char **argv)
     dump("Account, signed out");
     press(SCE_CTRL_CROSS);
     dump("Sign in: the server question");
+    /* one's own server with a CA file there: the trust question after the address */
+    afv_fake_roots_file(1);
+    afv_test_ime_reply(SCE_IME_DIALOG_BUTTON_ENTER, "https://anki.example.net:27701", 0);
+    press(SCE_CTRL_RIGHT);
+    press(SCE_CTRL_CROSS);
+    dump("Sign in: the CA question");
     press(SCE_CTRL_CIRCLE);
+    memset(&afv_fake_roots, 0, sizeof(afv_fake_roots));
     afv_app_quit();
     /* signed in to one's own server, two notes waiting, an extra CA */
     afv_account_save("https://anki.example.net:27701/", "learner@example.com", AFV_FAKE_HKEY, 1792400000);
@@ -114,13 +121,11 @@ int main(int argc, char **argv)
             fputs("{\"v\":1,\"status\":\"added\",\"synced\":true}", f);
             fclose(f);
         }
-        if ((f = fopen(AFV_APP_EXTRA_ROOTS, "wb"))) {
-            fputs("-----BEGIN CERTIFICATE-----\n", f);
-            fclose(f);
-        }
     }
     afv_test_sdk_reset();
     afv_fake_reset();
+    afv_fake_roots_file(1); /* the CA trusted for this server (the engine's pin) */
+    snprintf(afv_fake_pin, sizeof(afv_fake_pin), "%s", afv_fake_roots.file_sha256);
     afv_app_init(&p);
     frame();
     dump("Sync, signed in");
@@ -160,6 +165,11 @@ int main(int argc, char **argv)
     dump("About");
     press(SCE_CTRL_SELECT);
     dump("Account, signed in");
+    afv_fake_roots_file(2); /* the file changed since */
+    press(SCE_CTRL_START);
+    dump("Account, the CA file changed");
+    press(SCE_CTRL_TRIANGLE);
+    dump("The changed CA file's question");
     afv_app_quit();
     return 0;
 }

@@ -432,6 +432,224 @@ static void sign_in_to_my_own_server(void)
     log_holds_none(secrets);
 }
 
+/* The question's fingerprint lines show the whole SHA-256 (two lines of 16 pairs). */
+static int fingerprint_shown(void)
+{
+    char first[64];
+    snprintf(first, sizeof(first), "SHA-256 %.47s", afv_fake_roots.fingerprint);
+    return shown(first) && text_exactly(afv_fake_roots.fingerprint + 48) != NULL;
+}
+
+/* A sign-in to one's own server with private/extra_roots.pem there: after the address, before the
+ * user name and password, the app shows the CA (subject, SHA-256) for that one host and asks;
+ * "Don't trust it" is focused. Trusted: the engine gets the file's SHA-256 and the Account page says
+ * the CA is in use. */
+static void the_extra_roots_trusted_at_a_sign_in(void)
+{
+    AfvFakeStep ok = {0};
+    ok.save = 1;
+    boot();
+    afv_fake_roots_file(1);
+    afv_fake_script(&ok);
+    afv_test_ime_reply(ENTER_IME, OWN, 0);
+    afv_test_ime_reply(ENTER_IME, USER, 0);
+    afv_test_ime_reply(ENTER_IME, PASSWORD, 0);
+    press(SCE_CTRL_START); /* the page read again: the file is there now */
+    TEST_CHECK(shown("private/extra_roots.pem is there: a sign-in to your server asks about it."));
+    press(CROSS);
+    press(SCE_CTRL_RIGHT);
+    press(CROSS); /* My own server: the address */
+    TEST_CHECK(afv_test_sdk.ime_calls == 1 && afv_test_sdk.threads_created == 0);
+    TEST_CHECK(shown("Trust this certificate authority?") && focused_button("Don't trust it"));
+    TEST_CHECK(shown("For anki.example.net only: private/extra_roots.pem"));
+    TEST_CHECK(shown(afv_fake_roots.subject) && fingerprint_shown());
+    TEST_CHECK(shown("Any app can write that file: trust it only if it is your server's CA."));
+    layout_holds("the trust question");
+    press(SCE_CTRL_LEFT);
+    TEST_CHECK(focused_button("Trust it"));
+    press(CROSS);
+    TEST_CHECK(afv_test_sdk.ime_calls == 3 && !strcmp(afv_test_sdk.ime[1].title, "User name"));
+    wait_idle();
+    TEST_CHECK_(afv_fake_ncalls == 1 && !strcmp(afv_fake_calls[0].trust, afv_fake_roots.file_sha256), "trust '%s'",
+                afv_fake_calls[0].trust);
+    TEST_CHECK(!strcmp(afv_fake_calls[0].endpoint, OWN "/") && !strcmp(afv_fake_pin, afv_fake_roots.file_sha256));
+    TEST_CHECK(shown("CA in use for anki.example.net: private/extra_roots.pem"));
+    TEST_CHECK(shown(afv_fake_roots.subject) && strstr(hints_row(), "\xE2\x96\xB3: CA   Start") != NULL && strstr(hints_row(), ": exit") != NULL);
+    layout_holds("the Account page, the CA in use");
+    password_wiped();
+    log_holds_none(secrets);
+}
+
+/* "Don't trust it" signs in with Mozilla's roots only; Cancel stops before the user name. */
+static void the_extra_roots_not_trusted_or_cancelled(void)
+{
+    AfvFakeStep ok = {0};
+    ok.save = 1;
+    boot();
+    afv_fake_roots_file(4);
+    afv_fake_roots.certs = 3;
+    afv_fake_script(&ok);
+    afv_test_ime_reply(ENTER_IME, OWN, 0);
+    press(CROSS);
+    press(SCE_CTRL_RIGHT);
+    press(CROSS);
+    TEST_CHECK(shown("For anki.example.net only: private/extra_roots.pem (its first of 3)"));
+    press(SCE_CTRL_RIGHT);
+    TEST_CHECK(focused_button("Cancel"));
+    press(CROSS);
+    TEST_CHECK_(strstr(footer(), "Sign in cancelled. Nothing was changed.") != NULL, "%s", footer());
+    TEST_CHECK(afv_test_sdk.ime_calls == 1 && afv_test_sdk.threads_created == 0 && afv_fake_ncalls == 0);
+    /* again, and "Don't trust it" (focused) */
+    afv_test_ime_reply(ENTER_IME, OWN, 0);
+    afv_test_ime_reply(ENTER_IME, USER, 0);
+    afv_test_ime_reply(ENTER_IME, PASSWORD, 0);
+    press(CROSS);
+    press(CROSS); /* (the server question starts on "My own server" now) */
+    TEST_CHECK(focused_button("Don't trust it"));
+    press(CROSS);
+    wait_idle();
+    TEST_CHECK(afv_fake_ncalls == 1 && afv_fake_calls[0].trust[0] == '\0' && !afv_fake_pin[0]);
+    TEST_CHECK(shown("Not trusted for anki.example.net (\xE2\x96\xB3): private/extra_roots.pem"));
+    password_wiped();
+}
+
+/* AnkiWeb never gets the pin: no question at its sign-in (nor for an address under ankiweb.net), and
+ * the Account page says the file is not used for it. */
+static void no_trust_question_for_ankiweb(void)
+{
+    AfvFakeStep ok = {0};
+    ok.save = 1;
+    boot();
+    afv_fake_roots_file(2);
+    afv_fake_script(&ok);
+    afv_fake_script(&ok);
+    sign_in_to_ankiweb_with(PASSWORD);
+    wait_idle();
+    TEST_CHECK(afv_test_sdk.ime_calls == 2 && afv_fake_calls[0].trust[0] == '\0');
+    TEST_CHECK(shown("private/extra_roots.pem is there; it is never used for AnkiWeb."));
+    TEST_CHECK(strstr(hints_row(), "\xE2\x96\xB3") == NULL);
+    press(SCE_CTRL_TRIANGLE);
+    TEST_CHECK(!shown("Trust this certificate authority?") && !shown("Stop trusting"));
+    /* signed out, then one's own server at an AnkiWeb address */
+    press(CROSS);
+    press(SCE_CTRL_LEFT);
+    press(CROSS); /* Sign out */
+    afv_test_ime_reply(ENTER_IME, "https://Sync.AnkiWeb.net./", 0);
+    afv_test_ime_reply(ENTER_IME, USER, 0);
+    afv_test_ime_reply(ENTER_IME, PASSWORD, 0);
+    press(CROSS);
+    press(SCE_CTRL_RIGHT);
+    press(CROSS);
+    TEST_CHECK(!shown("Trust this certificate authority?") && afv_test_sdk.ime_calls == 5);
+    wait_idle();
+    TEST_CHECK(afv_fake_ncalls == 2 && afv_fake_calls[1].trust[0] == '\0' && !afv_fake_pin[0]);
+    password_wiped();
+}
+
+/* Signed in to one's own server with a pin: the triangle turns it off and on; a file that changed
+ * is shown (its new subject and SHA-256) and refused for a sync until trusted again or turned off; a
+ * trust the engine refuses changes nothing; a file that is gone can only be turned off. */
+static void the_pin_on_the_account_page(void)
+{
+    AfvFakeStep ok = {0};
+    char sha2[65];
+    fresh_card();
+    TEST_ASSERT(afv_account_save(OWN "/", USER, AFV_FAKE_HKEY, 0) == 0);
+    afv_fake_roots_file(1);
+    snprintf(afv_fake_pin, sizeof(afv_fake_pin), "%s", afv_fake_roots.file_sha256);
+    start_app();
+    press(SCE_CTRL_SELECT);
+    press(SCE_CTRL_SELECT);
+    press(SCE_CTRL_SELECT); /* (a signed-in app opens on the Sync page) the Account page */
+    TEST_CHECK(shown("CA in use for anki.example.net: private/extra_roots.pem") && fingerprint_shown());
+    /* off */
+    press(SCE_CTRL_TRIANGLE);
+    TEST_CHECK(shown("Stop trusting the certificate?") && focused_button("Cancel"));
+    press(CROSS);
+    TEST_CHECK(afv_fake_trust_calls == 0 && strstr(footer(), "Nothing was changed.") != NULL);
+    press(SCE_CTRL_TRIANGLE);
+    press(SCE_CTRL_LEFT);
+    press(CROSS);
+    TEST_CHECK(afv_fake_trust_calls == 1 && !afv_fake_trusted[0] && !afv_fake_pin[0]);
+    TEST_CHECK_(strstr(footer(), "no longer trusted") != NULL, "%s", footer());
+    TEST_CHECK(shown("Not trusted for anki.example.net (\xE2\x96\xB3): private/extra_roots.pem"));
+    /* on again, the file as it is */
+    press(SCE_CTRL_TRIANGLE);
+    TEST_CHECK(shown("Trust this certificate authority?") && fingerprint_shown() && focused_button("Cancel"));
+    press(SCE_CTRL_LEFT);
+    press(CROSS);
+    TEST_CHECK(afv_fake_trust_calls == 2 && !strcmp(afv_fake_pin, afv_fake_roots.file_sha256));
+    TEST_CHECK_(strstr(footer(), "is trusted for anki.example.net.") != NULL, "%s", footer());
+    /* the file changes: shown, a sync refused before it starts */
+    afv_fake_roots_file(2);
+    snprintf(sha2, sizeof(sha2), "%s", afv_fake_roots.file_sha256);
+    press(SCE_CTRL_START);
+    TEST_CHECK(shown("private/extra_roots.pem changed since you trusted it") && shown("CN=Home Sync CA 2"));
+    TEST_CHECK(text_with("private/extra_roots.pem changed") && text_with("private/extra_roots.pem changed")->color == AFV_OFF);
+    layout_holds("the Account page, a changed file");
+    press(SCE_CTRL_SELECT);
+    {
+        int threads = afv_test_sdk.threads_created, blocks = afv_test_sdk.blocks_allocated;
+        press(CROSS);
+        TEST_CHECK_(strstr(footer(), "has changed since you trusted it") != NULL, "%s", footer());
+        TEST_CHECK(afv_fake_ncalls == 0 && afv_test_sdk.threads_created == threads && afv_test_sdk.blocks_allocated == blocks);
+    }
+    press(SCE_CTRL_SELECT);
+    press(SCE_CTRL_SELECT);
+    press(SCE_CTRL_SELECT); /* back on the Account page */
+    /* trusted again: but the file changed once more meanwhile (the engine refuses: nothing changes) */
+    press(SCE_CTRL_TRIANGLE);
+    TEST_CHECK(shown("The certificate file has changed: trust it?") && focused_button("Cancel"));
+    afv_fake_trust_rc = AFV_E_TLS;
+    press(SCE_CTRL_LEFT);
+    press(SCE_CTRL_LEFT);
+    TEST_CHECK(focused_button("Trust it"));
+    press(CROSS);
+    TEST_CHECK(!strcmp(afv_fake_trusted, sha2) && strcmp(afv_fake_pin, sha2) != 0); /* the pin as it was */
+    TEST_CHECK_(strstr(footer(), "changed again (or is gone): nothing was changed") != NULL, "%s", footer());
+    afv_fake_trust_rc = 0;
+    press(SCE_CTRL_TRIANGLE);
+    press(SCE_CTRL_LEFT);
+    press(SCE_CTRL_LEFT);
+    press(CROSS);
+    TEST_CHECK(!strcmp(afv_fake_pin, sha2) && shown("CA in use for anki.example.net"));
+    /* the file gone: only "Stop trusting it" */
+    memset(&afv_fake_roots, 0, sizeof(afv_fake_roots));
+    press(SCE_CTRL_START);
+    TEST_CHECK(shown("private/extra_roots.pem is gone since you trusted it"));
+    press(SCE_CTRL_TRIANGLE);
+    TEST_CHECK(shown("The certificate file is gone") && !text_exactly("Trust it") && focused_button("Cancel"));
+    press(SCE_CTRL_LEFT);
+    press(CROSS);
+    TEST_CHECK(!afv_fake_pin[0] && !shown("is gone since") && !shown("CA in use"));
+    TEST_CHECK(strstr(hints_row(), "\xE2\x96\xB3") == NULL);
+    (void)ok;
+    TEST_CHECK(log_has("account: extra roots trusted rc=0") && log_has("account: extra roots no longer trusted rc=0"));
+    log_holds_none(secrets);
+}
+
+/* A file the engine cannot read: the page says so, and a sign-in to one's own server asks nothing. */
+static void an_unreadable_extra_roots_file(void)
+{
+    AfvFakeStep ok = {0};
+    ok.save = 1;
+    boot();
+    afv_fake_roots_rc = AFV_E_SYNC_LOCAL;
+    press(SCE_CTRL_START);
+    TEST_CHECK(shown("private/extra_roots.pem cannot be read (see private/log.txt)."));
+    TEST_CHECK(log_has("account: the extra-roots file cannot be read: rc="));
+    afv_fake_script(&ok);
+    afv_test_ime_reply(ENTER_IME, OWN, 0);
+    afv_test_ime_reply(ENTER_IME, USER, 0);
+    afv_test_ime_reply(ENTER_IME, PASSWORD, 0);
+    press(CROSS);
+    press(SCE_CTRL_RIGHT);
+    press(CROSS);
+    wait_idle();
+    TEST_CHECK(afv_test_sdk.ime_calls == 3 && afv_fake_ncalls == 1 && afv_fake_calls[0].trust[0] == '\0');
+    password_wiped();
+}
+
 /* http:// is refused (the Vita's build), or accepted in the host test build with AFV_SYNC_ALLOW_HTTP. */
 static void an_http_address_with_the_test_flag(void)
 {
@@ -1154,6 +1372,11 @@ TEST_LIST = {
     {"sign_in_to_ankiweb", sign_in_to_ankiweb},
     {"sign_in_to_my_own_server", sign_in_to_my_own_server},
     {"an_http_address_with_the_test_flag", an_http_address_with_the_test_flag},
+    {"the_extra_roots_trusted_at_a_sign_in", the_extra_roots_trusted_at_a_sign_in},
+    {"the_extra_roots_not_trusted_or_cancelled", the_extra_roots_not_trusted_or_cancelled},
+    {"no_trust_question_for_ankiweb", no_trust_question_for_ankiweb},
+    {"the_pin_on_the_account_page", the_pin_on_the_account_page},
+    {"an_unreadable_extra_roots_file", an_unreadable_extra_roots_file},
     {"other_bad_addresses", other_bad_addresses},
     {"the_keyboard_cancelled_at_each_step", the_keyboard_cancelled_at_each_step},
     {"a_wrong_password", a_wrong_password},

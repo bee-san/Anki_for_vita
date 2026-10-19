@@ -11,6 +11,8 @@
 #include "applog.h"
 #include "errors.h"
 #include "json.h"
+#include "jstream.h"
+#include "names.h"
 #include "paths.h"
 
 #define MISSING ((int)0x80010002u) /* ENOENT */
@@ -127,7 +129,8 @@ typedef struct {
     AfvCountsClient *client;
     unsigned char work[AFV_COUNTS_RESULT_MAX * 3 + 1024] __attribute__((aligned(8)));
     char text[AFV_COUNTS_RESULT_MAX + 1];
-    char note[AFV_COUNTS_NOTE_MAX + 1]; /* an inbox note, read to find its "v" */
+    char note[AFV_COUNTS_NOTE_MAX + 1];  /* an inbox note, read to find its "v" */
+    char str[AFV_COUNTS_NOTE_MAX + 64];  /* its strings, as the engine's reader takes them */
 } Count;
 
 static int stop_now(Count *c)
@@ -273,83 +276,35 @@ static int result_file(void *ctx, const SceIoDirent *e)
     return 0;
 }
 
-/* The top-level "v" of the JSON object in s (n bytes): 1 and *v when it is there as an integer, 0 when
- * the object has no "v" or the text is not an object. A skim, not a parse: strings (with their
- * escapes) and nested values are skipped by their depth, with no recursion and no allocation; the
- * engine checks the rest when it takes the note. */
-static int top_level_v(const char *s, size_t n, long *v)
+/* The file's top-level "v": src/core/inbox.c's top_v, the same code over the same reader
+ * (src/core/jstream.c), so that this page and status.json's "unknown" agree. 0 when there is none or
+ * the file is not a JSON object. */
+static int64_t top_v(const char *json, size_t n, char *str, size_t cap)
 {
-    size_t i = 0;
-    int depth = 0, expect_key = 0, key_is_v = 0;
-#define WS(ch) ((ch) == ' ' || (ch) == '\t' || (ch) == '\n' || (ch) == '\r')
-    while (i < n && WS(s[i]))
-        i++;
-    if (i >= n || s[i] != '{')
+    AfvJp p;
+    int64_t v = 0;
+    afv_jp_init_mem(&p, json, n, str, cap);
+    if (afv_jp_next(&p) != AFV_JP_OBJ)
         return 0;
-    depth = 1;
-    expect_key = 1;
-    i++;
-    while (i < n) {
-        char ch = s[i];
-        if (WS(ch) || (depth == 1 && ch == ',')) {
-            if (ch == ',' && depth == 1)
-                expect_key = 1;
-            i++;
-            continue;
-        }
-        if (ch == '"') { /* a string: a key at depth 1 when one is expected, else skipped */
-            size_t start = ++i;
-            while (i < n && s[i] != '"')
-                i += s[i] == '\\' ? 2 : 1;
-            if (i >= n)
+    for (;;) {
+        if (afv_jp_next(&p) != AFV_JP_KEY)
+            return v;
+        if (afv_jp_str_is(&p, "v")) {
+            if (afv_jp_next(&p) != AFV_JP_NUM || afv_jp_int(&p, &v))
                 return 0;
-            if (depth == 1 && expect_key) {
-                key_is_v = i - start == 1 && s[start] == 'v';
-                expect_key = 0;
-            }
-            i++;
-            continue;
+        } else if (afv_jp_skip(&p)) {
+            return v;
         }
-        if (depth == 1 && ch == ':') {
-            i++;
-            while (i < n && WS(s[i]))
-                i++;
-            if (key_is_v && i < n && (s[i] == '-' || (s[i] >= '0' && s[i] <= '9'))) {
-                long value = 0;
-                int neg = s[i] == '-';
-                if (neg)
-                    i++;
-                if (i >= n || s[i] < '0' || s[i] > '9')
-                    return 0;
-                while (i < n && s[i] >= '0' && s[i] <= '9' && value < 100000000)
-                    value = value * 10 + (s[i++] - '0');
-                if (i < n && (s[i] == '.' || s[i] == 'e' || s[i] == 'E'))
-                    return 0; /* not an integer */
-                *v = neg ? -value : value;
-                return 1;
-            }
-            key_is_v = 0;
-            continue;
-        }
-        if (ch == '{' || ch == '[')
-            depth++;
-        else if (ch == '}' || ch == ']') {
-            if (--depth == 0)
-                return 0; /* the object's end: no "v" */
-        }
-        i++;
     }
-    return 0;
-#undef WS
 }
 
-/* An inbox note with no result: unknown when its "v" is an integer other than 1, else waiting (a
- * note the engine cannot take gets its "rejected" result at the next sync). */
+/* An inbox note with no result: unknown when it is valid UTF-8 and its "v" is 2 or more (the engine
+ * leaves it alone: src/core/inbox.c), else waiting (a note the engine cannot take gets its "rejected"
+ * result at the next sync). */
 static void waiting_or_unknown(Count *c, const char *path)
 {
     SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
     int n = 0, k;
-    long v = 0;
     if (fd < 0) {
         c->client->waiting++;
         return;
@@ -357,7 +312,8 @@ static void waiting_or_unknown(Count *c, const char *path)
     while (n < AFV_COUNTS_NOTE_MAX + 1 && (k = sceIoRead(fd, c->note + n, (SceSize)(AFV_COUNTS_NOTE_MAX + 1 - n))) > 0)
         n += k;
     sceIoClose(fd);
-    if (n > 0 && n <= AFV_COUNTS_NOTE_MAX && top_level_v(c->note, (size_t)n, &v) && v != 1)
+    if (n > 0 && n <= AFV_COUNTS_NOTE_MAX && afv_utf8_valid(c->note, (size_t)n) &&
+        top_v(c->note, (size_t)n, c->str, sizeof(c->str)) >= 2)
         c->client->unknown++;
     else
         c->client->waiting++;

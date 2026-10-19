@@ -32,12 +32,26 @@ typedef struct {
     size_t arena_size;
     int arena_ok;                   /* a base, 8-byte aligned, at least afv_sync_arena_bytes() */
     int stopped;                    /* it ended because ui->stopped said so */
+    char trust[65];                 /* a sign-in's trust_sha256 (afv_sync_sign_in_trusting), "" for NULL */
 } AfvFakeCall;
 
 extern AfvFakeCall afv_fake_calls[AFV_FAKE_STEPS];
 extern int afv_fake_ncalls, afv_fake_started;
 extern size_t afv_fake_arena;       /* what afv_sync_arena_bytes says */
 extern AfvPlatform afv_fake_platform;
+
+/* The extra-roots pin, as src/core/engine.c keeps it: afv_sync_extra_roots_info reports afv_fake_roots
+ * (or fails with afv_fake_roots_rc); a trusting sign-in or afv_sync_trust sets the pin, which
+ * afv_sync_account_load reports (extra_roots_changed when afv_fake_roots no longer has its SHA-256),
+ * for the account's host only and never AnkiWeb's. */
+extern AfvExtraRoots afv_fake_roots;
+extern int afv_fake_roots_rc, afv_fake_roots_reads;
+extern int afv_fake_trust_rc;       /* what afv_sync_trust returns, before it checks anything (0: it does) */
+extern int afv_fake_trust_calls;
+extern char afv_fake_trusted[65];   /* the last afv_sync_trust's SHA-256, "" for NULL (off) */
+extern char afv_fake_pin[65];       /* the pin: the SHA-256 the account trusts, "" for none */
+/* A file of one certificate, as afv_sync_extra_roots_info gives it (sha256 set from the seed). */
+void afv_fake_roots_file(int seed);
 
 void afv_fake_reset(void);
 void afv_fake_script(const AfvFakeStep *s);

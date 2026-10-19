@@ -37,6 +37,28 @@ int afv_sync_sign_in(AfvArena *a, const char *endpoint, const char *user, const 
     return AFV_E_NO_ENGINE;
 }
 
+/* The extra-roots pin: with no engine nothing signs in, so nothing is offered or trusted. */
+int afv_sync_extra_roots_info(AfvArena *a, AfvExtraRoots *out)
+{
+    (void)a;
+    memset(out, 0, sizeof(*out));
+    return 0;
+}
+
+int afv_sync_sign_in_trusting(AfvArena *a, const char *endpoint, const char *user, const char *password,
+                              const char *trust_sha256, const AfvSyncUi *ui, char *msg, size_t cap)
+{
+    (void)trust_sha256;
+    return afv_sync_sign_in(a, endpoint, user, password, ui, msg, cap);
+}
+
+int afv_sync_trust(AfvArena *a, const char *trust_sha256)
+{
+    (void)a;
+    (void)trust_sha256;
+    return AFV_E_NO_ENGINE;
+}
+
 int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
 {
     (void)a;

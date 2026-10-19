@@ -22,7 +22,7 @@ find_package(Threads REQUIRED)
 enable_testing()
 
 set(AFV_STUBS ${AFV_ROOT}/host/tests/stubs)
-set(AFV_INCLUDES ${AFV_STUBS} ${AFV_ROOT}/host/tests ${AFV_ROOT}/src/app ${AFV_ROOT}/src/core
+set(AFV_INCLUDES ${AFV_STUBS} ${AFV_ROOT}/host/tests ${AFV_ROOT}/src/app ${AFV_ROOT}/src/core ${AFV_ROOT}/src/index
   ${AFV_ROOT}/third_party/jsmn ${AFV_ROOT}/third_party/acutest/include)
 
 # The scripted SDK: the memory card (sdk_io.c) and the rest (sdk.c).
@@ -35,7 +35,10 @@ set(AFV_APP_SRC
   ${AFV_ROOT}/src/app/account.c ${AFV_ROOT}/src/app/applog.c ${AFV_ROOT}/src/app/buttons_vita.c
   ${AFV_ROOT}/src/app/draw.c ${AFV_ROOT}/src/app/counts.c ${AFV_ROOT}/src/app/job.c ${AFV_ROOT}/src/app/json.c
   ${AFV_ROOT}/src/app/linebreak.c ${AFV_ROOT}/src/app/shell_hold.c ${AFV_ROOT}/src/app/text_entry.c
-  ${AFV_ROOT}/src/app/text_layout.c ${AFV_ROOT}/src/app/utf.c ${AFV_ROOT}/src/core/arena.c)
+  ${AFV_ROOT}/src/app/text_layout.c ${AFV_ROOT}/src/app/utf.c
+  # the C layer's bridge-free parts the app uses, as in the Vita build (vita/CMakeLists.txt)
+  ${AFV_ROOT}/src/core/arena.c ${AFV_ROOT}/src/core/jstream.c ${AFV_ROOT}/src/core/names.c ${AFV_ROOT}/src/core/roots.c
+  ${AFV_ROOT}/src/index/afv_sha256.c)
 add_library(afv_app_common STATIC ${AFV_APP_SRC})
 target_link_libraries(afv_app_common PUBLIC afv_test_sdk)
 

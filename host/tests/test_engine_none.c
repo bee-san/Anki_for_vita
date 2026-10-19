@@ -4,6 +4,7 @@
 #include "acutest.h"
 #undef main
 #include "test_tmpdir.h"
+#include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -42,6 +43,22 @@ static void it_cannot_sync_and_says_so(void)
     afv_arena_init(&arena, mem, sizeof(mem));
     TEST_CHECK(afv_sync_sign_in(&arena, "", "user", "pass", NULL, msg, sizeof(msg)) == AFV_E_NO_ENGINE);
     TEST_CHECK(strstr(msg, "no sync engine yet") != NULL);
+    /* the extra-roots pin: nothing offered (even with the file there), nothing trusted */
+    {
+        AfvExtraRoots er;
+        FILE *f;
+        TEST_ASSERT(mkdir(AFV_APP_ROOT "/private", 0777) == 0 && (f = fopen(AFV_APP_EXTRA_ROOTS, "wb")) != NULL);
+        fputs("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n", f);
+        fclose(f);
+        memset(&er, 0x55, sizeof(er));
+        TEST_CHECK(afv_sync_extra_roots_info(&arena, &er) == 0 && !er.present && !er.subject[0]);
+        msg[0] = '\0';
+        TEST_CHECK(afv_sync_sign_in_trusting(&arena, "https://h.example/", "user", "pass", "00", NULL, msg, sizeof(msg)) ==
+                   AFV_E_NO_ENGINE);
+        TEST_CHECK(strstr(msg, "no sync engine yet") != NULL);
+        TEST_CHECK(afv_sync_trust(&arena, NULL) == AFV_E_NO_ENGINE);
+        TEST_CHECK(afv_sync_account_load(&a) == 0 && !a.extra_roots && !a.extra_roots_changed);
+    }
     TEST_CHECK(afv_sync_run(&arena, AFV_SYNC_NORMAL, NULL, &r) == AFV_E_NO_ENGINE && r.rc == AFV_E_NO_ENGINE && r.index_keys == -1 &&
                strstr(r.message, "cannot sync"));
     TEST_CHECK(afv_sync_arena_bytes() == 4096);

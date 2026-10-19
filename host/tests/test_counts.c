@@ -178,25 +178,28 @@ static void old_and_unreadable_results(void)
     TEST_CHECK(client(&c, "rubi")->added == 0 && client(&c, "rubi")->unreadable == 7);
 }
 
-/* A note with no result whose top-level "v" is an integer other than 1 is unknown (the app leaves it
- * alone; docs/interface.md "Versions"); a "v" inside a nested value, in a string, or not an integer is
- * not the note's, and such a note is waiting (the engine rejects what it cannot take). */
+/* A note with no result is unknown when it is valid UTF-8 and its top-level "v" is 2 or more: the
+ * engine's rule (src/core/inbox.c), which leaves it alone (docs/interface.md "Versions"). A "v" inside a
+ * nested value or a string, or one that is not an integer, is not the note's version, and such a note
+ * is waiting (the engine rejects what it cannot take). */
 static void notes_of_another_version(void)
 {
     static const struct { const char *text; int unknown; } cases[] = {
         {"{\"v\":2,\"id\":\"a\"}", 1},
         {" \n{ \"id\" : \"a\", \"v\" : 3 }", 1},
         {"{\"fields\":{\"v\":1},\"v\":7}", 1},
-        {"{\"v\":-1}", 1},
+        {"{\"v\":1,\"v\":2}", 1},                                 /* the last one, as the engine reads */
         {"{\"v\":1,\"id\":\"a\"}", 0},
-        {"{\"id\":\"a\",\"fields\":{\"v\":2}}", 0},          /* nested: not the note's */
+        {"{\"v\":0}", 0},
+        {"{\"v\":-1}", 0},
+        {"{\"id\":\"a\",\"fields\":{\"v\":2}}", 0},              /* nested: not the note's */
         {"{\"tags\":[\"v\",{\"v\":9}],\"v\":1}", 0},
-        {"{\"id\":\"\\\"v\\\":5\",\"v\":1}", 0},           /* in a string, with escapes */
-        {"{\"v\":\"2\"}", 0},                                   /* a string: malformed, the engine's */
+        {"{\"id\":\"\\\"v\\\":5\",\"v\":1}", 0},                   /* in a string, with escapes */
+        {"{\"v\":\"2\"}", 0},                                     /* a string: malformed, the engine's */
         {"{\"v\":2.5}", 0},
-        {"{\"id\":\"a\"}", 0},                                  /* no v */
-        {"[{\"v\":2}]", 0},                                      /* not an object */
-        {"{\"v\"", 0},                                          /* cut */
+        {"{\"v\":2,\"id\":\"\xff\"}", 0},                         /* not UTF-8 */
+        {"{\"id\":\"a\"}", 0},                                    /* no v */
+        {"[{\"v\":2}]", 0},                                       /* not an object */
         {"", 0},
     };
     AfvCounts c;

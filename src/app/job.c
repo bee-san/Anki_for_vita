@@ -16,6 +16,7 @@
 /* The job's inputs (written by the main thread before the worker starts). */
 static int kind, mode;
 static char endpoint[AFV_ENDPOINT_MAX], user[AFV_USER_MAX];
+static char trust[65]; /* a sign-in's confirmed extra-roots SHA-256, "" for none */
 static char password[AFV_PASSWORD_MAX];
 static AfvArena arena;
 static SceUID block = -1, worker = -1, lock = -1;
@@ -70,7 +71,8 @@ static int worker_main(SceSize args, void *argp)
     (void)args;
     (void)argp;
     if (kind == AFV_JOB_SIGN_IN) {
-        result.rc = afv_sync_sign_in(&arena, endpoint, user, password, &ui, result.message, sizeof(result.message));
+        result.rc = afv_sync_sign_in_trusting(&arena, endpoint, user, password, trust[0] ? trust : NULL, &ui,
+                                              result.message, sizeof(result.message));
         afv_secure_wipe(password, sizeof(password)); /* as soon as the engine is done with it */
     } else if (kind == AFV_JOB_SYNC) {
         result.rc = afv_sync_run(&arena, mode, &ui, &result.sync);
@@ -167,11 +169,12 @@ static int start(int what, char *msg, size_t cap)
     return 0;
 }
 
-int afv_job_sign_in(const char *ep, const char *u, char *msg, size_t cap)
+int afv_job_sign_in(const char *ep, const char *u, const char *trust_sha256, char *msg, size_t cap)
 {
     int rc;
     snprintf(endpoint, sizeof(endpoint), "%s", ep ? ep : "");
     snprintf(user, sizeof(user), "%s", u ? u : "");
+    snprintf(trust, sizeof(trust), "%s", trust_sha256 ? trust_sha256 : "");
     rc = start(AFV_JOB_SIGN_IN, msg, cap);
     if (rc < 0)
         afv_job_password_wipe();

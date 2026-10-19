@@ -13,6 +13,7 @@
 #include <psp2/display.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <vita2d.h>
 
@@ -47,6 +48,8 @@ static const char *const tabs[AFV_PAGES] = {"Account", "Sync", "Inbox", "About"}
 #define NOTE_Y 260
 #define NOTE_H 84
 #define ROOTS_H 52
+#define ROOTS_FULL_H 112 /* a line, the subject, the fingerprint's two lines */
+#define ROOTS_WARN_H 136 /* two lines, the subject, the fingerprint's two lines */
 #define HELP_Y 260
 #define HELP_H 148
 /* the Inbox page's rows */
@@ -72,7 +75,15 @@ static uint32_t previous;
 static int touched;
 static AfvStickScroll stick;
 static AfvSyncAccount account;
-static int account_rc, extra_roots;
+static int account_rc;
+/* The extra-roots file (private/extra_roots.pem): its first certificate as the engine reads it, and the
+ * SHA-256 of the file the last trust question showed (the one a "Trust it" pins). */
+static AfvExtraRoots roots;
+static int roots_rc;
+static char asked_sha[65], pending_ep[AFV_ENDPOINT_MAX];
+/* afv_sync_extra_roots_info's and afv_sync_trust's arena, taken for the call: the file (at most
+ * AFV_EXTRA_ROOTS_MAX, 64 KiB) and its first certificate's DER (no larger), with room (src/core/roots.c). */
+#define ROOTS_ARENA (2u * AFV_EXTRA_ROOTS_MAX + 32u * 1024u)
 static int pending = -1;            /* inbox notes waiting, by listing */
 static AfvCounts counts;
 static int counts_valid, inbox_selected, inbox_top;
@@ -83,12 +94,14 @@ static int last_was_custom;
 static const char *last_result = "";  /* the last sync's ending: ok, full_sync_needed, cancelled, error */
 static int keyboard_ran;              /* the keyboard was open this frame */
 
-enum { Q_NONE, Q_SERVER, Q_SIGN_OUT, Q_FULL, Q_UPLOAD, Q_SIGN_IN_AGAIN };
-enum { A_CANCEL, A_ANKIWEB, A_OWN_SERVER, A_SIGN_OUT, A_DOWNLOAD, A_UPLOAD, A_REPLACE, A_SIGN_IN };
+enum { Q_NONE, Q_SERVER, Q_SIGN_OUT, Q_FULL, Q_UPLOAD, Q_SIGN_IN_AGAIN, Q_TRUST, Q_ROOTS };
+enum { A_CANCEL, A_ANKIWEB, A_OWN_SERVER, A_SIGN_OUT, A_DOWNLOAD, A_UPLOAD, A_REPLACE, A_SIGN_IN, A_TRUST, A_NO_TRUST,
+       A_TRUST_NOW, A_UNTRUST };
 typedef struct {
     int id;
     char title[64], text[640];
     int n, focus;
+    int small; /* its text at 22 px, 6 lines (the trust questions) */
     int action[3];
     char label[3][40];
 } Question;
@@ -169,12 +182,46 @@ static void utc_words(int64_t utc, char *out, size_t cap)
 
 /* ---------------- what is on the card ---------------- */
 
+/* The extra-roots file's first certificate, for the Account page and the trust questions. */
+static void read_roots(void)
+{
+    AfvArena a;
+    void *mem = malloc(ROOTS_ARENA);
+    memset(&roots, 0, sizeof(roots));
+    if (!mem) {
+        roots_rc = AFV_E_OOM;
+        return;
+    }
+    afv_arena_init(&a, mem, ROOTS_ARENA);
+    roots_rc = afv_sync_extra_roots_info(&a, &roots);
+    free(mem);
+    if (roots_rc < 0) {
+        memset(&roots, 0, sizeof(roots));
+        afv_log("account: the extra-roots file cannot be read: rc=%d", roots_rc);
+    }
+}
+
+/* The account's pin: the file whose SHA-256 is sha trusted for its server, or none (NULL). */
+static int roots_trust(const char *sha)
+{
+    AfvArena a;
+    void *mem = malloc(ROOTS_ARENA);
+    int rc;
+    if (!mem)
+        return AFV_E_OOM;
+    afv_arena_init(&a, mem, ROOTS_ARENA);
+    rc = afv_sync_trust(&a, sha);
+    free(mem);
+    return rc;
+}
+
 static void refresh_account(void)
 {
     account_rc = afv_sync_account_load(&account);
     if (account_rc < 0)
         memset(&account, 0, sizeof(account));
-    extra_roots = account.extra_roots; /* the engine's: AFV_EXTRA_ROOTS in use */
+    if (page == AFV_PAGE_ACCOUNT)
+        read_roots();
 }
 
 static void host_of(const char *endpoint, char *out, size_t cap)
@@ -182,9 +229,20 @@ static void host_of(const char *endpoint, char *out, size_t cap)
     afv_endpoint_host(endpoint && endpoint[0] ? endpoint : AFV_ANKIWEB, out, cap);
 }
 
+/* AnkiWeb, by the engine's rule (afv_host_is_ankiweb: ankiweb.net and every name under it): never a pin. */
 static int ankiweb(const char *endpoint)
 {
-    return !endpoint || !endpoint[0] || afv_endpoint_is_ankiweb(endpoint);
+    char host[AFV_ENDPOINT_MAX];
+    if (!endpoint || !endpoint[0])
+        return 1;
+    afv_endpoint_host(endpoint, host, sizeof(host));
+    return afv_host_is_ankiweb(host);
+}
+
+/* The Account page's triangle: the pin of an account on one's own server, on or off. */
+static int roots_choice(void)
+{
+    return account_rc >= 0 && account.signed_in && !ankiweb(account.endpoint) && (account.extra_roots || roots.present);
 }
 
 static void start_count(void)
@@ -387,6 +445,74 @@ static void ask_upload(void)
     option(A_CANCEL, "Cancel");
 }
 
+/* The file's first certificate for a trust question, in at most six lines: the server it would be
+ * trusted for, the subject (cut to one line: any app can write it), the whole SHA-256 fingerprint (32
+ * pairs, two lines of 16: what the user compares), and what trusting it means. */
+static void roots_words(const char *host, char *out, size_t cap)
+{
+    char certs[48] = "", subject[80];
+    size_t n = strlen(roots.fingerprint);
+    if (roots.certs > 1)
+        snprintf(certs, sizeof(certs), " (its first of %d)", roots.certs);
+    if (strlen(roots.subject) > 66)
+        snprintf(subject, sizeof(subject), "%.63s...", roots.subject);
+    else
+        snprintf(subject, sizeof(subject), "%s", roots.subject);
+    snprintf(out, cap, "For %s only: private/extra_roots.pem%s\n%s\nSHA-256 %.*s\n%s\n"
+             "Any app can write that file: trust it only if it is your server's CA.",
+             host, certs, subject, (int)(n > 47 ? 47 : n), roots.fingerprint, n > 48 ? roots.fingerprint + 48 : "");
+}
+
+/* At a sign-in to one's own server with the file there: trust it for that server, or not. */
+static void ask_trust(const char *host)
+{
+    ask(Q_TRUST, "Trust this certificate authority?", 1); /* "Don't trust it" first: trusting is a choice */
+    q.small = 1;
+    roots_words(host, q.text, sizeof(q.text));
+    snprintf(asked_sha, sizeof(asked_sha), "%s", roots.file_sha256);
+    option(A_TRUST, "Trust it");
+    option(A_NO_TRUST, "Don't trust it");
+    option(A_CANCEL, "Cancel");
+}
+
+/* The Account page's triangle, signed in to one's own server: stop trusting the file, trust it again
+ * once it has changed, or trust it now. */
+static void ask_roots(void)
+{
+    char host[AFV_ENDPOINT_MAX];
+    host_of(account.endpoint, host, sizeof(host));
+    read_roots();
+    asked_sha[0] = '\0';
+    if (account.extra_roots && !account.extra_roots_changed) {
+        ask(Q_ROOTS, "Stop trusting the certificate?", 1);
+        snprintf(q.text, sizeof(q.text), "Syncs with %s then trust only the certificate authorities built into the "
+                 "app (Mozilla's). private/extra_roots.pem stays on the memory card.", host);
+        option(A_UNTRUST, "Stop trusting it");
+        option(A_CANCEL, "Cancel");
+    } else if (account.extra_roots && roots.present) {
+        ask(Q_ROOTS, "The certificate file has changed: trust it?", 2);
+        q.small = 1;
+        roots_words(host, q.text, sizeof(q.text));
+        snprintf(asked_sha, sizeof(asked_sha), "%s", roots.file_sha256);
+        option(A_TRUST_NOW, "Trust it");
+        option(A_UNTRUST, "Stop trusting it");
+        option(A_CANCEL, "Cancel");
+    } else if (account.extra_roots) {
+        ask(Q_ROOTS, "The certificate file is gone", 1);
+        snprintf(q.text, sizeof(q.text), "private/extra_roots.pem is not there, or holds no certificate. Syncs with %s "
+                 "are refused until you stop trusting it (or put the file you trusted back).", host);
+        option(A_UNTRUST, "Stop trusting it");
+        option(A_CANCEL, "Cancel");
+    } else if (roots.present) {
+        ask(Q_ROOTS, "Trust this certificate authority?", 1);
+        q.small = 1;
+        roots_words(host, q.text, sizeof(q.text));
+        snprintf(asked_sha, sizeof(asked_sha), "%s", roots.file_sha256);
+        option(A_TRUST_NOW, "Trust it");
+        option(A_CANCEL, "Cancel");
+    }
+}
+
 /* ---------------- the sign-in ---------------- */
 
 static void draw_screen(int dialog);
@@ -457,18 +583,11 @@ static int address_ok(char *ep, size_t cap)
     return 1;
 }
 
-static void sign_in_flow(int own)
+/* The user name, the password, then the sign-in job (trust_sha256: the extra-roots file the user
+ * chose to trust for this server, or NULL). */
+static void sign_in_rest(int own, const char *ep, const char *trust_sha256)
 {
-    char ep[AFV_ENDPOINT_MAX], user[AFV_USER_MAX], msg[AFV_MESSAGE_MAX];
-    ep[0] = '\0';
-    stop_count();
-    if (own) {
-        if (!type("Your sync server's address", last_custom[0] ? last_custom : "https://", AFV_TEXT_URL,
-                  AFV_ENDPOINT_MAX - 2, ep, sizeof(ep), "address") ||
-            !address_ok(ep, sizeof(ep)))
-            return;
-        snprintf(last_custom, sizeof(last_custom), "%s", ep);
-    }
+    char user[AFV_USER_MAX], msg[AFV_MESSAGE_MAX];
     last_was_custom = own;
     if (!type(own ? "User name" : "AnkiWeb e-mail address", last_user, AFV_TEXT_MAIL, AFV_USER_MAX - 1, user,
               sizeof(user), "user name"))
@@ -488,10 +607,36 @@ static void sign_in_flow(int own)
         say(1, "Type the password. Nothing was changed.");
         return;
     }
-    if (afv_job_sign_in(ep, user, msg, sizeof(msg)) < 0) /* the password is wiped either way */
+    if (afv_job_sign_in(ep, user, trust_sha256, msg, sizeof(msg)) < 0) /* the password is wiped either way */
         say(1, "%s", msg);
     else
         say(0, "%s", "");
+}
+
+static void sign_in_flow(int own)
+{
+    char ep[AFV_ENDPOINT_MAX], host[AFV_ENDPOINT_MAX];
+    ep[0] = '\0';
+    stop_count();
+    if (own) {
+        if (!type("Your sync server's address", last_custom[0] ? last_custom : "https://", AFV_TEXT_URL,
+                  AFV_ENDPOINT_MAX - 2, ep, sizeof(ep), "address") ||
+            !address_ok(ep, sizeof(ep)))
+            return;
+        snprintf(last_custom, sizeof(last_custom), "%s", ep);
+        last_was_custom = 1;
+        /* a self-hosted server's own CA: trusted for this server only if the user says so, never for AnkiWeb */
+        if (!ankiweb(ep)) {
+            read_roots();
+            if (roots.present) {
+                afv_endpoint_host(ep, host, sizeof(host));
+                snprintf(pending_ep, sizeof(pending_ep), "%s", ep);
+                ask_trust(host);
+                return;
+            }
+        }
+    }
+    sign_in_rest(own, ep, NULL);
 }
 
 /* ---------------- the jobs ---------------- */
@@ -507,6 +652,11 @@ static void start_sync(int mode)
     }
     if (!account.signed_in) {
         say(1, "Sign in on the Account page first.");
+        return;
+    }
+    if (account.extra_roots_changed) { /* (the engine refuses it too, with no network call) */
+        say(1, "private/extra_roots.pem has changed since you trusted it: on the Account page, trust it again or "
+            "stop trusting it (\xE2\x96\xB3).");
         return;
     }
     if (afv_job_sync(mode, msg, sizeof(msg)) < 0)
@@ -526,6 +676,26 @@ static void sign_out(void)
         say(1, "Could not remove every file of the account (see private/log.txt). Sign out again.");
     else
         say(0, "Signed out. This Vita's copy of the collection stays.");
+}
+
+/* The account's pin on (the file whose SHA-256 the question showed) or off (NULL). */
+static void set_trust(const char *sha)
+{
+    char host[AFV_ENDPOINT_MAX];
+    int rc;
+    stop_count();
+    rc = roots_trust(sha);
+    afv_log("account: extra roots %s rc=%d", sha ? "trusted" : "no longer trusted", rc);
+    refresh_account();
+    host_of(account.endpoint, host, sizeof(host));
+    if (rc == AFV_E_TLS)
+        say(1, "private/extra_roots.pem changed again (or is gone): nothing was changed. Look at it again.");
+    else if (rc < 0)
+        say(1, "Nothing was changed: %s", rc_words(rc));
+    else if (sha)
+        say(0, "private/extra_roots.pem is trusted for %s.", host);
+    else
+        say(0, "private/extra_roots.pem is no longer trusted: syncs use the app's own certificate authorities.");
 }
 
 static void note_counts(const AfvSyncResult *s, char *out, size_t cap)
@@ -656,11 +826,17 @@ static void choose(int action)
     case A_UPLOAD: ask_upload(); break;
     case A_REPLACE: start_sync(AFV_SYNC_FULL_UPLOAD); break;
     case A_SIGN_IN: ask_server(); break;
+    case A_TRUST: sign_in_rest(1, pending_ep, asked_sha); break;
+    case A_NO_TRUST: sign_in_rest(1, pending_ep, NULL); break;
+    case A_TRUST_NOW: set_trust(asked_sha); break;
+    case A_UNTRUST: set_trust(NULL); break;
     default:
         if (was == Q_FULL || was == Q_UPLOAD)
             say(0, "Nothing was changed. The next sync asks again.");
-        else if (was == Q_SERVER)
+        else if (was == Q_SERVER || was == Q_TRUST)
             say(0, "Sign in cancelled. Nothing was changed.");
+        else if (was == Q_ROOTS)
+            say(0, "Nothing was changed.");
         else if (was == Q_SIGN_OUT)
             say(0, "Still signed in. Nothing was changed.");
         break;
@@ -766,6 +942,9 @@ static int page_input(uint32_t pressed, int move, int tx, int ty)
                 ask_sign_out();
             else
                 ask_server();
+        } else if ((pressed & SCE_CTRL_TRIANGLE) && !busy && roots_choice()) {
+            stop_count();
+            ask_roots();
         }
         break;
     case AFV_PAGE_SYNC:
@@ -796,7 +975,10 @@ static void draw_question(void)
 {
     afv_card(Q_Y, Q_H, 1);
     afv_wrapped(CARD_X, Q_Y + 40, CARD_TEXT_W, AFV_WHITE, 28, 30, 1, q.title);
-    afv_wrapped(CARD_X, Q_Y + 80, CARD_TEXT_W, AFV_DIM, 24, 27, 5, q.text); /* to y 306, above the buttons */
+    if (q.small) /* six lines, to y 312 */
+        afv_wrapped(CARD_X, Q_Y + 80, CARD_TEXT_W, AFV_DIM, 22, 24, 6, q.text);
+    else /* to y 300, above the buttons */
+        afv_wrapped(CARD_X, Q_Y + 80, CARD_TEXT_W, AFV_DIM, 24, 27, 5, q.text);
     int x[3], w[3];
     question_buttons(x, w);
     for (int i = 0; i < q.n; i++) {
@@ -807,6 +989,54 @@ static void draw_question(void)
         else /* (a row too wide: the label cut) */
             afv_wrapped(x[i] + 8, Q_BUTTON_Y + Q_BUTTON_H / 2 + 9, w[i] - 16, focus ? AFV_BG : AFV_WHITE, Q_LABEL_PX, 26, 1,
                         q.label[i]);
+    }
+}
+
+/* The certificate's subject and SHA-256 fingerprint (two lines of 16 pairs), from y. */
+static void roots_lines(int y)
+{
+    size_t n = strlen(roots.fingerprint);
+    char line[80];
+    afv_wrapped(CARD_X, y, CARD_TEXT_W, AFV_WHITE, 20, 22, 1, roots.subject);
+    snprintf(line, sizeof(line), "SHA-256 %.*s", (int)(n > 47 ? 47 : n), roots.fingerprint);
+    afv_text(CARD_X, y + 22, AFV_DIM, 20, line);
+    afv_text(CARD_X + 86, y + 44, AFV_DIM, 20, n > 48 ? roots.fingerprint + 48 : "");
+}
+
+/* The extra-roots file on the Account page (AGENTS.md, Security: the screen says when it is in use,
+ * and shows the CA's subject and SHA-256; the user turns it on for one server). */
+static void draw_roots(int y)
+{
+    char line[300], host[AFV_ENDPOINT_MAX];
+    host_of(account.endpoint, host, sizeof(host));
+    if (account.extra_roots && !account.extra_roots_changed) {
+        afv_card(y, ROOTS_FULL_H, 0);
+        snprintf(line, sizeof(line), "CA in use for %s: private/extra_roots.pem", host);
+        afv_wrapped(CARD_X, y + 30, CARD_TEXT_W, AFV_ACCENT, 22, 24, 1, line);
+        roots_lines(y + 56);
+    } else if (account.extra_roots) {
+        afv_card(y, roots.present ? ROOTS_WARN_H : ROOTS_H + 24, 0);
+        afv_wrapped(CARD_X, y + 30, CARD_TEXT_W, AFV_OFF, 22, 24, 2,
+                    roots.present ? "private/extra_roots.pem changed since you trusted it: syncs are refused until you "
+                                    "trust it again or stop (\xE2\x96\xB3). It now holds:"
+                                  : "private/extra_roots.pem is gone since you trusted it: syncs are refused until you "
+                                    "stop trusting it (\xE2\x96\xB3).");
+        if (roots.present)
+            roots_lines(y + 80);
+    } else if (roots.present && account.signed_in && !ankiweb(account.endpoint)) {
+        afv_card(y, ROOTS_FULL_H, 0);
+        snprintf(line, sizeof(line), "Not trusted for %s (\xE2\x96\xB3): private/extra_roots.pem", host);
+        afv_wrapped(CARD_X, y + 30, CARD_TEXT_W, AFV_WHITE, 22, 24, 1, line);
+        roots_lines(y + 56);
+    } else if (roots.present) {
+        afv_card(y, ROOTS_H, 0);
+        afv_wrapped(CARD_X, y + 32, CARD_TEXT_W, AFV_DIM, 20, 22, 1,
+                    account.signed_in ? "private/extra_roots.pem is there; it is never used for AnkiWeb."
+                                      : "private/extra_roots.pem is there: a sign-in to your server asks about it.");
+    } else if (roots_rc < 0) {
+        afv_card(y, ROOTS_H, 0);
+        afv_wrapped(CARD_X, y + 32, CARD_TEXT_W, AFV_OFF, 22, 24, 1,
+                    "private/extra_roots.pem cannot be read (see private/log.txt).");
     }
 }
 
@@ -851,11 +1081,8 @@ static void draw_account(const AfvJobState *s)
                     "Anki sync server works.");
         y += NOTE_H + 8;
     }
-    if (extra_roots) {
-        afv_card(y, ROOTS_H, 0);
-        afv_wrapped(CARD_X, y + 32, CARD_TEXT_W, AFV_ACCENT, 22, 24, 1,
-                    "Extra certificate authorities in use: private/extra_roots.pem.");
-    }
+    if (account_rc >= 0)
+        draw_roots(y);
 }
 
 static void draw_sync(const AfvJobState *s)
@@ -993,8 +1220,9 @@ static void hints(const AfvJobState *s, char *out, size_t cap)
     else if (s->kind == AFV_JOB_SIGN_IN || s->kind == AFV_JOB_SYNC)
         snprintf(out, cap, "%s: stop   Select: page", buttons.cancel_glyph);
     else if (page == AFV_PAGE_ACCOUNT)
-        snprintf(out, cap, "%s: %s   Start: refresh   Select: page   %s: exit", buttons.enter_glyph,
-                 account.signed_in || account_rc < 0 ? "sign out" : "sign in", buttons.cancel_glyph);
+        snprintf(out, cap, "%s: %s   %sStart: refresh   Select: page   %s: exit", buttons.enter_glyph,
+                 account.signed_in || account_rc < 0 ? "sign out" : "sign in",
+                 roots_choice() ? "\xE2\x96\xB3: CA   " : "", buttons.cancel_glyph);
     else if (page == AFV_PAGE_SYNC)
         snprintf(out, cap, "%s: sync now   Start: refresh   Select: page   %s: exit", buttons.enter_glyph, buttons.cancel_glyph);
     else if (page == AFV_PAGE_INBOX)

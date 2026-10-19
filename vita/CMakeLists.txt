@@ -7,8 +7,11 @@
 #          cannot (the default, and CI's app-vita job, which has no Rust toolchain);
 #   rslib  feat/engine's C layer (src/core, src/index, src/vita) over Anki's rslib behind the bridge's
 #          C ABI: AFV_RSLIB_VITA_LIB names the bridge's static library for armv7-sony-vita-newlibeabihf
-#          (engine/rslib/build.sh setup vita: WORK/target-vita/armv7-sony-vita-newlibeabihf/vita-z/
-#          libafv_rslib.a). The app is AGPL-3.0-or-later then (it links rslib).
+#          (engine/rslib/build.sh setup vita: WORK/vita/vita-z/libafv_rslib.a; CI's app-vita-rslib job).
+#          The app is AGPL-3.0-or-later then (it links rslib).
+# Either way the app has the C layer's bridge-free parts it reads files with: src/core/jstream.c and
+# names.c (an inbox note's "v", as the engine reads it) and roots.c with src/index/afv_sha256.c
+# (AnkiWeb's hosts, which never get the extra-roots pin).
 #
 #   python3 tools/setup_vita_deps.py --prefix build/vita-deps
 #   cmake -S vita -B build/vita -DCMAKE_BUILD_TYPE=Release -DAFV_VITA_DEPS=$PWD/build/vita-deps \
@@ -41,7 +44,8 @@ set(AFV_APP_VER "00.10") # the VPK's APP_VER (src/core/engine.h AFV_APP_VERSION 
 
 file(GLOB AFV_APP_SRC ${AFV_ROOT}/src/app/*.c)
 # src/vita/vita_fs.c: the engine's files over sceIo, which src/app/main.c gives the engine.
-set(AFV_VITA_SRC ${AFV_ROOT}/src/core/arena.c ${AFV_ROOT}/src/vita/vita_fs.c)
+set(AFV_CORE_SRC ${AFV_ROOT}/src/core/arena.c ${AFV_ROOT}/src/core/jstream.c ${AFV_ROOT}/src/core/names.c
+  ${AFV_ROOT}/src/core/roots.c ${AFV_ROOT}/src/index/afv_sha256.c ${AFV_ROOT}/src/vita/vita_fs.c)
 set(AFV_APP_LIBS)
 set(AFV_APP_DEFS)
 if(AFV_ENGINE STREQUAL rslib)
@@ -49,13 +53,10 @@ if(AFV_ENGINE STREQUAL rslib)
     message(FATAL_ERROR "AFV_ENGINE=rslib needs AFV_RSLIB_VITA_LIB: the bridge's libafv_rslib.a for the Vita")
   endif()
   list(REMOVE_ITEM AFV_APP_SRC ${AFV_ROOT}/src/app/engine_none.c ${AFV_ROOT}/src/app/no_net.c)
-  set(AFV_ENGINE_SRC ${AFV_ROOT}/src/core/engine.c ${AFV_ROOT}/src/core/store_rslib.c ${AFV_ROOT}/src/core/inbox.c
-    ${AFV_ROOT}/src/core/names.c ${AFV_ROOT}/src/core/jstream.c ${AFV_ROOT}/src/core/fs.c
-    ${AFV_ROOT}/src/index/afv_index.c ${AFV_ROOT}/src/index/afv_index_lookup.c ${AFV_ROOT}/src/index/afv_sha256.c
-    ${AFV_ROOT}/src/vita/net.c)
-  # the engine's code with its own warnings (feat/engine's CMakeLists.txt: -Wno-unused-parameter)
-  set_source_files_properties(${AFV_ENGINE_SRC} PROPERTIES COMPILE_OPTIONS "-Wno-unused-parameter")
-  list(APPEND AFV_VITA_SRC ${AFV_ENGINE_SRC})
+  # (vita/build.sh's list, the C layer's: with AFV_CORE_SRC, all of it)
+  list(APPEND AFV_CORE_SRC ${AFV_ROOT}/src/core/engine.c ${AFV_ROOT}/src/core/store_rslib.c
+    ${AFV_ROOT}/src/core/index_rslib.c ${AFV_ROOT}/src/core/inbox.c ${AFV_ROOT}/src/core/fs.c
+    ${AFV_ROOT}/src/index/afv_index.c ${AFV_ROOT}/src/index/afv_index_lookup.c ${AFV_ROOT}/src/vita/vita_net.c)
   # The bridge, with newlib's threads and SceNet's sockets under it (its own driver's link:
   # engine/rslib/build.sh vita-link).
   set(AFV_APP_LIBS ${AFV_RSLIB_VITA_LIB} pthread SceNet_stub SceNetCtl_stub)
@@ -68,7 +69,9 @@ else()
   message(STATUS "Anki for Vita: no engine (src/app/engine_none.c), no network code")
 endif()
 
-add_executable(AnkiForVita ${AFV_APP_SRC} ${AFV_VITA_SRC})
+# the C layer's code with its own warnings (vita/build.sh: -Wno-unused-parameter)
+set_source_files_properties(${AFV_CORE_SRC} PROPERTIES COMPILE_OPTIONS "-Wno-unused-parameter")
+add_executable(AnkiForVita ${AFV_APP_SRC} ${AFV_CORE_SRC})
 target_compile_definitions(AnkiForVita PRIVATE ${AFV_APP_DEFS})
 target_include_directories(AnkiForVita PRIVATE ${AFV_ROOT}/src/app ${AFV_ROOT}/src/core ${AFV_ROOT}/src/index
   ${AFV_ROOT}/engine/rslib/bridge/include ${AFV_ROOT}/third_party/jsmn ${AFV_VITA_DEPS}/include)

@@ -12,7 +12,7 @@
 #include "paths.h"
 #include "../vita/vita_fs.h" /* afv_vita_fs: feat/engine's sceIo files */
 #if AFV_WITH_NET
-#include "../vita/net.h" /* afv_vita_net_start: SceNet for the engine */
+#include "../vita/vita_net.h" /* afv_vita_net_start: SceNet for the engine (feat/engine) */
 #endif
 
 /* newlib's heap, taken whole at the start: libvita2d's structures, the system font's library and the

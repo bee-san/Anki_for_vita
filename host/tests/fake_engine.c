@@ -17,6 +17,23 @@ static AfvFakeStep script[AFV_FAKE_STEPS];
 static int script_n, script_next;
 static pthread_mutex_t gate_lock = PTHREAD_MUTEX_INITIALIZER;
 static int at_gate, opened;
+AfvExtraRoots afv_fake_roots;
+int afv_fake_roots_rc, afv_fake_roots_reads, afv_fake_trust_rc, afv_fake_trust_calls;
+char afv_fake_trusted[65], afv_fake_pin[65];
+
+void afv_fake_roots_file(int seed)
+{
+    memset(&afv_fake_roots, 0, sizeof(afv_fake_roots));
+    afv_fake_roots.present = 1;
+    afv_fake_roots.certs = 1;
+    snprintf(afv_fake_roots.subject, sizeof(afv_fake_roots.subject), "CN=Home Sync CA %d, O=Example Home", seed);
+    for (int i = 0; i < 32; i++) /* 32 hex pairs joined by ':' (95 characters) */
+        snprintf(afv_fake_roots.fingerprint + i * 3, sizeof(afv_fake_roots.fingerprint) - (size_t)i * 3,
+                 i < 31 ? "%02X:" : "%02X", (unsigned)((seed * 37 + i * 11) & 0xFF));
+    for (int i = 0; i < 64; i++)
+        afv_fake_roots.file_sha256[i] = "0123456789abcdef"[(seed * 7 + i) & 15];
+    afv_fake_roots.file_sha256[64] = '\0';
+}
 
 void afv_fake_reset(void)
 {
@@ -25,6 +42,9 @@ void afv_fake_reset(void)
     afv_fake_ncalls = script_n = script_next = afv_fake_started = 0;
     afv_fake_arena = 1024 * 1024 + 5;
     at_gate = opened = 0;
+    memset(&afv_fake_roots, 0, sizeof(afv_fake_roots));
+    afv_fake_roots_rc = afv_fake_roots_reads = afv_fake_trust_rc = afv_fake_trust_calls = 0;
+    afv_fake_trusted[0] = afv_fake_pin[0] = '\0';
 }
 
 void afv_fake_script(const AfvFakeStep *s)
@@ -57,8 +77,62 @@ int afv_engine_start(const AfvPlatform *p)
     return 0;
 }
 
-int afv_sync_account_load(AfvSyncAccount *a) { return afv_account_load(a); }
-int afv_sync_sign_out(void) { return afv_account_sign_out(); }
+/* The account's server is not AnkiWeb's (its pin can hold). */
+static int own_host(const char *endpoint, char host[AFV_ENDPOINT_MAX])
+{
+    afv_endpoint_host(endpoint, host, AFV_ENDPOINT_MAX);
+    return host[0] && !afv_host_is_ankiweb(host);
+}
+
+static int roots_are(const char *sha) { return afv_fake_roots.present && !strcmp(sha, afv_fake_roots.file_sha256); }
+
+int afv_sync_account_load(AfvSyncAccount *a)
+{
+    char host[AFV_ENDPOINT_MAX];
+    int rc = afv_account_load(a);
+    a->extra_roots = a->extra_roots_changed = 0;
+    if (rc == 0 && a->signed_in && afv_fake_pin[0] && own_host(a->endpoint, host)) {
+        a->extra_roots = 1;
+        a->extra_roots_changed = !roots_are(afv_fake_pin);
+    }
+    return rc;
+}
+
+int afv_sync_sign_out(void)
+{
+    afv_fake_pin[0] = '\0';
+    return afv_account_sign_out();
+}
+
+int afv_sync_extra_roots_info(AfvArena *a, AfvExtraRoots *out)
+{
+    afv_fake_roots_reads++;
+    memset(out, 0, sizeof(*out));
+    if (!a || !a->base)
+        return AFV_E_OOM;
+    if (afv_fake_roots_rc < 0)
+        return afv_fake_roots_rc;
+    *out = afv_fake_roots;
+    return 0;
+}
+
+int afv_sync_trust(AfvArena *a, const char *trust_sha256)
+{
+    AfvSyncAccount acc;
+    char host[AFV_ENDPOINT_MAX];
+    afv_fake_trust_calls++;
+    snprintf(afv_fake_trusted, sizeof(afv_fake_trusted), "%s", trust_sha256 ? trust_sha256 : "");
+    if (!a || !a->base)
+        return AFV_E_OOM;
+    if (afv_fake_trust_rc)
+        return afv_fake_trust_rc;
+    if (afv_account_load(&acc) || !acc.signed_in)
+        return AFV_E_SYNC_AUTH;
+    if (trust_sha256 && (!own_host(acc.endpoint, host) || !roots_are(trust_sha256)))
+        return AFV_E_TLS;
+    snprintf(afv_fake_pin, sizeof(afv_fake_pin), "%s", trust_sha256 ? trust_sha256 : "");
+    return 0;
+}
 size_t afv_sync_arena_bytes(void) { return afv_fake_arena; }
 void afv_sync_stats(AfvSyncStats *st) { memset(st, 0, sizeof(*st)); }
 
@@ -108,10 +182,24 @@ static const AfvFakeStep *run_step(AfvArena *a, const AfvSyncUi *ui, AfvFakeCall
 int afv_sync_sign_in(AfvArena *a, const char *endpoint, const char *user, const char *password, const AfvSyncUi *ui,
                      char *msg, size_t cap)
 {
+    return afv_sync_sign_in_trusting(a, endpoint, user, password, NULL, ui, msg, cap);
+}
+
+int afv_sync_sign_in_trusting(AfvArena *a, const char *endpoint, const char *user, const char *password,
+                              const char *trust_sha256, const AfvSyncUi *ui, char *msg, size_t cap)
+{
     AfvFakeCall *c = afv_fake_ncalls < AFV_FAKE_STEPS ? &afv_fake_calls[afv_fake_ncalls++] : &afv_fake_calls[0];
     const AfvFakeStep *s;
+    char host[AFV_ENDPOINT_MAX];
     int cancelled;
     c->kind = 1;
+    snprintf(c->trust, sizeof(c->trust), "%s", trust_sha256 ? trust_sha256 : "");
+    if (trust_sha256 && (!own_host(endpoint, host) || !roots_are(trust_sha256))) { /* (no network: the engine's) */
+        snprintf(c->endpoint, sizeof(c->endpoint), "%s", endpoint);
+        c->password_at = password;
+        snprintf(msg, cap, "The certificate file is not the one you confirmed: nothing was sent.");
+        return AFV_E_TLS;
+    }
     snprintf(c->endpoint, sizeof(c->endpoint), "%s", endpoint);
     snprintf(c->user, sizeof(c->user), "%s", user);
     snprintf(c->password, sizeof(c->password), "%s", password);
@@ -131,6 +219,8 @@ int afv_sync_sign_in(AfvArena *a, const char *endpoint, const char *user, const 
         snprintf(msg, cap, "The account could not be saved.");
         return AFV_E_SYNC_LOCAL;
     }
+    if (!s->rc && s->save)
+        snprintf(afv_fake_pin, sizeof(afv_fake_pin), "%s", trust_sha256 ? trust_sha256 : "");
     return s->rc;
 }
 

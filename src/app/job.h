@@ -57,7 +57,9 @@ void afv_job_password_wipe(void);
 /* Starts a sign-in (endpoint "" = AnkiWeb) with the password in afv_job_password(), or a sync of a
  * mode, or a count. 0: it runs. < 0: it did not start (another job runs, the memory block was refused,
  * the thread could not start): msg says why in one sentence, nothing changed, the password wiped. */
-int afv_job_sign_in(const char *endpoint, const char *user, char *msg, size_t cap);
+/* trust_sha256: the extra-roots file's SHA-256 the user confirmed for this server (the engine's
+ * afv_sync_sign_in_trusting), or NULL. */
+int afv_job_sign_in(const char *endpoint, const char *user, const char *trust_sha256, char *msg, size_t cap);
 int afv_job_sync(int mode, char *msg, size_t cap);
 int afv_job_count(char *msg, size_t cap);
 /* The job is asked to stop (the engine returns AFV_E_CANCELLED within a second or two of I/O). */

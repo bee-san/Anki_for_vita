@@ -33,9 +33,19 @@ def examples():
     return [json.loads(block) for block in re.findall(r"```json\n(.*?)\n```", TEXT, re.S)]
 
 
+DISALLOWED = set('[]<>:"/?*^\\|')  # rslib media/files.rs disallowed_char
+DEVICE = re.compile(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)")
+
+
 def media_name_ok(name):
-    return (0 < len(name.encode()) <= 120 and name not in (".", "..")
-            and not any(c in name for c in "/\\:") and all(ord(c) >= 0x20 and ord(c) != 0x7F for c in name))
+    """A media name Anki 26.09.3 stores unchanged, in lower case (docs/interface.md's rules)."""
+    import unicodedata
+    return (0 < len(name.encode()) <= 120 and unicodedata.normalize("NFC", name) == name
+            and name == name.lower() and not (set(name) & DISALLOWED)
+            and all(ord(c) >= 0x20 and ord(c) != 0x7F and c != "\u00a0" for c in name)
+            and all(unicodedata.category(c) != "Cn" for c in name)
+            and not DEVICE.match(name) and not name.endswith((" ", "."))
+            and name not in ("thumbs.db", ".ds_store"))
 
 
 class InterfaceDoc(unittest.TestCase):
@@ -53,6 +63,15 @@ class InterfaceDoc(unittest.TestCase):
         section = TEXT.split("## Writing a file", 1)[1].split("\n## ", 1)[0]
         for step in ("`<name>.tmp`", "`<name>` to `<name>.old`", "`<name>.tmp` to `<name>`", "reads\n`<name>.old`"):
             self.assertIn(step, section)
+
+    def test_the_media_name_rule_is_ankis(self):
+        section = TEXT.split("- `<name>` of a media file", 1)[1].split("- `<file>` of a note type", 1)[0]
+        self.assertIn("`[ ] < > : \" / ? * ^ \\ |`", section)  # every disallowed character, as rslib lists them
+        self.assertIn("lower case", section)
+        for bad in ("Shot.jpg", "a[1].jpg", "con.jpg", "x.", "a b ", "thumbs.db", "e\u0301.jpg", "a\u00a0b.jpg"):
+            self.assertFalse(media_name_ok(bad), bad)
+        for good in ("vitajp_0123456789abcdef0123456789abcdef.jpg", "shot_9f0c2e41.jpg", "音声.mp3", "console.jpg"):
+            self.assertTrue(media_name_ok(good), good)
 
     def test_the_paths_are_under_root(self):
         self.assertIn(f"Everything is under `{ROOT.rstrip('/')}/`", TEXT)

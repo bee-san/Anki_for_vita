@@ -166,7 +166,7 @@ int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
         snprintf(r->message, sizeof(r->message), "%s", s->message);
     if (!s->rc && s->save) {
         AfvSyncAccount acc;
-        char key[AFV_SYNC_HKEY_MAX];
+        char key[AFV_ACCOUNT_HKEY_MAX];
         if (afv_account_key(&acc, key) == 0 && acc.signed_in)
             afv_account_save(acc.endpoint, acc.user, key, afv_test_sdk.utc);
         memset(key, 0, sizeof(key));

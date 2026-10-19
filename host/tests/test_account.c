@@ -116,7 +116,7 @@ static const char *const secrets[] = {USER, HKEY, USER2, HKEY2, "learner", "0123
 static void loads_as(const char *endpoint, const char *user, int64_t last_sync)
 {
     AfvSyncAccount a;
-    char key[AFV_SYNC_HKEY_MAX];
+    char key[AFV_ACCOUNT_HKEY_MAX];
     memset(&a, 0x5A, sizeof(a));
     TEST_CHECK_(afv_account_load(&a) == 0, "load: %d", afv_account_load(&a));
     if (!user) {
@@ -131,7 +131,7 @@ static void loads_as(const char *endpoint, const char *user, int64_t last_sync)
 static void unreadable(const char *what)
 {
     AfvSyncAccount a;
-    char key[AFV_SYNC_HKEY_MAX];
+    char key[AFV_ACCOUNT_HKEY_MAX];
     memset(key, 'k', sizeof(key));
     int rc = afv_account_load(&a);
     TEST_CHECK_(rc < 0 && !a.signed_in && !a.user[0] && !a.endpoint[0], "%s: load %d, signed in %d", what, rc,
@@ -147,7 +147,7 @@ static void unreadable(const char *what)
 static void a_saved_account_loads_back(void)
 {
     char text[4096], longest_endpoint[AFV_ENDPOINT_MAX], longest_user[AFV_USER_MAX],
-        longest_key[AFV_SYNC_HKEY_MAX], key[AFV_SYNC_HKEY_MAX];
+        longest_key[AFV_ACCOUNT_HKEY_MAX], key[AFV_ACCOUNT_HKEY_MAX];
     AfvSyncAccount a;
     reset();
     loads_as(NULL, NULL, 0); /* no folder at all */
@@ -212,7 +212,7 @@ static void values_that_are_refused(void)
     TEST_CHECK(afv_account_save(longest, USER, HKEY, 0) == AFV_E_TOO_LARGE);
     longest[AFV_USER_MAX] = '\0';
     TEST_CHECK(afv_account_save(SERVER, longest, HKEY, 0) == AFV_E_TOO_LARGE);
-    longest[AFV_SYNC_HKEY_MAX] = '\0';
+    longest[AFV_ACCOUNT_HKEY_MAX] = '\0';
     TEST_CHECK(afv_account_save(SERVER, USER, longest, 0) == AFV_E_TOO_LARGE);
     TEST_CHECK(mutations == 0 && files_named("account") == 0); /* (the log's own line is in private/) */
     loads_as(NULL, NULL, 0);
@@ -261,7 +261,7 @@ static void every_malformed_file_is_unreadable(void)
         "{\"v\":1,\"endpoint\":\"" SERVER "\",\"user\":\"" USER "\",\"hkey\":\"" HKEY "\"} x",
         "{\"v\":1,\"endpoint\":\"" SERVER "\",\"user\":\"" USER "\",\"hkey\":\"" HKEY "\"",
     };
-    char valid[512], longest[AFV_SYNC_HKEY_MAX + 2];
+    char valid[512], longest[AFV_ACCOUNT_HKEY_MAX + 2];
     reset();
     for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
         char what[32];
@@ -281,7 +281,7 @@ static void every_malformed_file_is_unreadable(void)
     }
     /* a key one byte too long for the reader */
     memset(longest, 'k', sizeof(longest) - 1);
-    longest[AFV_SYNC_HKEY_MAX] = '\0';
+    longest[AFV_ACCOUNT_HKEY_MAX] = '\0';
     {
         char text[600];
         snprintf(text, sizeof(text), "{\"v\":1,\"endpoint\":\"" SERVER "\",\"user\":\"" USER "\",\"hkey\":\"%s\"}", longest);

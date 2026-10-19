@@ -85,7 +85,8 @@ void afv_card(int y, int height, int focus)
 
 void afv_badge(int x, int y, int width, int height, const char *label, int active)
 {
-    afv_rect(x, y, width, height, active ? AFV_ACCENT : AFV_SELECTED);
+    /* (inactive: the background's colour, which shows on a card whether it is focused or not) */
+    afv_rect(x, y, width, height, active ? AFV_ACCENT : AFV_BG);
     afv_centered(x, y + height / 2 + 9, width, active ? AFV_BG : AFV_WHITE, 26, label);
 }
 
@@ -116,7 +117,7 @@ void afv_footer(const char *message, int error, const char *controls)
 
 void afv_progress_bar(int x, int y, int width, int height, uint64_t done, uint64_t total)
 {
-    afv_rect(x, y, width, height, AFV_SELECTED);
+    afv_rect(x, y, width, height, AFV_BG);
     if (total)
         afv_rect(x, y, (int)((uint64_t)width * (done > total ? total : done) / total), height, AFV_ACCENT);
 }

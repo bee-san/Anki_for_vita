@@ -74,6 +74,11 @@ add_executable(afv-engine-none-tests ${AFV_ROOT}/host/tests/test_engine_none.c $
 target_link_libraries(afv-engine-none-tests afv_app_common)
 add_test(NAME engine_none COMMAND afv-engine-none-tests)
 
+# Not a test: the screens' recorded frames as JSON lines, for tools/render_frames.py's pictures.
+add_executable(afv-render-pages ${AFV_ROOT}/host/tests/render_pages.c ${AFV_ROOT}/src/app/app.c
+  ${AFV_ROOT}/host/tests/fake_engine.c)
+target_link_libraries(afv-render-pages afv_app_common)
+
 # Each test in a temporary directory of its own, which the suite removes (host/tests/test_tmpdir.h).
 get_property(_afv_tests DIRECTORY PROPERTY TESTS)
 foreach(_afv_test IN LISTS _afv_tests)

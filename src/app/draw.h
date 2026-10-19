@@ -41,7 +41,7 @@ void afv_centered(int x, int y, int width, unsigned color, float pixels, const c
 void afv_rect(int x, int y, int width, int height, unsigned color);
 /* A card 912 wide from x 24; focused: the selected colour and an accent frame. */
 void afv_card(int y, int height, int focus);
-/* A label in a box, filled with the accent when active. */
+/* A label in a box, filled with the accent when active, else with the background's colour. */
 void afv_badge(int x, int y, int width, int height, const char *label, int active);
 /* The title row and the tabs, page `page` chosen (names: AFV_PAGES). */
 void afv_header(const char *const *tabs, int page, const char *version);

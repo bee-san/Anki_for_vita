@@ -49,7 +49,6 @@ static const char *const tabs[AFV_PAGES] = {"Account", "Sync", "Inbox", "About"}
 #define ACTION_H 140
 #define NOTE_Y 260
 #define NOTE_H 84
-#define ROOTS_Y 352
 #define ROOTS_H 52
 #define HELP_Y 260
 #define HELP_H 148
@@ -802,12 +801,12 @@ static void draw_question(void)
 {
     afv_card(Q_Y, Q_H, 1);
     afv_wrapped(CARD_X, Q_Y + 40, CARD_TEXT_W, AFV_WHITE, 28, 30, 1, q.title);
-    afv_wrapped(CARD_X, Q_Y + 80, CARD_TEXT_W, AFV_DIM, 24, 27, 5, q.text);
+    afv_wrapped(CARD_X, Q_Y + 80, CARD_TEXT_W, AFV_DIM, 24, 27, 5, q.text); /* to y 306, above the buttons */
     int x[3], w[3];
     question_buttons(x, w);
     for (int i = 0; i < q.n; i++) {
         int focus = i == q.focus, lw = afv_text_width(Q_LABEL_PX, q.label[i]);
-        afv_rect(x[i], Q_BUTTON_Y, w[i], Q_BUTTON_H, focus ? AFV_ACCENT : AFV_SELECTED);
+        afv_rect(x[i], Q_BUTTON_Y, w[i], Q_BUTTON_H, focus ? AFV_ACCENT : AFV_BG);
         if (lw <= w[i] - 16)
             afv_centered(x[i], Q_BUTTON_Y + Q_BUTTON_H / 2 + 9, w[i], focus ? AFV_BG : AFV_WHITE, Q_LABEL_PX, q.label[i]);
         else /* (a row too wide: the label cut) */
@@ -848,16 +847,18 @@ static void draw_account(const AfvJobState *s)
     else
         snprintf(line, sizeof(line), "The password is sent once, for the server's key: it is not stored.");
     afv_wrapped(CARD_X, ACTION_Y + 108, CARD_TEXT_W, AFV_DIM, 22, 24, 1, line);
+    int y = NOTE_Y; /* the notes below, one after the other */
     if (account_rc >= 0 && (!account.signed_in || ankiweb(account.endpoint))) {
-        afv_card(NOTE_Y, NOTE_H, 0);
-        afv_text(CARD_X, NOTE_Y + 28, AFV_WHITE, 24, "AnkiWeb");
-        afv_wrapped(CARD_X, NOTE_Y + 54, CARD_TEXT_W, AFV_DIM, 22, 24, 2,
+        afv_card(y, NOTE_H, 0);
+        afv_text(CARD_X, y + 28, AFV_WHITE, 24, "AnkiWeb");
+        afv_wrapped(CARD_X, y + 54, CARD_TEXT_W, AFV_DIM, 22, 24, 2,
                     "Anki for Vita is not an approved AnkiWeb client yet: AnkiWeb may refuse it. A self-hosted "
                     "Anki sync server works.");
+        y += NOTE_H + 8;
     }
     if (extra_roots) {
-        afv_card(ROOTS_Y, ROOTS_H, 0);
-        afv_wrapped(CARD_X, ROOTS_Y + 32, CARD_TEXT_W, AFV_ACCENT, 22, 24, 1,
+        afv_card(y, ROOTS_H, 0);
+        afv_wrapped(CARD_X, y + 32, CARD_TEXT_W, AFV_ACCENT, 22, 24, 1,
                     "Extra certificate authorities in use: private/extra_roots.pem.");
     }
 }

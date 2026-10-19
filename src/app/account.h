@@ -28,10 +28,11 @@
 
 #define AFV_ACCOUNT_TMP AFV_APP_ACCOUNT ".tmp"
 #define AFV_ACCOUNT_BAK AFV_APP_ACCOUNT ".bak"
-/* The host key's room (src/core/sync.h AFV_SYNC_HKEY_MAX), its NUL included. The self-hosted
- * server's is 40 hex digits, the SHA-1 of "user:password" [source: rslib 26.09.3 sync/http_server/mod.rs derive_hkey]: a hash of the
+/* The host key's room, its NUL included. The self-hosted server's is 40 hex digits, the SHA-1 of
+ * "user:password" [source: rslib 26.09.3 sync/http_server/mod.rs derive_hkey]: a hash of the
  * password, so it is kept as secret as one. AnkiWeb's is not known here (the fleet never talks to
- * AnkiWeb); the client takes the server's string as it is (sync/login.rs), up to this. */
+ * AnkiWeb); a client takes the server's string as it is (rslib sync/login.rs), up to this. */
+#define AFV_ACCOUNT_HKEY_MAX 128
 /* The file's size at most: the three strings at their longest, each character escaped (\" or \\), and
  * the keys, the version and the time [source: the format above]. A longer file is unreadable. */
 #define AFV_ACCOUNT_MAX 1536
@@ -54,10 +55,10 @@ int afv_account_sign_out(void);
  * there. */
 int afv_account_save(const char *endpoint, const char *user, const char *hkey, int64_t last_sync);
 
-/* Engine only: the account and its host key (hkey: AFV_SYNC_HKEY_MAX bytes). As afv_account_load:
+/* Engine only: the account and its host key (hkey: AFV_ACCOUNT_HKEY_MAX bytes). As afv_account_load:
  * 0 (a->signed_in 0 and hkey "" when there is no account), or < 0, the file unreadable (hkey ""). The
  * caller wipes hkey (src/secure_wipe.h) as soon as it is done with it. */
-int afv_account_key(AfvSyncAccount *a, char hkey[AFV_SYNC_HKEY_MAX]);
+int afv_account_key(AfvSyncAccount *a, char hkey[AFV_ACCOUNT_HKEY_MAX]);
 
 /* The server's host name as the pages show and log it ("sync.ankiweb.net", "192.168.1.10"; never
  * its path, port or anything before an @): "" when the endpoint has none. */

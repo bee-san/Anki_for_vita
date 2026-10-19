@@ -13,7 +13,7 @@
 typedef int (*AfvTextMeasure)(float pixels, const char *s);
 
 /* The most rows a layout holds; the app asks for at most 2. */
-#define AFV_TEXT_ROWS 4
+#define AFV_TEXT_ROWS 6
 /* A drawn row's bytes are at most this (fit_line's 512-byte row with "..."). */
 #define AFV_TEXT_ROW_BYTES 508
 

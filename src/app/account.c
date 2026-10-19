@@ -56,10 +56,10 @@ static int check_values(const char *endpoint, const char *user, const char *hkey
 {
     size_t n;
     if (strlen(endpoint) >= AFV_ENDPOINT_MAX || strlen(user) >= AFV_USER_MAX ||
-        strlen(hkey) >= AFV_SYNC_HKEY_MAX)
+        strlen(hkey) >= AFV_ACCOUNT_HKEY_MAX)
         return AFV_E_TOO_LARGE;
     if (!printable(endpoint, AFV_ENDPOINT_MAX, &n) || !n || !user_ok(user, AFV_USER_MAX, &n) || !n ||
-        !printable(hkey, AFV_SYNC_HKEY_MAX, &n) || !n)
+        !printable(hkey, AFV_ACCOUNT_HKEY_MAX, &n) || !n)
         return AFV_E_PARSE;
     return 0;
 }
@@ -193,7 +193,7 @@ static int parse(const char *text, int len, AfvArena *w, AfvSyncAccount *a, char
     AfvJson j;
     int64_t v;
     int at = 0, end = len, i;
-    char key[AFV_SYNC_HKEY_MAX];
+    char key[AFV_ACCOUNT_HKEY_MAX];
     int rc = AFV_E_PARSE;
     while (at < end && (text[at] == ' ' || text[at] == '\t' || text[at] == '\r' || text[at] == '\n'))
         at++;
@@ -264,7 +264,7 @@ done:
     if (rc < 0) {
         memset(a, 0, sizeof(*a));
         if (hkey)
-            afv_secure_wipe(hkey, AFV_SYNC_HKEY_MAX);
+            afv_secure_wipe(hkey, AFV_ACCOUNT_HKEY_MAX);
     }
     afv_secure_wipe(text, sizeof(text));
     afv_secure_wipe(work, sizeof(work));
@@ -276,7 +276,7 @@ int afv_account_load(AfvSyncAccount *a)
     return load(a, NULL);
 }
 
-int afv_account_key(AfvSyncAccount *a, char hkey[AFV_SYNC_HKEY_MAX])
+int afv_account_key(AfvSyncAccount *a, char hkey[AFV_ACCOUNT_HKEY_MAX])
 {
     return load(a, hkey);
 }

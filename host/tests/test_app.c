@@ -205,7 +205,7 @@ static int focused_button(const char *label)
 static int button_center(const char *label, int *x, int *y)
 {
     const AfvTestText *t = text_exactly(label);
-    const AfvTestRect *r = t ? (box_of(t, AFV_ACCENT) ? box_of(t, AFV_ACCENT) : box_of(t, AFV_SELECTED)) : NULL;
+    const AfvTestRect *r = t ? (box_of(t, AFV_ACCENT) ? box_of(t, AFV_ACCENT) : box_of(t, AFV_BG)) : NULL;
     if (!r)
         return 0;
     *x = r->x + r->w / 2;

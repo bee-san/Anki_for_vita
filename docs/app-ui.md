@@ -20,6 +20,11 @@ opens on the Sync page when an account is stored, else on Account.
 | **Inbox** | One row per client (an app that hands in notes), four rows in view: *n waiting, n added, n not on the server yet, n duplicate, n rejected* (and *n unreadable*), counted on the worker from the inbox and the outbox (`src/app/inbox.c`, docs/interface.md). Up/Down (they wrap), the left stick (it stops at the ends) and a touch choose a row; Start counts again. | none |
 | **About** | The version; what the app does; the file interface; the AnkiWeb note; the licence, **AGPL-3.0-or-later** (the app links Anki's rslib), and where the source is. | none |
 
+`build/app-host/afv-render-pages DIR > frames.jsonl` (`host/tests/render_pages.c`) drives the app into
+each page and question with the fake engine and writes each frame's drawing calls;
+`tools/render_frames.py frames.jsonl OUT` draws them with a desktop font (Pillow). The pictures show
+the layout as the host computes it with the stub's text widths, not the console's PVF rendering.
+
 Select or a tab changes the page (a stick still pushed moves nothing on the new page); Start
 reloads the page; Cancel leaves the app, or stops a running sign-in or sync. The hints name the
 console's own Enter and Cancel (○ and × swap with `/CONFIG/SYSTEM/button_assign`).

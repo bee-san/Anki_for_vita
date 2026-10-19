@@ -1,0 +1,1026 @@
+#include "inbox.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "afv_index.h"
+#include "afv_sha256.h"
+#include "errors.h"
+#include "jstream.h"
+#include "names.h"
+#include "port.h"
+
+#define HEADROOM (2u * 1024u * 1024u) /* the arena kept free when a batch is full */
+#define DUP_GROUPS 8
+
+/* A note handed in. */
+typedef struct {
+    char client[AFV_CLIENT_MAX + 1], id[AFV_ID_MAX + 1], guid[40];
+    const char *nt_name, *definition, *deck, *tags;
+    int64_t nt_id, created;
+    const char *fname[AFV_FIELDS_MAX], *fvalue[AFV_FIELDS_MAX];
+    int n_fields;
+    const char *media[AFV_INBOX_MEDIA_PER_NOTE];
+    int n_media;
+    const char *dup[AFV_INBOX_DUP_FIELDS];
+    int n_dup;
+    /* the outcome */
+    int status;            /* S_* */
+    int prev_added;        /* the outbox said "added" (not yet synced) before this run */
+    int64_t nid;
+    const char *message;
+    /* the duplicate check */
+    const AfvNotetype *nt;
+    const char *ordered[AFV_FIELDS_MAX];
+    int dup_idx[AFV_INBOX_DUP_FIELDS];
+    char *dup_norm[AFV_INBOX_DUP_FIELDS];
+    size_t dup_len[AFV_INBOX_DUP_FIELDS];
+    int dup_ok;            /* the listed fields are each within AFV_INDEX_FIELD_MAX */
+    uint64_t dup_hash;
+    int dup_of;            /* an earlier note of the batch it duplicates, -1 none */
+    int same_guid;         /* the duplicate pass met its own GUID: it is in the collection */
+    int64_t dup_nid;       /* a note of the collection, with another GUID, with the same keys */
+} Note;
+
+enum { S_NONE, S_ADDED, S_EXISTS, S_DUPLICATE, S_REJECTED };
+static const char *const status_name[] = {"", "added", "exists", "duplicate", "rejected"};
+
+static void say(const AfvInboxEnv *env, const char *fmt, ...)
+{
+    char line[200];
+    va_list ap;
+    if (!env->log)
+        return;
+    va_start(ap, fmt);
+    afv_vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    env->log(env->log_ud, line);
+}
+
+static int path(char *out, size_t cap, const char *fmt, ...)
+{
+    va_list ap;
+    int n;
+    va_start(ap, fmt);
+    n = afv_vsnprintf(out, cap, fmt, ap);
+    va_end(ap);
+    return n < 0 || (size_t)n >= cap ? AFV_E_TOO_LARGE : 0;
+}
+
+/* ---------------- the GUID ---------------- */
+
+void afv_inbox_derive_guid(const char *client, const char *id, char out[16])
+{
+    static const char table[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+                                "!#$%&()*+,-./:;<=>?@[]^_`{|}~";
+    AfvSha256 h;
+    uint8_t d[32];
+    uint64_t v = 0;
+    char rev[16];
+    int n = 0;
+    afv_sha256_init(&h);
+    afv_sha256_update(&h, client, strlen(client));
+    afv_sha256_update(&h, ":", 1);
+    afv_sha256_update(&h, id, strlen(id));
+    afv_sha256_final(&h, d);
+    for (int i = 0; i < 8; i++)
+        v = v << 8 | d[i];
+    do {
+        rev[n++] = table[v % 91u];
+        v /= 91u;
+    } while (v);
+    for (int i = 0; i < n; i++)
+        out[i] = rev[n - 1 - i];
+    out[n] = '\0';
+}
+
+/* ---------------- a note's file ---------------- */
+
+static char *dup_str(AfvArena *a, const AfvJp *p)
+{
+    return afv_arena_strndup(a, p->str, p->str_len);
+}
+
+static int printable_ascii(const char *s, size_t n)
+{
+    for (size_t i = 0; i < n; i++)
+        if ((unsigned char)s[i] < 0x21 || (unsigned char)s[i] > 0x7E)
+            return 0;
+    return 1;
+}
+
+/* The note's file into nt (its strings in a). 0 (nt->status S_REJECTED with a message when the
+ * file is not a valid note), or AFV_E_OOM. */
+static int parse(AfvArena *a, Note *nt, const char *json, size_t n)
+{
+    AfvJp p;
+    char *str = (char *)afv_arena_alloc(a, n + 64);
+    int v = 0, seen_id = 0, seen_created = 0, rc = 0;
+    if (!str)
+        return AFV_E_OOM;
+    afv_jp_init_mem(&p, json, n, str, n + 64);
+    if (!afv_utf8_valid(json, n) || afv_jp_next(&p) != AFV_JP_OBJ)
+        goto bad;
+    for (;;) {
+        AfvJpTok t = afv_jp_next(&p);
+        if (t == AFV_JP_OBJ_END)
+            break;
+        if (t != AFV_JP_KEY)
+            goto bad;
+        if (afv_jp_str_is(&p, "v")) {
+            int64_t x;
+            if (afv_jp_next(&p) != AFV_JP_NUM || afv_jp_int(&p, &x))
+                goto bad;
+            v = (int)x;
+        } else if (afv_jp_str_is(&p, "id")) {
+            if (afv_jp_next(&p) != AFV_JP_STR || strcmp(p.str, nt->id))
+                goto bad_id;
+            seen_id = 1;
+        } else if (afv_jp_str_is(&p, "guid")) {
+            if (afv_jp_next(&p) != AFV_JP_STR || !p.str_len || p.str_len > 32 || !printable_ascii(p.str, p.str_len))
+                goto bad;
+            memcpy(nt->guid, p.str, p.str_len + 1);
+        } else if (afv_jp_str_is(&p, "notetype")) {
+            if (afv_jp_next(&p) != AFV_JP_OBJ)
+                goto bad;
+            for (;;) {
+                t = afv_jp_next(&p);
+                if (t == AFV_JP_OBJ_END)
+                    break;
+                if (t != AFV_JP_KEY)
+                    goto bad;
+                if (afv_jp_str_is(&p, "name")) {
+                    if (afv_jp_next(&p) != AFV_JP_STR || !p.str_len || p.str_len > 255 || !(nt->nt_name = dup_str(a, &p)))
+                        goto bad;
+                } else if (afv_jp_str_is(&p, "id")) {
+                    if (afv_jp_next(&p) != AFV_JP_NUM || afv_jp_int(&p, &nt->nt_id) || nt->nt_id <= 0)
+                        goto bad;
+                } else if (afv_jp_str_is(&p, "definition")) {
+                    if (afv_jp_next(&p) != AFV_JP_STR)
+                        goto bad;
+                    if (!afv_name_notetype_file(p.str, p.str_len)) {
+                        const char *why = afv_name_media_why(p.str, p.str_len);
+                        nt->status = S_REJECTED;
+                        nt->message = why ? why : "a note type file name does not end in .json";
+                        return 0;
+                    }
+                    if (!(nt->definition = dup_str(a, &p)))
+                        goto oom;
+                } else if (afv_jp_skip(&p)) {
+                    goto bad;
+                }
+            }
+        } else if (afv_jp_str_is(&p, "deck")) {
+            if (afv_jp_next(&p) != AFV_JP_STR || !p.str_len || p.str_len > 1024 || !(nt->deck = dup_str(a, &p)))
+                goto bad;
+        } else if (afv_jp_str_is(&p, "fields")) {
+            if (afv_jp_next(&p) != AFV_JP_OBJ)
+                goto bad;
+            for (;;) {
+                t = afv_jp_next(&p);
+                if (t == AFV_JP_OBJ_END)
+                    break;
+                if (t != AFV_JP_KEY || nt->n_fields >= AFV_FIELDS_MAX)
+                    goto bad;
+                for (int i = 0; i < nt->n_fields; i++)
+                    if (!strcmp(nt->fname[i], p.str))
+                        goto bad; /* (a field given twice) */
+                if (!(nt->fname[nt->n_fields] = dup_str(a, &p)) || afv_jp_next(&p) != AFV_JP_STR ||
+                    !(nt->fvalue[nt->n_fields] = dup_str(a, &p)))
+                    goto bad;
+                nt->n_fields++;
+            }
+        } else if (afv_jp_str_is(&p, "tags")) {
+            AfvArenaSink tags;
+            int more;
+            if (afv_jp_next(&p) != AFV_JP_ARR)
+                goto bad;
+            afv_arena_sink_init(&tags, a, AFV_INBOX_JSON_MAX);
+            while ((more = afv_jp_array_next(&p)) == 1) {
+                if (afv_jp_next(&p) != AFV_JP_STR || !p.str_len || strpbrk(p.str, " \t\r\n\x1f"))
+                    goto bad;
+                if (tags.len)
+                    afv_sink_put(&tags.sink, " ", 1);
+                afv_sink_put(&tags.sink, p.str, p.str_len);
+            }
+            afv_sink_put(&tags.sink, "", 1);
+            if (more < 0 || tags.sink.err)
+                goto bad;
+            nt->tags = (const char *)tags.data;
+        } else if (afv_jp_str_is(&p, "media")) {
+            int more;
+            if (afv_jp_next(&p) != AFV_JP_ARR)
+                goto bad;
+            while ((more = afv_jp_array_next(&p)) == 1) {
+                if (afv_jp_next(&p) != AFV_JP_STR || nt->n_media >= AFV_INBOX_MEDIA_PER_NOTE)
+                    goto bad;
+                if ((nt->message = afv_name_media_why(p.str, p.str_len)) != NULL) {
+                    nt->status = S_REJECTED;
+                    return 0;
+                }
+                if (!(nt->media[nt->n_media++] = dup_str(a, &p)))
+                    goto oom;
+            }
+            if (more < 0)
+                goto bad;
+        } else if (afv_jp_str_is(&p, "created")) {
+            if (afv_jp_next(&p) != AFV_JP_NUM || afv_jp_int(&p, &nt->created) || nt->created <= 0)
+                goto bad;
+            seen_created = 1;
+        } else if (afv_jp_str_is(&p, "duplicate_check")) {
+            t = afv_jp_next(&p);
+            if (t == AFV_JP_NULL)
+                continue;
+            if (t != AFV_JP_OBJ)
+                goto bad;
+            for (;;) {
+                int more;
+                t = afv_jp_next(&p);
+                if (t == AFV_JP_OBJ_END)
+                    break;
+                if (t != AFV_JP_KEY)
+                    goto bad;
+                if (!afv_jp_str_is(&p, "fields")) {
+                    if (afv_jp_skip(&p))
+                        goto bad;
+                    continue;
+                }
+                if (afv_jp_next(&p) != AFV_JP_ARR)
+                    goto bad;
+                while ((more = afv_jp_array_next(&p)) == 1)
+                    if (afv_jp_next(&p) != AFV_JP_STR || nt->n_dup >= AFV_INBOX_DUP_FIELDS ||
+                        !(nt->dup[nt->n_dup++] = dup_str(a, &p)))
+                        goto bad;
+                if (more < 0)
+                    goto bad;
+            }
+        } else if (afv_jp_skip(&p)) { /* a key this reader does not know is ignored */
+            goto bad;
+        }
+    }
+    if (afv_jp_next(&p) != AFV_JP_EOF || v != 1 || !seen_id || !seen_created || !nt->deck ||
+        (!nt->nt_name && !nt->nt_id))
+        goto bad;
+    if (!nt->tags)
+        nt->tags = "";
+    if (!nt->guid[0])
+        afv_inbox_derive_guid(nt->client, nt->id, nt->guid);
+    return rc;
+bad_id:
+    nt->status = S_REJECTED;
+    nt->message = "the file's id is not its file name's";
+    return 0;
+oom:
+    return AFV_E_OOM;
+bad:
+    nt->status = S_REJECTED;
+    nt->message = "the file is not a valid version-1 note";
+    return 0;
+}
+
+/* ---------------- results ---------------- */
+
+typedef struct {
+    AfvSink sink;
+    char *buf;
+    size_t len, cap;
+} Fixed;
+
+static int fixed_write(void *ud, const void *p, size_t n)
+{
+    Fixed *f = (Fixed *)ud;
+    if (n >= f->cap - f->len)
+        return AFV_E_TOO_LARGE;
+    memcpy(f->buf + f->len, p, n);
+    f->len += n;
+    f->buf[f->len] = '\0';
+    return 0;
+}
+
+static void fixed_init(Fixed *f, char *buf, size_t cap)
+{
+    memset(f, 0, sizeof(*f));
+    f->sink.write = fixed_write;
+    f->sink.ud = f;
+    f->buf = buf;
+    f->cap = cap;
+    buf[0] = '\0';
+}
+
+static int write_result(const AfvInboxEnv *env, const char *client, const char *id, int status, int synced,
+                        int64_t nid, const char *message)
+{
+    char buf[640], dir[AFV_PATH_MAX], p[AFV_PATH_MAX];
+    Fixed f;
+    int rc;
+    if ((rc = path(dir, sizeof(dir), "%s/outbox", env->root)))
+        return rc;
+    env->fs->mkdir(env->fs->ud, dir);
+    if ((rc = path(dir, sizeof(dir), "%s/outbox/%s", env->root, client)) ||
+        (rc = path(p, sizeof(p), "%s/%s.json", dir, id)))
+        return rc;
+    env->fs->mkdir(env->fs->ud, dir);
+    fixed_init(&f, buf, sizeof(buf));
+    afv_sink_puts(&f.sink, "{\"v\":1,\"id\":");
+    afv_sink_jstr(&f.sink, id, strlen(id));
+    afv_sink_puts(&f.sink, ",\"status\":\"");
+    afv_sink_puts(&f.sink, status_name[status]);
+    afv_sink_puts(&f.sink, synced ? "\",\"synced\":true,\"note_id\":" : "\",\"synced\":false,\"note_id\":");
+    afv_sink_i64(&f.sink, nid);
+    afv_sink_puts(&f.sink, ",\"time\":");
+    afv_sink_i64(&f.sink, env->now);
+    afv_sink_puts(&f.sink, ",\"message\":");
+    afv_sink_jstr(&f.sink, message ? message : "", message ? strlen(message) : 0);
+    afv_sink_puts(&f.sink, "}\n");
+    if (f.sink.err)
+        return f.sink.err;
+    return afv_fs_replace(env->fs, p, buf, f.len);
+}
+
+/* The note's earlier result: its status (S_*) and whether it was synced; S_NONE when there is none. */
+static int read_result(const AfvInboxEnv *env, AfvArena *a, const char *client, const char *id, int *synced,
+                       int64_t *nid)
+{
+    char p[AFV_PATH_MAX], *json, str[64];
+    size_t mark = afv_arena_mark(a), len;
+    AfvJp jp;
+    int status = S_NONE;
+    *synced = 0;
+    *nid = 0;
+    if (path(p, sizeof(p), "%s/outbox/%s/%s.json", env->root, client, id) ||
+        afv_fs_read(env->fs, a, p, 4096, 1, &json, &len))
+        return S_NONE;
+    afv_jp_init_mem(&jp, json, len, str, sizeof(str));
+    if (afv_jp_next(&jp) == AFV_JP_OBJ)
+        for (;;) {
+            AfvJpTok t = afv_jp_next(&jp);
+            if (t != AFV_JP_KEY)
+                break;
+            if (afv_jp_str_is(&jp, "status")) {
+                if (afv_jp_next(&jp) != AFV_JP_STR)
+                    break;
+                for (int s = S_ADDED; s <= S_REJECTED; s++)
+                    if (afv_jp_str_is(&jp, status_name[s]))
+                        status = s;
+            } else if (afv_jp_str_is(&jp, "synced")) {
+                *synced = afv_jp_next(&jp) == AFV_JP_TRUE;
+            } else if (afv_jp_str_is(&jp, "note_id")) {
+                if (afv_jp_next(&jp) != AFV_JP_NUM || afv_jp_int(&jp, nid))
+                    *nid = 0;
+            } else if (afv_jp_skip(&jp)) {
+                break;
+            }
+        }
+    afv_arena_release(a, mark);
+    return status;
+}
+
+/* ---------------- the media files a client's inbox still names ---------------- */
+
+typedef struct {
+    const AfvInboxEnv *env;
+    AfvArena *a;
+    const char *client;
+    const char *skip;       /* the note being removed */
+    const char *const *want;
+    int n_want;
+    int *named;             /* named[i]: another note names want[i] */
+} Names;
+
+static int names_note(void *ctx, const char *name, int is_dir)
+{
+    Names *nm = (Names *)ctx;
+    size_t len = strlen(name), mark = afv_arena_mark(nm->a), n;
+    char p[AFV_PATH_MAX], *json;
+    Note note;
+    if (is_dir || len < 6 || strcmp(name + len - 5, ".json") || !afv_name_id(name, len - 5) ||
+        (len - 5 == strlen(nm->skip) && !memcmp(name, nm->skip, len - 5)))
+        return 0;
+    if (path(p, sizeof(p), "%s/inbox/%s/%s", nm->env->root, nm->client, name) ||
+        afv_fs_read(nm->env->fs, nm->a, p, AFV_INBOX_JSON_MAX, 0, &json, &n))
+        return 0;
+    memset(&note, 0, sizeof(note));
+    memcpy(note.client, nm->client, strlen(nm->client) + 1);
+    memcpy(note.id, name, len - 5);
+    note.id[len - 5] = '\0';
+    if (!parse(nm->a, &note, json, n))
+        for (int i = 0; i < note.n_media; i++)
+            for (int k = 0; k < nm->n_want; k++)
+                if (!strcmp(note.media[i], nm->want[k]))
+                    nm->named[k] = 1;
+    afv_arena_release(nm->a, mark);
+    return 0;
+}
+
+/* The note's file goes, then the media files no other note of the client names. */
+static int remove_note(const AfvInboxEnv *env, AfvArena *a, const Note *nt)
+{
+    char p[AFV_PATH_MAX], dir[AFV_PATH_MAX];
+    size_t mark = afv_arena_mark(a);
+    int named[AFV_INBOX_MEDIA_PER_NOTE], rc;
+    Names nm;
+    if ((rc = path(p, sizeof(p), "%s/inbox/%s/%s.json", env->root, nt->client, nt->id)) ||
+        (rc = env->fs->remove(env->fs->ud, p)))
+        return rc;
+    if (!nt->n_media)
+        return 0;
+    memset(named, 0, sizeof(named));
+    nm.env = env;
+    nm.a = a;
+    nm.client = nt->client;
+    nm.skip = nt->id;
+    nm.want = nt->media;
+    nm.n_want = nt->n_media;
+    nm.named = named;
+    if ((rc = path(dir, sizeof(dir), "%s/inbox/%s", env->root, nt->client)) ||
+        (rc = env->fs->list(env->fs->ud, dir, names_note, &nm))) {
+        afv_arena_release(a, mark);
+        return rc;
+    }
+    afv_arena_release(a, mark);
+    for (int i = 0; i < nt->n_media; i++)
+        if (!named[i] && !path(p, sizeof(p), "%s/inbox/%s/media/%s", env->root, nt->client, nt->media[i]))
+            env->fs->remove(env->fs->ud, p);
+    return 0;
+}
+
+/* ---------------- a batch ---------------- */
+
+typedef struct {
+    int64_t nt_id;
+    const char *name, *definition, *client; /* the key */
+    AfvNotetype *nt;                        /* NULL: not found (and no definition) */
+    int rc;
+} NtCache;
+
+typedef struct {
+    const AfvInboxEnv *env;
+    AfvArena *a;
+    Note *notes;
+    int n;
+    NtCache cache[16];
+    int n_cache;
+    AfvInboxCounts *k;
+    int rc;
+    const char *client;
+} Batch;
+
+static int resolve_notetype(Batch *b, Note *nt)
+{
+    const AfvStore *st = b->env->store;
+    AfvNotetype *out;
+    int rc;
+    for (int i = 0; i < b->n_cache; i++) {
+        NtCache *c = &b->cache[i];
+        if (c->nt_id == nt->nt_id && !strcmp(c->client, nt->client) &&
+            !strcmp(c->name ? c->name : "", nt->nt_name ? nt->nt_name : "") &&
+            !strcmp(c->definition ? c->definition : "", nt->definition ? nt->definition : "")) {
+            nt->nt = c->nt;
+            return c->rc;
+        }
+    }
+    if (!(out = (AfvNotetype *)afv_arena_alloc(b->a, sizeof(*out))))
+        return AFV_E_OOM;
+    rc = st->notetype_find(st->ud, nt->nt_id, NULL, out); /* by id first */
+    if (rc == AFV_STORE_NONE && nt->nt_name)
+        rc = st->notetype_find(st->ud, 0, nt->nt_name, out);
+    if (rc == AFV_STORE_NONE && nt->definition) { /* neither: the client's definition, a new one */
+        char p[AFV_PATH_MAX], *json;
+        size_t mark = afv_arena_mark(b->a), len;
+        if ((rc = path(p, sizeof(p), "%s/inbox/%s/notetypes/%s", b->env->root, nt->client, nt->definition)) == 0) {
+            rc = afv_fs_read(b->env->fs, b->a, p, AFV_INBOX_NOTETYPE_MAX, 0, &json, &len);
+            if (rc == 0) {
+                rc = afv_utf8_valid(json, len) ? st->notetype_add(st->ud, json, len, out) : AFV_E_PARSE;
+                if (rc == 0)
+                    say(b->env, "inbox: a client's note type definition added as a new note type");
+            } else if (rc > 0 || rc == AFV_E_TOO_LARGE) {
+                rc = AFV_E_PARSE;
+            }
+        }
+        afv_arena_release(b->a, mark);
+    }
+    if (b->n_cache < (int)(sizeof(b->cache) / sizeof(b->cache[0]))) {
+        NtCache *c = &b->cache[b->n_cache++];
+        c->nt_id = nt->nt_id;
+        c->name = nt->nt_name;
+        c->definition = nt->definition;
+        c->client = nt->client;
+        c->nt = rc ? NULL : out;
+        c->rc = rc;
+    }
+    nt->nt = rc ? NULL : out;
+    return rc;
+}
+
+/* ---- the duplicate check: the batch's keys, then one walk of each note type's notes ---- */
+
+static uint64_t fnv(uint64_t h, const void *p, size_t n)
+{
+    const uint8_t *b = (const uint8_t *)p;
+    for (size_t i = 0; i < n; i++)
+        h = (h ^ b[i]) * 1099511628211ull;
+    return h;
+}
+
+static uint64_t key_hash(int64_t ntid, char *const *norm, const size_t *len, int n)
+{
+    uint64_t h = fnv(1469598103934665603ull, &ntid, sizeof(ntid));
+    for (int i = 0; i < n; i++) {
+        h = fnv(h, norm[i], len[i]);
+        h = fnv(h, "\x1f", 1);
+    }
+    return h;
+}
+
+/* field i of the inbox's listed ones: reading normalisation for the second (as the index pairs
+ * its key and reading: docs/duplicate-index.md) */
+static int reading_flag(int i)
+{
+    return i == 1;
+}
+
+typedef struct {
+    Batch *b;
+    int64_t ntid;
+    const int *idx;
+    int n_idx;
+    int *members; /* the batch's notes of this group, by key hash */
+    int n_members;
+    char *scratch;
+} Walk;
+
+static int walk_note(void *ctx, int64_t nid, const char *guid, const char *flds, size_t len)
+{
+    Walk *w = (Walk *)ctx;
+    const char *f[AFV_FIELDS_MAX];
+    size_t fl[AFV_FIELDS_MAX], used = 0;
+    char *norm[AFV_INBOX_DUP_FIELDS];
+    size_t nlen[AFV_INBOX_DUP_FIELDS];
+    int nf = 0;
+    const char *start = flds;
+    uint64_t h;
+    for (size_t i = 0; i <= len && nf < AFV_FIELDS_MAX; i++)
+        if (i == len || flds[i] == 0x1F) {
+            f[nf] = start;
+            fl[nf++] = (size_t)(flds + i - start);
+            start = flds + i + 1;
+        }
+    for (int k = 0; k < w->n_idx; k++) {
+        size_t n;
+        if (w->idx[k] >= nf || (n = fl[w->idx[k]]) > AFV_INDEX_FIELD_MAX)
+            return 0; /* (a field over the index's limit never matches) */
+        norm[k] = w->scratch + used;
+        memcpy(norm[k], f[w->idx[k]], n);
+        nlen[k] = afv_index_normalize(norm[k], n, reading_flag(k));
+        used += n + 1;
+    }
+    h = key_hash(w->ntid, norm, nlen, w->n_idx);
+    for (int m = 0; m < w->n_members; m++) {
+        Note *nt = &w->b->notes[w->members[m]];
+        int same = nt->dup_hash == h;
+        for (int k = 0; same && k < w->n_idx; k++)
+            same = nt->dup_len[k] == nlen[k] && !memcmp(nt->dup_norm[k], norm[k], nlen[k]);
+        if (!same)
+            continue;
+        if (!strcmp(guid, nt->guid))
+            nt->same_guid = 1; /* the note itself, added before: not a duplicate */
+        else if (!nt->dup_nid)
+            nt->dup_nid = nid;
+    }
+    return 0;
+}
+
+static int duplicate_pass(Batch *b)
+{
+    size_t mark = afv_arena_mark(b->a);
+    int done[AFV_INBOX_BATCH];
+    char *scratch = (char *)afv_arena_alloc(b->a, AFV_INBOX_DUP_FIELDS * (AFV_INDEX_FIELD_MAX + 1));
+    int *members = (int *)afv_arena_alloc(b->a, sizeof(int) * (size_t)b->n);
+    int rc = 0;
+    if (!scratch || !members)
+        return AFV_E_OOM;
+    memset(done, 0, sizeof(done));
+    for (int i = 0; i < b->n && !rc; i++) {
+        Note *g = &b->notes[i];
+        Walk w;
+        if (done[i] || g->status || !g->n_dup || !g->dup_ok)
+            continue;
+        /* the group: the notes of this note type checking these fields */
+        w.b = b;
+        w.ntid = g->nt->id;
+        w.idx = g->dup_idx;
+        w.n_idx = g->n_dup;
+        w.members = members;
+        w.n_members = 0;
+        w.scratch = scratch;
+        for (int j = i; j < b->n; j++) {
+            Note *o = &b->notes[j];
+            if (done[j] || o->status || !o->n_dup || !o->dup_ok || o->nt->id != g->nt->id || o->n_dup != g->n_dup ||
+                memcmp(o->dup_idx, g->dup_idx, sizeof(int) * (size_t)g->n_dup))
+                continue;
+            done[j] = 1;
+            members[w.n_members++] = j;
+        }
+        rc = b->env->store->notes_foreach(b->env->store->ud, w.ntid, walk_note, &w);
+        for (int m = 0; m < w.n_members && !rc; m++) {
+            Note *x = &b->notes[members[m]];
+            if (!x->same_guid && x->dup_nid) { /* (the note itself in the collection: its GUID decides) */
+                x->status = S_DUPLICATE;
+                x->nid = x->dup_nid;
+            }
+        }
+        /* within the batch: a later note with the same keys duplicates an earlier one */
+        for (int m = 0; m < w.n_members && !rc; m++)
+            for (int q = 0; q < m; q++) {
+                Note *x = &b->notes[members[q]], *y = &b->notes[members[m]];
+                int same = x->dup_hash == y->dup_hash && !y->status && strcmp(x->guid, y->guid);
+                for (int k = 0; same && k < y->n_dup; k++)
+                    same = x->dup_len[k] == y->dup_len[k] && !memcmp(x->dup_norm[k], y->dup_norm[k], y->dup_len[k]);
+                if (same && y->dup_of < 0)
+                    y->dup_of = members[q];
+            }
+    }
+    afv_arena_release(b->a, mark);
+    return rc;
+}
+
+/* A media file read whole (at most AFV_INBOX_MEDIA_MAX): 0, 1 (absent or too large), or < 0. */
+static int read_media(Batch *b, const Note *nt, const char *name, char **data, size_t *len)
+{
+    char p[AFV_PATH_MAX];
+    int rc;
+    if ((rc = path(p, sizeof(p), "%s/inbox/%s/media/%s", b->env->root, nt->client, name)))
+        return 1;
+    rc = afv_fs_read(b->env->fs, b->a, p, AFV_INBOX_MEDIA_MAX, 0, data, len);
+    if (rc == AFV_FS_ABSENT || rc == AFV_E_TOO_LARGE || (!rc && !*len))
+        return 1;
+    return rc;
+}
+
+static int process(Batch *b)
+{
+    const AfvStore *st = b->env->store;
+    int rc = 0;
+    /* 1. note types, fields, media's names and bytes, the duplicate keys */
+    for (int i = 0; i < b->n && !rc; i++) {
+        Note *nt = &b->notes[i];
+        nt->dup_of = -1;
+        if (nt->status)
+            continue;
+        if ((rc = resolve_notetype(b, nt))) {
+            if (rc < 0 && rc != AFV_E_PARSE)
+                return rc;
+            nt->status = S_REJECTED;
+            nt->message = rc == AFV_E_PARSE ? "the note type definition is not one Anki accepts"
+                                            : "the note type is not in the collection, and no definition came with it";
+            rc = 0;
+            continue;
+        }
+        for (int f = 0; f < nt->nt->n_fields; f++)
+            nt->ordered[f] = "";
+        for (int k = 0; k < nt->n_fields && !nt->status; k++) {
+            int found = 0;
+            for (int f = 0; f < nt->nt->n_fields && !found; f++)
+                if (!strcmp(nt->nt->field[f], nt->fname[k])) {
+                    nt->ordered[f] = nt->fvalue[k];
+                    found = 1;
+                }
+            if (!found) {
+                nt->status = S_REJECTED;
+                nt->message = "a field name is not the note type's";
+            }
+        }
+        for (int k = 0; k < nt->n_dup && !nt->status; k++) {
+            int found = -1;
+            for (int f = 0; f < nt->nt->n_fields; f++)
+                if (!strcmp(nt->nt->field[f], nt->dup[k]))
+                    found = f;
+            if (found < 0) {
+                nt->status = S_REJECTED;
+                nt->message = "a duplicate_check field is not the note type's";
+            }
+            nt->dup_idx[k] = found;
+        }
+        if (nt->status)
+            continue;
+        nt->dup_ok = 1;
+        for (int k = 0; k < nt->n_dup; k++) {
+            size_t n = strlen(nt->ordered[nt->dup_idx[k]]);
+            if (n > AFV_INDEX_FIELD_MAX) {
+                nt->dup_ok = 0; /* (over the index's limit: it never matches) */
+                break;
+            }
+            if (!(nt->dup_norm[k] = afv_arena_strndup(b->a, nt->ordered[nt->dup_idx[k]], n)))
+                return AFV_E_OOM;
+            nt->dup_len[k] = afv_index_normalize(nt->dup_norm[k], n, reading_flag(k));
+        }
+        if (nt->n_dup && nt->dup_ok)
+            nt->dup_hash = key_hash(nt->nt->id, nt->dup_norm, nt->dup_len, nt->n_dup);
+        for (int m = 0; m < nt->n_media && !nt->status; m++) {
+            size_t mark = afv_arena_mark(b->a), len;
+            char *data;
+            int status = 0;
+            rc = read_media(b, nt, nt->media[m], &data, &len);
+            if (rc == 1) {
+                nt->status = S_REJECTED;
+                nt->message = "a media file is missing, empty or over 16 MiB";
+                rc = 0;
+            } else if (!rc && !(rc = st->media_status(st->ud, nt->media[m], data, len, &status)) &&
+                       status == AFV_MEDIA_DIFFERENT) {
+                nt->status = S_REJECTED;
+                nt->message = "a media file of that name, with other bytes, is in the collection";
+            }
+            afv_arena_release(b->a, mark);
+        }
+    }
+    /* 2. the duplicate check (the GUID check is the store's, at the add) */
+    if (!rc)
+        rc = duplicate_pass(b);
+    /* 3. media, then the notes */
+    for (int i = 0; i < b->n && !rc; i++) {
+        Note *nt = &b->notes[i];
+        AfvStoreNote sn;
+        int existed = 0;
+        if (nt->status)
+            continue;
+        if (nt->dup_of >= 0 && !nt->same_guid) {
+            Note *first = &b->notes[nt->dup_of];
+            if (first->status == S_ADDED || first->status == S_EXISTS) {
+                nt->status = S_DUPLICATE;
+                nt->nid = first->nid;
+                continue;
+            }
+        }
+        for (int m = 0; m < nt->n_media && !rc; m++) {
+            size_t mark = afv_arena_mark(b->a), len;
+            char *data;
+            int status = 0;
+            rc = read_media(b, nt, nt->media[m], &data, &len);
+            if (rc == 1) {
+                rc = 0;
+                nt->status = S_REJECTED;
+                nt->message = "a media file is missing, empty or over 16 MiB";
+            } else if (!rc && !(rc = st->media_status(st->ud, nt->media[m], data, len, &status)) &&
+                       status == AFV_MEDIA_ABSENT) {
+                rc = st->add_media(st->ud, nt->media[m], data, len);
+            }
+            afv_arena_release(b->a, mark);
+        }
+        if (rc || nt->status)
+            continue;
+        memset(&sn, 0, sizeof(sn));
+        sn.notetype_id = nt->nt->id;
+        sn.deck = nt->deck;
+        sn.fields = nt->ordered;
+        sn.n_fields = nt->nt->n_fields;
+        sn.guid = nt->guid;
+        sn.tags = nt->tags;
+        sn.created = nt->created;
+        if ((rc = st->add_note(st->ud, &sn, &nt->nid, &existed)))
+            break;
+        /* added before but never synced: still "added" (docs/interface.md) */
+        nt->status = existed && !nt->prev_added ? S_EXISTS : S_ADDED;
+    }
+    /* 4. the results */
+    for (int i = 0; i < b->n; i++) {
+        Note *nt = &b->notes[i];
+        int wrc;
+        if (!nt->status)
+            continue;
+        if ((wrc = write_result(b->env, nt->client, nt->id, nt->status, 0, nt->nid, nt->message))) {
+            if (!rc)
+                rc = wrc;
+            continue;
+        }
+        switch (nt->status) {
+        case S_ADDED: b->k->added++; b->k->pending++; break;
+        case S_EXISTS: b->k->exists++; b->k->pending++; break;
+        case S_DUPLICATE: b->k->duplicate++; break;
+        default: b->k->rejected++; break;
+        }
+        if (nt->status == S_DUPLICATE || nt->status == S_REJECTED) /* final */
+            remove_note(b->env, b->a, nt);
+    }
+    return rc;
+}
+
+typedef struct {
+    Batch *b;
+    size_t base;
+} Scan;
+
+static int flush(Batch *b, size_t base)
+{
+    int rc = process(b);
+    b->n = 0;
+    b->n_cache = 0;
+    afv_arena_release(b->a, base);
+    return rc;
+}
+
+static int scan_note(void *ctx, const char *name, int is_dir)
+{
+    Scan *s = (Scan *)ctx;
+    Batch *b = s->b;
+    size_t len = strlen(name), n;
+    char p[AFV_PATH_MAX], *json;
+    Note *nt;
+    int rc, synced;
+    if (is_dir || len < 6 || strcmp(name + len - 5, ".json"))
+        return 0; /* (media/, notetypes/, *.tmp, anything else) */
+    if (b->env->stopped && b->env->stopped(b->env->stop_ud))
+        return AFV_E_CANCELLED;
+    if (b->n == AFV_INBOX_BATCH || afv_arena_free(b->a) < HEADROOM)
+        if ((rc = flush(b, s->base)))
+            return rc;
+    nt = &b->notes[b->n];
+    memset(nt, 0, sizeof(*nt));
+    nt->dup_of = -1;
+    memcpy(nt->client, b->client, strlen(b->client) + 1);
+    if (!afv_name_id(name, len - 5)) {
+        say(b->env, "inbox: a note file whose name breaks the interface's rules is left alone");
+        return 0; /* (no outbox file can be named after it) */
+    }
+    memcpy(nt->id, name, len - 5);
+    nt->id[len - 5] = '\0';
+    {
+        int64_t nid;
+        int prev = read_result(b->env, b->a, nt->client, nt->id, &synced, &nid);
+        if ((prev == S_DUPLICATE || prev == S_REJECTED) || ((prev == S_ADDED || prev == S_EXISTS) && synced)) {
+            /* final already (a removal that did not happen): finish it */
+            Note tmp = *nt;
+            tmp.status = prev;
+            if (!path(p, sizeof(p), "%s/inbox/%s/%s", b->env->root, nt->client, name) &&
+                !afv_fs_read(b->env->fs, b->a, p, AFV_INBOX_JSON_MAX, 0, &json, &n))
+                parse(b->a, &tmp, json, n);
+            remove_note(b->env, b->a, &tmp);
+            return 0;
+        }
+        nt->prev_added = prev == S_ADDED;
+    }
+    if ((rc = path(p, sizeof(p), "%s/inbox/%s/%s", b->env->root, nt->client, name)))
+        return 0;
+    rc = afv_fs_read(b->env->fs, b->a, p, AFV_INBOX_JSON_MAX, 0, &json, &n);
+    if (rc == AFV_FS_ABSENT)
+        return 0;
+    if (rc == AFV_E_TOO_LARGE) {
+        nt->status = S_REJECTED;
+        nt->message = "the file is over 64 KiB";
+    } else if (rc) {
+        return rc;
+    } else if ((rc = parse(b->a, nt, json, n))) {
+        return rc;
+    }
+    b->n++;
+    return 0;
+}
+
+typedef struct {
+    const AfvInboxEnv *env;
+    AfvArena *a;
+    AfvInboxCounts *k;
+    Batch *b;
+    int finalize;
+} Clients;
+
+static int scan_client(void *ctx, const char *name, int is_dir)
+{
+    Clients *c = (Clients *)ctx;
+    char dir[AFV_PATH_MAX];
+    Scan s;
+    int rc;
+    if (!is_dir || !afv_name_client(name))
+        return 0;
+    if ((rc = path(dir, sizeof(dir), "%s/inbox/%s", c->env->root, name)))
+        return 0;
+    c->b->client = name;
+    s.b = c->b;
+    s.base = afv_arena_mark(c->a);
+    rc = c->env->fs->list(c->env->fs->ud, dir, scan_note, &s);
+    if (!rc && c->b->n)
+        rc = flush(c->b, s.base);
+    c->b->n = 0;
+    afv_arena_release(c->a, s.base);
+    return rc;
+}
+
+int afv_inbox_add(const AfvInboxEnv *env, AfvArena *a, AfvInboxCounts *k)
+{
+    size_t mark = afv_arena_mark(a);
+    char dir[AFV_PATH_MAX];
+    Clients c;
+    Batch *b;
+    int rc;
+    memset(k, 0, sizeof(*k));
+    b = (Batch *)afv_arena_zalloc(a, sizeof(*b));
+    if (!b || !(b->notes = (Note *)afv_arena_alloc(a, sizeof(Note) * AFV_INBOX_BATCH)))
+        return AFV_E_OOM;
+    b->env = env;
+    b->a = a;
+    b->k = k;
+    c.env = env;
+    c.a = a;
+    c.k = k;
+    c.b = b;
+    c.finalize = 0;
+    if ((rc = path(dir, sizeof(dir), "%s/inbox", env->root)))
+        return rc;
+    rc = env->fs->list(env->fs->ud, dir, scan_client, &c);
+    afv_arena_release(a, mark);
+    if (k->added + k->exists + k->duplicate + k->rejected)
+        say(env, "inbox: %d added, %d already there, %d duplicates, %d rejected", k->added, k->exists, k->duplicate,
+            k->rejected);
+    return rc;
+}
+
+/* ---------------- finalisation and the pending count ---------------- */
+
+typedef struct {
+    const AfvInboxEnv *env;
+    AfvArena *a;
+    AfvInboxCounts *k;
+    const char *client;
+    int finalize;
+    int pending;
+} Final;
+
+static int final_note(void *ctx, const char *name, int is_dir)
+{
+    Final *f = (Final *)ctx;
+    size_t len = strlen(name), mark = afv_arena_mark(f->a), n;
+    char p[AFV_PATH_MAX], *json;
+    int64_t nid;
+    int synced, status;
+    Note nt;
+    if (is_dir || len < 6 || strcmp(name + len - 5, ".json") || !afv_name_id(name, len - 5))
+        return 0;
+    memset(&nt, 0, sizeof(nt));
+    memcpy(nt.client, f->client, strlen(f->client) + 1);
+    memcpy(nt.id, name, len - 5);
+    nt.id[len - 5] = '\0';
+    status = read_result(f->env, f->a, nt.client, nt.id, &synced, &nid);
+    if (status != S_ADDED && status != S_EXISTS) {
+        f->pending += status == S_NONE; /* (not handed in yet: the next sync's) */
+        afv_arena_release(f->a, mark);
+        return 0;
+    }
+    if (!f->finalize) {
+        f->pending++;
+        afv_arena_release(f->a, mark);
+        return 0;
+    }
+    if (!write_result(f->env, nt.client, nt.id, status, 1, nid, "")) {
+        if (!path(p, sizeof(p), "%s/inbox/%s/%s", f->env->root, nt.client, name) &&
+            !afv_fs_read(f->env->fs, f->a, p, AFV_INBOX_JSON_MAX, 0, &json, &n))
+            parse(f->a, &nt, json, n);
+        remove_note(f->env, f->a, &nt);
+        f->k->final_now++;
+    } else {
+        f->pending++;
+    }
+    afv_arena_release(f->a, mark);
+    return 0;
+}
+
+static int final_client(void *ctx, const char *name, int is_dir)
+{
+    Final *f = (Final *)ctx;
+    char dir[AFV_PATH_MAX];
+    if (!is_dir || !afv_name_client(name) || path(dir, sizeof(dir), "%s/inbox/%s", f->env->root, name))
+        return 0;
+    f->client = name;
+    return f->env->fs->list(f->env->fs->ud, dir, final_note, f);
+}
+
+static int walk_final(const AfvInboxEnv *env, AfvArena *a, AfvInboxCounts *k, int finalize, int *pending)
+{
+    char dir[AFV_PATH_MAX];
+    Final f;
+    AfvInboxCounts none;
+    int rc;
+    memset(&none, 0, sizeof(none));
+    f.env = env;
+    f.a = a;
+    f.k = k ? k : &none;
+    f.client = NULL;
+    f.finalize = finalize;
+    f.pending = 0;
+    if ((rc = path(dir, sizeof(dir), "%s/inbox", env->root)))
+        return rc;
+    rc = env->fs->list(env->fs->ud, dir, final_client, &f);
+    *pending = f.pending;
+    return rc;
+}
+
+int afv_inbox_finalize(const AfvInboxEnv *env, AfvArena *a, AfvInboxCounts *k)
+{
+    int rc = walk_final(env, a, k, 1, &k->pending);
+    if (k->final_now)
+        say(env, "inbox: %d notes final: the server has them", k->final_now);
+    return rc;
+}
+
+int afv_inbox_pending(const AfvInboxEnv *env, AfvArena *a, int *pending)
+{
+    return walk_final(env, a, NULL, 0, pending);
+}

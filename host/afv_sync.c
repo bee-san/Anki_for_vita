@@ -1,0 +1,178 @@
+/* afv-sync: Anki for Vita's engine (src/core/engine.h) on the host, for the integration tests
+ * (tests/engine/test_engine.py) and the measurements. ROOT plays the Vita's ux0:data/Anki_for_vita:
+ * interface.json, status.json, inbox/, outbox/, index/ and private/ (account.json, collection.anki2,
+ * collection.media/, log.txt, extra_roots.pem).
+ *
+ *   afv-sync --root ROOT sign-in --server URL --user USER   (the password from $ANKI_SYNC_PASS)
+ *   afv-sync --root ROOT sync [--download | --upload]
+ *   afv-sync --root ROOT sign-out | account
+ *
+ * --stop-after N: the ui's stop at the engine's N-th check (a cancel at a known point);
+ * --measure: the run's figures as JSON. Exit: 0 done, 3 a full sync is required, 1 an error. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <time.h>
+
+#include "engine.h"
+#include "errors.h"
+#include "fs_posix.h"
+
+static unsigned char arena_mem[16u * 1024u * 1024u] __attribute__((aligned(64)));
+static FILE *log_file;
+static int stop_after = -1, checks;
+
+static void tool_log(void *ud, const char *line)
+{
+    (void)ud;
+    fprintf(stderr, "%s\n", line);
+    if (log_file) {
+        fprintf(log_file, "%s\n", line);
+        fflush(log_file);
+    }
+}
+
+static int64_t tool_time(void *ud)
+{
+    (void)ud;
+    return (int64_t)time(NULL);
+}
+
+static void tool_progress(void *ud, int stage, uint64_t done, uint64_t total)
+{
+    (void)ud, (void)stage, (void)done, (void)total;
+}
+
+static int tool_stopped(void *ud)
+{
+    (void)ud;
+    return stop_after >= 0 && ++checks > stop_after;
+}
+
+static const char *arg_value(int argc, char **argv, const char *name)
+{
+    for (int i = 0; i < argc - 1; i++)
+        if (!strcmp(argv[i], name))
+            return argv[i + 1];
+    return NULL;
+}
+
+static int has_arg(int argc, char **argv, const char *name)
+{
+    for (int i = 0; i < argc; i++)
+        if (!strcmp(argv[i], name))
+            return 1;
+    return 0;
+}
+
+/* A string as a JSON string (the results' messages are the engine's own sentences). */
+static void json_out(const char *s)
+{
+    putchar('"');
+    for (; *s; s++) {
+        if (*s == '"' || *s == '\\')
+            printf("\\%c", *s);
+        else if ((unsigned char)*s < 0x20)
+            printf("\\u%04x", (unsigned char)*s);
+        else
+            putchar(*s);
+    }
+    putchar('"');
+}
+
+int main(int argc, char **argv)
+{
+    AfvFs fs;
+    AfvPlatform p;
+    AfvArena a;
+    AfvSyncUi ui = {NULL, tool_progress, tool_stopped};
+    const char *root = arg_value(argc, argv, "--root"), *cmd = NULL, *v;
+    char log_path[600];
+    struct timespec t0, t1;
+    int rc = 0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (int i = 1; i < argc; i++) {
+        if (argv[i][0] == '-') {
+            if (!strcmp(argv[i], "--root") || !strcmp(argv[i], "--server") || !strcmp(argv[i], "--user") ||
+                !strcmp(argv[i], "--stop-after"))
+                i++;
+            continue;
+        }
+        if (!cmd)
+            cmd = argv[i];
+    }
+    if (!root || !cmd) {
+        fprintf(stderr, "usage: afv-sync --root ROOT sign-in|sync|sign-out|account [options]\n");
+        return 2;
+    }
+    if ((v = arg_value(argc, argv, "--stop-after")))
+        stop_after = atoi(v);
+    mkdir(root, 0755);
+    snprintf(log_path, sizeof(log_path), "%s/private", root);
+    mkdir(log_path, 0755);
+    snprintf(log_path, sizeof(log_path), "%s/private/log.txt", root);
+    log_file = fopen(log_path, "a");
+    afv_fs_posix(&fs);
+    memset(&p, 0, sizeof(p));
+    p.root = root;
+    p.fs = &fs;
+    p.log = tool_log;
+    p.unix_time = tool_time;
+    if ((rc = afv_engine_start(&p))) {
+        fprintf(stderr, "afv-sync: cannot write %s/interface.json (%d)\n", root, rc);
+        return 1;
+    }
+    afv_arena_init(&a, arena_mem, sizeof(arena_mem));
+    if (!strcmp(cmd, "sign-in")) {
+        const char *server = arg_value(argc, argv, "--server"), *user = arg_value(argc, argv, "--user");
+        char *pass = getenv("ANKI_SYNC_PASS"), msg[AFV_MESSAGE_MAX];
+        if (!server || !user || !pass) {
+            fprintf(stderr, "afv-sync: sign-in needs --server, --user and $ANKI_SYNC_PASS\n");
+            return 2;
+        }
+        rc = afv_sync_sign_in(&a, server, user, pass, &ui, msg, sizeof(msg));
+        printf("{\"rc\":%d,\"message\":", rc);
+        json_out(msg);
+        printf("}\n");
+    } else if (!strcmp(cmd, "sign-out")) {
+        rc = afv_sync_sign_out();
+        printf("{\"rc\":%d}\n", rc);
+    } else if (!strcmp(cmd, "account")) {
+        AfvSyncAccount acc;
+        rc = afv_sync_account_load(&acc);
+        printf("{\"rc\":%d,\"signed_in\":%d,\"extra_roots\":%d,\"last_sync\":%lld}\n", rc, acc.signed_in,
+               acc.extra_roots, (long long)acc.last_sync);
+    } else if (!strcmp(cmd, "sync")) {
+        AfvSyncResult r;
+        int mode = has_arg(argc, argv, "--download") ? AFV_SYNC_FULL_DOWNLOAD
+                   : has_arg(argc, argv, "--upload") ? AFV_SYNC_FULL_UPLOAD : AFV_SYNC_NORMAL;
+        rc = afv_sync_run(&a, mode, &ui, &r);
+        printf("{\"rc\":%d,\"outcome\":%d,\"upload_ok\":%d,\"download_ok\":%d,\"added\":%d,\"present\":%d,"
+               "\"duplicate\":%d,\"rejected\":%d,\"done\":%d,\"pending\":%d,\"notes\":%lld,\"message\":",
+               r.rc, r.outcome, r.upload_ok, r.download_ok, r.notes_added, r.notes_present, r.notes_duplicate,
+               r.notes_rejected, r.notes_done, r.notes_pending, (long long)r.notes);
+        json_out(r.message);
+        printf("}\n");
+        if (!rc && r.outcome == AFV_SYNC_FULL_REQUIRED)
+            rc = 3;
+    } else {
+        fprintf(stderr, "afv-sync: unknown command %s\n", cmd);
+        return 2;
+    }
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    if (has_arg(argc, argv, "--measure")) {
+        AfvSyncStats st;
+        struct rusage ru;
+        afv_sync_stats(&st);
+        getrusage(RUSAGE_SELF, &ru);
+        printf("{\"measure\":{\"command\":\"%s\",\"rc\":%d,\"seconds\":%.3f,\"arena_peak\":%zu,\"arena_total\":%zu,"
+               "\"bridge_heap_peak\":%llu,\"sqlite_heap_peak\":%lld,\"peak_rss_kb\":%ld}}\n",
+               cmd, rc, (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) / 1e9, st.arena_peak,
+               st.arena_total, (unsigned long long)st.bridge_heap_peak, (long long)st.sqlite_heap_peak, ru.ru_maxrss);
+    }
+    if (log_file)
+        fclose(log_file);
+    return rc == 3 ? 3 : rc ? 1 : 0;
+}

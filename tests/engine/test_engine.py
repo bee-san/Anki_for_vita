@@ -81,6 +81,9 @@ class Server:
     def tls(self, *opts):
         run(["bash", SERVER, "tls", NAME, "good"] + list(opts), timeout=120)
 
+    def tls_cert(self, cert, *opts):
+        run(["bash", SERVER, "tls", NAME, cert] + list(opts), timeout=120)
+
     def log(self):
         return run(["bash", SERVER, "log", NAME]).stdout.decode()
 
@@ -286,6 +289,13 @@ def scenario_accounts(srv, work):
     check(v.cli("trust", v.roots_sha())["rc"] == 0 and v.sync()["exit"] in (0, 3), "confirmed again: the sync connects")
     check(v.cli("trust", "off")["rc"] == 0 and v.sync()["rc"] == -122, "pin off: the server's CA is not trusted")
     check(v.cli("trust", v.roots_sha())["rc"] == 0, "pin on again")
+    # deep F3: a certificate whose dates the Vita's clock puts it outside is the clock's problem: the
+    # bridge says RSL_E_CLOCK, the engine -126 with the clock sentence (the test CA's expired certificate)
+    srv.tls_cert("expired")
+    r = v.sync()
+    srv.tls()
+    check(r["exit"] == 1 and r["rc"] == -126 and "clock" in r.get("message", "").lower(),
+          "an expired certificate is reported as the clock's (-126): %s" % r.get("message"))
     # mutant M17: a trust change compares the file with the SHA-256 the user confirmed
     before = v.account().get("roots_sha256")
     check(v.cli("trust", "0" * 64)["rc"] == -122 and v.account().get("roots_sha256") == before,

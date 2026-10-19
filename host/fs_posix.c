@@ -6,7 +6,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -19,6 +21,15 @@ typedef struct {
 } PosixFile;
 
 static PosixFile files[8];
+/* Tests only (audit F8): AFV_KILL_AT=N kills the process (SIGKILL) at its N-th file-system step that
+ * changes something (a write, a flush, a rename, a removal, a sync), so a test can stop a sync at every
+ * step whatever the host's speed. Unset: never. */
+static long kill_at, kill_steps;
+static void step(void)
+{
+    if (kill_at && ++kill_steps == kill_at)
+        raise(SIGKILL);
+}
 static pthread_mutex_t files_mu = PTHREAD_MUTEX_INITIALIZER; /* (the table, for a reader on another thread: F1) */
 
 static int p_open(void *ud, const char *path, int mode, void **fh)
@@ -55,6 +66,7 @@ static int p_read(void *ud, void *fh, void *buf, size_t n)
 
 static int p_write(void *ud, void *fh, const void *buf, size_t n)
 {
+    step();
     PosixFile *f = (PosixFile *)fh;
     const char *p = (const char *)buf;
     (void)ud;
@@ -72,6 +84,8 @@ static int p_write(void *ud, void *fh, const void *buf, size_t n)
 
 static int p_close(void *ud, void *fh, int flush)
 {
+    if (flush)
+        step();
     PosixFile *f = (PosixFile *)fh;
     int rc = 0;
     (void)ud;
@@ -97,6 +111,7 @@ static int p_size(void *ud, const char *path, uint64_t *out)
 
 static int p_rename(void *ud, const char *from, const char *to)
 {
+    step();
     struct stat st;
     (void)ud;
     if (!stat(to, &st)) /* as the Vita's file system: the target must not exist */
@@ -106,6 +121,7 @@ static int p_rename(void *ud, const char *from, const char *to)
 
 static int p_remove(void *ud, const char *path)
 {
+    step();
     (void)ud;
     return unlink(path) && errno != ENOENT ? AFV_E_SYNC_LOCAL : 0;
 }
@@ -114,6 +130,7 @@ static int p_remove(void *ud, const char *path)
  * device's; this is the host's nearest). */
 static int p_sync(void *ud, const char *path)
 {
+    step();
     char dir[1024];
     struct stat st;
     const char *slash;
@@ -186,6 +203,8 @@ static int p_mkdir(void *ud, const char *dir)
 void afv_fs_posix(AfvFs *fs)
 {
     memset(fs, 0, sizeof(*fs));
+    if (getenv("AFV_KILL_AT"))
+        kill_at = atol(getenv("AFV_KILL_AT"));
     fs->open = p_open;
     fs->read = p_read;
     fs->write = p_write;

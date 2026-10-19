@@ -115,6 +115,13 @@ static void test_names(void)
     CHECK(afv_name_field_why("e\xCC\x81", 3));                           /* NFD */
     CHECK(afv_name_field_why("\xE8\xAA\xAD\xE3\x81\xBF", 6) == NULL); /* 読み */
     CHECK(afv_name_notetype_why("Lapis", 5) == NULL && afv_name_notetype_why("La\"pis", 6));
+    /* the full NFC table (F2): a CJK compatibility ideograph, ANGSTROM SIGN, OHM SIGN, a combining
+     * acute or kana voicing mark are refused; NFC text with precomposed letters is taken */
+    CHECK(afv_name_notetype_why("PC\xEF\xA4\x80", 5) && afv_name_notetype_why("PA\xE2\x84\xAB", 5));
+    CHECK(afv_name_field_why("\xE2\x84\xA6", 3) && afv_name_field_why("e\xCC\x81", 3) &&
+          afv_name_field_why("\xE3\x81\x8B\xE3\x82\x99", 6));
+    CHECK(!afv_name_field_why("caf\xC3\xA9", 5) && !afv_name_field_why("\xE3\x81\x8C\xE3\x81\xA3\xE3\x81\x93\xE3\x81\x86", 12));
+    CHECK(afv_name_nfc_suspect("\xE5\xAD\xA6\xE6\xA0\xA1", 6) == 0); /* 学校 */
     CHECK(afv_name_notetype_file("lapis-1.7.0.json", 16));
     CHECK(!afv_name_notetype_file("lapis.txt", 9));
     CHECK(!afv_name_notetype_file("../a.json", 9));
@@ -338,7 +345,7 @@ static int f_foreach(void *ud, int64_t ntid, int (*fn)(void *ctx, int64_t nid, c
 {
     Fake *f = (Fake *)ud;
     for (int i = 0; i < f->n_notes; i++)
-        if (f->notes[i].ntid == ntid && fn(ctx, f->notes[i].nid, f->notes[i].guid, f->notes[i].flds,
+        if ((!ntid || f->notes[i].ntid == ntid) && fn(ctx, f->notes[i].nid, f->notes[i].guid, f->notes[i].flds,
                                             strlen(f->notes[i].flds)) < 0)
             return AFV_E_CANCELLED;
     return 0;
@@ -729,6 +736,37 @@ static void test_inbox(void)
         CHECK(afv_inbox_add(&env, &a, &k) == 0 && result_is("evil", "e1", "added", 0) && result_is("evil", "e2", "rejected", 0));
         CHECK(!inbox_has("evil", "e2.json")); /* (final and reported now) */
     }
+    /* F3: a duplicate_check field that is not NFC (café decomposed) is refused: it could never equal
+     * the stored (NFC) text */
+    note_file("rubi", "nf", "{\"v\":1,\"id\":\"nf\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                            "\"fields\":{\"Front\":\"cafe\\u0301\"},\"duplicate_check\":{\"fields\":[\"Front\"]},"
+                            "\"created\":1792399802}");
+    CHECK(afv_inbox_add(&env, &a, &k) == 0 && result_is("rubi", "nf", "rejected", 0));
+    /* the Inbox page's "for a newer app" rule, exported (anki-sync-ui) */
+    {
+        const char *later = "{\"v\":2,\"x\":[1]}", *dupkey = "{\"v\":2,\"v\":2}", *one = "{\"v\":1}", *bad = "{\"v\":2,";
+        size_t mark = afv_arena_mark(&a);
+        CHECK(afv_inbox_file_later(&a, later, strlen(later)) == 1);
+        CHECK(afv_inbox_file_later(&a, dupkey, strlen(dupkey)) == 0 && afv_inbox_file_later(&a, one, strlen(one)) == 0);
+        CHECK(afv_inbox_file_later(&a, bad, strlen(bad)) == 0);
+        CHECK(afv_arena_mark(&a) == mark && afv_inbox_later_arena(AFV_INBOX_JSON_MAX) < 1024u * 1024u);
+    }
+    /* F4: the GUID check first: a note with the GUID of the collection's 甲 and the keys of its 乙 is
+     * exists (甲), not a duplicate of 乙 */
+    f.notes[f.n_notes].nid = 1792399800001LL;
+    f.notes[f.n_notes].ntid = 1001;
+    snprintf(f.notes[f.n_notes].guid, sizeof(f.notes[0].guid), "GUID-KOU");
+    snprintf(f.notes[f.n_notes].flds, sizeof(f.notes[0].flds), "甲\x1f" "こう");
+    f.n_notes++;
+    f.notes[f.n_notes].nid = 1792399800002LL;
+    f.notes[f.n_notes].ntid = 1001;
+    snprintf(f.notes[f.n_notes].guid, sizeof(f.notes[0].guid), "GUID-OTSU");
+    snprintf(f.notes[f.n_notes].flds, sizeof(f.notes[0].flds), "乙\x1f" "おつ");
+    f.n_notes++;
+    note_file("rubi", "o4", "{\"v\":1,\"id\":\"o4\",\"guid\":\"GUID-KOU\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                            "\"fields\":{\"Front\":\"乙\",\"Back\":\"おつ\"},\"duplicate_check\":{\"fields\":[\"Front\",\"Back\"]},"
+                            "\"created\":1792399801}");
+    CHECK(afv_inbox_add(&env, &a, &k) == 0 && result_is("rubi", "o4", "exists", 0));
     /* E1: a first duplicate_check field that is empty once normalised compares nothing: no duplicate */
     f.notes[f.n_notes].nid = 1792399600000LL;
     f.notes[f.n_notes].ntid = 1001;

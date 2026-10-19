@@ -110,6 +110,8 @@ typedef struct {
     char file_sha256[65];     /* the file's SHA-256, lower-case hex: what afv_sync_trust pins */
 } AfvExtraRoots;
 #define AFV_EXTRA_ROOTS_MAX (64u * 1024u)
+/* 0 with *out; AFV_E_TLS when the file holds more than one certificate (out->certs says how many, and
+ * present is 0: only a file of one certificate can be trusted, the one the question shows). */
 int afv_sync_extra_roots_info(AfvArena *a, AfvExtraRoots *out);
 /* afv_sync_sign_in that also trusts AFV_EXTRA_ROOTS for this endpoint's host, when the file's
  * SHA-256 is trust_sha256 (what the user confirmed); the pin is stored with the account. NULL: the

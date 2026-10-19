@@ -72,6 +72,14 @@ typedef struct {
     int left;      /* names that break the rules, left alone */
 } AfvInboxDry;
 int afv_inbox_dry_run(const AfvInboxEnv *env, AfvArena *a, AfvInboxDry *out);
+/* The rule the app's Inbox page counts "for a newer app" by, as the sync applies it: a note file's n
+ * bytes are of a later version of the interface (left in place) when they pass the malformed rules that
+ * hold for every version (UTF-8, depth, a NUL, a key twice, a lone surrogate) and their top-level "v" is
+ * 2 or more. 1 later, 0 not (pending, or rejected), AFV_E_OOM. The arena needs afv_inbox_later_arena(n)
+ * bytes free: for n up to AFV_INBOX_JSON_MAX, 64 KiB, at most 3 * 64 KiB + 16 Ki key records
+ * (24 B each on the host, 12 B on the Vita) + 1 KiB. */
+int afv_inbox_file_later(AfvArena *a, const char *json, size_t n);
+size_t afv_inbox_later_arena(size_t n);
 /* The interface's GUID of a note without one: base91 (Anki's alphabet), most significant digit
  * first, of the first 64 bits (big-endian) of the SHA-256 of "<client>:<id>". */
 void afv_inbox_derive_guid(const char *client, const char *id, char out[16]);

@@ -50,6 +50,8 @@ typedef struct {
     const char *nt_why;    /* the rule its note type definition breaks, or NULL */
     uint32_t media_replace; /* media[m]: the leftover of an add of this app that stopped (replaced) */
     int report_failed;     /* its record is written but not its report: its inbox file stays */
+    int guid_present;      /* the collection has its GUID: exists (or ours), never a duplicate (F4) */
+    uint32_t guid_hash;
 } Note;
 
 enum { S_NONE, S_ADDED, S_EXISTS, S_DUPLICATE, S_REJECTED };
@@ -855,6 +857,44 @@ static int walk_note(void *ctx, int64_t nid, const char *guid, const char *flds,
     return 0;
 }
 
+/* The GUID check comes first (docs/interface.md: GUID -> exists, then duplicate_check): one walk of
+ * the collection's notes marks the batch's duplicate-checked notes whose GUID is there already, so
+ * duplicate_pass skips them (audit F4). Only for a batch with a duplicate_check: otherwise the add's
+ * own GUID check says exists. */
+static uint32_t guid_hash32(const char *g)
+{
+    uint32_t h = 2166136261u;
+    for (; *g; g++)
+        h = (h ^ (unsigned char)*g) * 16777619u;
+    return h;
+}
+
+static int guid_note(void *ctx, int64_t nid, const char *guid, const char *flds, size_t len)
+{
+    Batch *b = (Batch *)ctx;
+    uint32_t h = guid_hash32(guid);
+    (void)nid, (void)flds, (void)len;
+    for (int i = 0; i < b->n; i++) {
+        Note *nt = &b->notes[i];
+        if (!nt->status && nt->n_dup && nt->guid_hash == h && !strcmp(nt->guid, guid))
+            nt->guid_present = 1;
+    }
+    return 0;
+}
+
+static int guid_pass(Batch *b)
+{
+    int any = 0;
+    for (int i = 0; i < b->n; i++) {
+        Note *nt = &b->notes[i];
+        if (!nt->status && nt->n_dup) {
+            nt->guid_hash = guid_hash32(nt->guid);
+            any = 1;
+        }
+    }
+    return any ? b->env->store->notes_foreach(b->env->store->ud, 0, guid_note, b) : 0;
+}
+
 static int duplicate_pass(Batch *b)
 {
     size_t mark = afv_arena_mark(b->a);
@@ -868,7 +908,7 @@ static int duplicate_pass(Batch *b)
     for (int i = 0; i < b->n && !rc; i++) {
         Note *g = &b->notes[i];
         Walk w;
-        if (done[i] || g->status || !g->n_dup || !g->dup_ok)
+        if (done[i] || g->status || !g->n_dup || !g->dup_ok || g->guid_present)
             continue;
         /* the group: the notes of this note type checking these fields */
         w.b = b;
@@ -880,7 +920,8 @@ static int duplicate_pass(Batch *b)
         w.scratch = scratch;
         for (int j = i; j < b->n; j++) {
             Note *o = &b->notes[j];
-            if (done[j] || o->status || !o->n_dup || !o->dup_ok || o->nt->id != g->nt->id || o->n_dup != g->n_dup ||
+            if (done[j] || o->status || !o->n_dup || !o->dup_ok || o->guid_present || o->nt->id != g->nt->id ||
+                o->n_dup != g->n_dup ||
                 memcmp(o->dup_idx, g->dup_idx, sizeof(int) * (size_t)g->n_dup))
                 continue;
             done[j] = 1;
@@ -1072,6 +1113,15 @@ static int process(Batch *b)
         }
         if (nt->status)
             continue;
+        for (int k = 0; k < nt->n_dup && !nt->status; k++)
+            if (afv_name_nfc_suspect(nt->ordered[nt->dup_idx[k]], strlen(nt->ordered[nt->dup_idx[k]]))) {
+                /* rslib stores the note in NFC: a field that is not would never equal the stored text,
+                 * so the duplicate check could not work (audit-afv-engine F3) */
+                nt->status = S_REJECTED;
+                nt->message = "a duplicate_check field is not in NFC (Anki's normal form): normalise it first";
+            }
+        if (nt->status)
+            continue;
         nt->dup_ok = 1;
         for (int k = 0; k < nt->n_dup; k++) {
             size_t n = strlen(nt->ordered[nt->dup_idx[k]]);
@@ -1112,7 +1162,9 @@ static int process(Batch *b)
             afv_arena_release(b->a, mark);
         }
     }
-    /* 2. the duplicate check (the GUID check is the store's, at the add) */
+    /* 2. the GUID check, then the duplicate check */
+    if (!rc)
+        rc = guid_pass(b);
     if (!rc)
         rc = duplicate_pass(b);
     /* 3. media, then the notes, the journal first */
@@ -1555,4 +1607,30 @@ int afv_inbox_dry_run(const AfvInboxEnv *env, AfvArena *a, AfvInboxDry *out)
     if (path(dir, sizeof(dir), "%s/inbox", env->root))
         return AFV_E_SYNC_LOCAL;
     return env->fs->list(env->fs->ud, dir, dry_client, &d);
+}
+
+int afv_inbox_file_later(AfvArena *a, const char *json, size_t n)
+{
+    size_t mark = afv_arena_mark(a);
+    const char *why;
+    char *str;
+    int rc = file_check(a, json, n, &why), later = 0;
+    if (rc < 0)
+        return rc;
+    if (!rc) {
+        if (!(str = (char *)afv_arena_alloc(a, n + 64))) {
+            afv_arena_release(a, mark);
+            return AFV_E_OOM;
+        }
+        later = top_v(json, n, str, n + 64) >= 2;
+    }
+    afv_arena_release(a, mark);
+    return later;
+}
+
+size_t afv_inbox_later_arena(size_t n)
+{
+    /* file_check: the string buffer, the keys' copies, the key records; then top_v's buffer; and the
+     * arena's alignment (64 B an allocation, a few) */
+    return (n + 64) + (n + 1) + sizeof(KeyRec) * (n / 4 + 1) + (n + 64) + 4 * 64;
 }

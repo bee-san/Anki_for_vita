@@ -141,7 +141,10 @@ static int own_host(const char *endpoint, char host[AFV_ENDPOINT_MAX])
     return host[0] && !afv_host_is_ankiweb(host);
 }
 
-static int roots_are(const char *sha) { return afv_fake_roots.present && !strcmp(sha, afv_fake_roots.file_sha256); }
+static int roots_are(const char *sha)
+{
+    return afv_fake_roots.present && afv_fake_roots.certs <= 1 && !strcmp(sha, afv_fake_roots.file_sha256);
+}
 
 int afv_sync_account_load(AfvSyncAccount *a)
 {
@@ -184,6 +187,10 @@ int afv_sync_extra_roots_info(AfvArena *a, AfvExtraRoots *out)
         return AFV_E_OOM;
     if (afv_fake_roots_rc < 0)
         return afv_fake_roots_rc;
+    if (afv_fake_roots.present && afv_fake_roots.certs > 1) { /* (as the engine: only a file of one) */
+        out->certs = afv_fake_roots.certs;
+        return AFV_E_TLS;
+    }
     *out = afv_fake_roots;
     return 0;
 }

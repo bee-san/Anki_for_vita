@@ -40,9 +40,9 @@ set(AFV_APP_SRC
   # the C layer's bridge-free parts the app uses, as in the Vita build (vita/CMakeLists.txt): the
   # account file's module over src/vita/vita_fs.c on the scripted memory card (its own tests are the
   # engine's: tests/unit/test_core.c)
-  ${AFV_ROOT}/src/core/arena.c ${AFV_ROOT}/src/core/account.c ${AFV_ROOT}/src/core/fs.c ${AFV_ROOT}/src/core/jstream.c
-  ${AFV_ROOT}/src/core/names.c ${AFV_ROOT}/src/core/roots.c ${AFV_ROOT}/src/index/afv_sha256.c
-  ${AFV_ROOT}/src/vita/vita_fs.c)
+  ${AFV_ROOT}/src/core/arena.c ${AFV_ROOT}/src/core/account.c ${AFV_ROOT}/src/core/fs.c ${AFV_ROOT}/src/core/inbox.c
+  ${AFV_ROOT}/src/core/jstream.c ${AFV_ROOT}/src/core/names.c ${AFV_ROOT}/src/core/roots.c
+  ${AFV_ROOT}/src/index/afv_index.c ${AFV_ROOT}/src/index/afv_sha256.c ${AFV_ROOT}/src/vita/vita_fs.c)
 add_library(afv_app_common STATIC ${AFV_APP_SRC})
 target_link_libraries(afv_app_common PUBLIC afv_test_sdk)
 # The owner's test build (src/app/flavour.h): the same code with AFV_TEST_BUILD.

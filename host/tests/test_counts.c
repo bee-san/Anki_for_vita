@@ -178,17 +178,18 @@ static void old_and_unreadable_results(void)
     TEST_CHECK(client(&c, "rubi")->added == 0 && client(&c, "rubi")->unreadable == 7);
 }
 
-/* A note with no result is unknown when it is valid UTF-8 and its top-level "v" is 2 or more: the
- * engine's rule (src/core/inbox.c), which leaves it alone (docs/interface.md "Versions"). A "v" inside a
- * nested value or a string, or one that is not an integer, is not the note's version, and such a note
- * is waiting (the engine rejects what it cannot take). */
+/* A note with no result is unknown when the sync would leave it alone as a later version: the engine's
+ * own rule (src/core/inbox.h afv_inbox_file_later: the malformed rules first, then a top-level "v" of 2
+ * or more; docs/interface.md "Versions"). A "v" inside a nested value or a string, one that is not an
+ * integer, a key twice, too deep a nesting or invalid UTF-8 is not a later version, and such a note is
+ * waiting (the engine rejects what it cannot take). */
 static void notes_of_another_version(void)
 {
     static const struct { const char *text; int unknown; } cases[] = {
         {"{\"v\":2,\"id\":\"a\"}", 1},
         {" \n{ \"id\" : \"a\", \"v\" : 3 }", 1},
         {"{\"fields\":{\"v\":1},\"v\":7}", 1},
-        {"{\"v\":1,\"v\":2}", 1},                                 /* the last one, as the engine reads */
+        {"{\"v\":1,\"v\":2}", 0},                                 /* a key twice: malformed (rejected) */
         {"{\"v\":1,\"id\":\"a\"}", 0},
         {"{\"v\":0}", 0},
         {"{\"v\":-1}", 0},
@@ -228,6 +229,22 @@ static void notes_of_another_version(void)
         TEST_ASSERT(afv_counts_read(&c, NULL, NULL, NULL) == 0);
         TEST_CHECK_(client(&c, "rubi")->unknown == cases[i].unknown, "'%s': unknown %d", cases[i].text,
                     client(&c, "rubi")->unknown);
+    }
+    /* nested deeper than the engine reads (a malformed file, whatever its v): waiting */
+    {
+        static char deep[400];
+        size_t n = 0;
+        reset();
+        n += (size_t)snprintf(deep + n, sizeof(deep) - n, "{\"v\":2,\"x\":");
+        for (int i = 0; i < 100; i++)
+            deep[n++] = '[';
+        for (int i = 0; i < 100; i++)
+            deep[n++] = ']';
+        deep[n++] = '}';
+        deep[n] = '\0';
+        put(AFV_APP_INBOX "/rubi/deep.json", deep);
+        TEST_ASSERT(afv_counts_read(&c, NULL, NULL, NULL) == 0);
+        TEST_CHECK(client(&c, "rubi")->unknown == 0 && client(&c, "rubi")->waiting == 1);
     }
     /* a note over the interface's 64 KiB: waiting (the engine rejects it) */
     {

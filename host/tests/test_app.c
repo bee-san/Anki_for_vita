@@ -555,6 +555,7 @@ static void a_file_of_several_certificates_is_refused(void)
     afv_fake_roots_file(7);
     afv_fake_roots.certs = 2;
     press(SCE_CTRL_START);
+    TEST_CHECK(shown("private/extra_roots.pem changed since you trusted it and now holds 2"));
     press(SCE_CTRL_TRIANGLE);
     TEST_CHECK(shown("holds 2 certificates.") && !text_exactly("Trust it") && focused_button("Cancel"));
     press(SCE_CTRL_LEFT);

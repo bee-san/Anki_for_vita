@@ -6,13 +6,13 @@
 #include <psp2/kernel/threadmgr.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "applog.h"
 #include "errors.h"
 #include "json.h"
-#include "jstream.h"
-#include "names.h"
+#include "inbox.h"
 #include "paths.h"
 
 #define MISSING ((int)0x80010002u) /* ENOENT */
@@ -130,7 +130,6 @@ typedef struct {
     unsigned char work[AFV_COUNTS_RESULT_MAX * 3 + 1024] __attribute__((aligned(8)));
     char text[AFV_COUNTS_RESULT_MAX + 1];
     char note[AFV_COUNTS_NOTE_MAX + 1];  /* an inbox note, read to find its "v" */
-    char str[AFV_COUNTS_NOTE_MAX + 64];  /* its strings, as the engine's reader takes them */
 } Count;
 
 static int stop_now(Count *c)
@@ -276,35 +275,14 @@ static int result_file(void *ctx, const SceIoDirent *e)
     return 0;
 }
 
-/* The file's top-level "v": src/core/inbox.c's top_v, the same code over the same reader
- * (src/core/jstream.c), so that this page and status.json's "unknown" agree. 0 when there is none or
- * the file is not a JSON object. */
-static int64_t top_v(const char *json, size_t n, char *str, size_t cap)
-{
-    AfvJp p;
-    int64_t v = 0;
-    afv_jp_init_mem(&p, json, n, str, cap);
-    if (afv_jp_next(&p) != AFV_JP_OBJ)
-        return 0;
-    for (;;) {
-        if (afv_jp_next(&p) != AFV_JP_KEY)
-            return v;
-        if (afv_jp_str_is(&p, "v")) {
-            if (afv_jp_next(&p) != AFV_JP_NUM || afv_jp_int(&p, &v))
-                return 0;
-        } else if (afv_jp_skip(&p)) {
-            return v;
-        }
-    }
-}
-
-/* An inbox note with no result: unknown when it is valid UTF-8 and its "v" is 2 or more (the engine
- * leaves it alone: src/core/inbox.c), else waiting (a note the engine cannot take gets its "rejected"
- * result at the next sync). */
+/* An inbox note with no result: unknown when the engine would leave it alone as a later version
+ * (src/core/inbox.h afv_inbox_file_later: the sync's own rule, its malformed checks and then v >= 2;
+ * audit-afv-app N1), else waiting (a note the engine cannot take gets its "rejected" result at the next
+ * sync). The rule's arena (afv_inbox_later_arena) is taken for the call and freed; without it, waiting. */
 static void waiting_or_unknown(Count *c, const char *path)
 {
     SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
-    int n = 0, k;
+    int n = 0, k, later = 0;
     if (fd < 0) {
         c->client->waiting++;
         return;
@@ -312,8 +290,17 @@ static void waiting_or_unknown(Count *c, const char *path)
     while (n < AFV_COUNTS_NOTE_MAX + 1 && (k = sceIoRead(fd, c->note + n, (SceSize)(AFV_COUNTS_NOTE_MAX + 1 - n))) > 0)
         n += k;
     sceIoClose(fd);
-    if (n > 0 && n <= AFV_COUNTS_NOTE_MAX && afv_utf8_valid(c->note, (size_t)n) &&
-        top_v(c->note, (size_t)n, c->str, sizeof(c->str)) >= 2)
+    if (n > 0 && n <= AFV_COUNTS_NOTE_MAX) {
+        size_t need = afv_inbox_later_arena((size_t)n);
+        void *mem = malloc(need);
+        if (mem) {
+            AfvArena a;
+            afv_arena_init(&a, mem, need);
+            later = afv_inbox_file_later(&a, c->note, (size_t)n) == 1;
+            free(mem);
+        }
+    }
+    if (later)
         c->client->unknown++;
     else
         c->client->waiting++;

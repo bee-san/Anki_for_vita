@@ -218,7 +218,10 @@ static void read_roots(void)
     afv_arena_init(&a, mem, ROOTS_ARENA);
     roots_rc = afv_sync_extra_roots_info(&a, &roots);
     free(mem);
-    if (roots_rc < 0) {
+    if (roots_rc == AFV_E_TLS && roots.certs > 1) { /* (the engine's refusal of a file of several: F5) */
+        roots.present = 0;
+        roots_rc = 0;
+    } else if (roots_rc < 0) {
         memset(&roots, 0, sizeof(roots));
         afv_log("account: the extra-roots file cannot be read: rc=%d", roots_rc);
     }
@@ -267,7 +270,8 @@ static int ankiweb(const char *endpoint)
 /* The Account page's triangle: the pin of an account on one's own server, on or off. */
 static int roots_choice(void)
 {
-    return account_rc >= 0 && account.signed_in && !ankiweb(account.endpoint) && (account.extra_roots || roots.present);
+    return account_rc >= 0 && account.signed_in && !ankiweb(account.endpoint) &&
+           (account.extra_roots || roots.present || roots.certs > 1);
 }
 
 static void start_count(void)
@@ -711,7 +715,7 @@ static void sign_in_flow(int own)
         /* a self-hosted server's own CA: trusted for this server only if the user says so, never for AnkiWeb */
         if (!ankiweb(ep)) {
             read_roots();
-            if (roots.present) {
+            if (roots.present || roots.certs > 1) {
                 afv_endpoint_host(ep, host, sizeof(host));
                 snprintf(pending_ep, sizeof(pending_ep), "%s", ep);
                 ask_trust(host);
@@ -1128,6 +1132,11 @@ static void draw_roots(int y)
         snprintf(line, sizeof(line), "CA in use for %s: private/extra_roots.pem", host);
         afv_wrapped(CARD_X, y + 30, CARD_TEXT_W, AFV_ACCENT, 22, 24, 1, line);
         roots_lines(y + 56);
+    } else if (account.extra_roots && roots.certs > 1) {
+        afv_card(y, ROOTS_H + 24, 0);
+        snprintf(line, sizeof(line), "private/extra_roots.pem changed since you trusted it and now holds %d certificates: "
+                 "syncs are refused until you stop trusting it (\xE2\x96\xB3).", roots.certs);
+        afv_wrapped(CARD_X, y + 30, CARD_TEXT_W, AFV_OFF, 22, 24, 2, line);
     } else if (account.extra_roots) {
         afv_card(y, roots.present ? ROOTS_WARN_H : ROOTS_H + 24, 0);
         afv_wrapped(CARD_X, y + 30, CARD_TEXT_W, AFV_OFF, 22, 24, 2,
@@ -1137,7 +1146,7 @@ static void draw_roots(int y)
                                     "stop trusting it (\xE2\x96\xB3).");
         if (roots.present)
             roots_lines(y + 80);
-    } else if (roots.present && roots.certs > 1 && account.signed_in && !ankiweb(account.endpoint)) {
+    } else if (roots.certs > 1 && account.signed_in && !ankiweb(account.endpoint)) {
         afv_card(y, ROOTS_H + 24, 0);
         snprintf(line, sizeof(line), "private/extra_roots.pem holds %d certificates: only a file of one can be trusted "
                  "(\xE2\x96\xB3).", roots.certs);
@@ -1152,6 +1161,10 @@ static void draw_roots(int y)
         afv_wrapped(CARD_X, y + 32, CARD_TEXT_W, AFV_DIM, 20, 22, 1,
                     account.signed_in ? "private/extra_roots.pem is there; it is never used for AnkiWeb."
                                       : "private/extra_roots.pem is there: a sign-in to your server asks about it.");
+    } else if (roots.certs > 1) {
+        afv_card(y, ROOTS_H, 0);
+        snprintf(line, sizeof(line), "private/extra_roots.pem holds %d certificates: it can never be trusted.", roots.certs);
+        afv_wrapped(CARD_X, y + 32, CARD_TEXT_W, AFV_OFF, 20, 22, 1, line);
     } else if (roots_rc < 0) {
         afv_card(y, ROOTS_H, 0);
         afv_wrapped(CARD_X, y + 32, CARD_TEXT_W, AFV_OFF, 22, 24, 1,

@@ -2,7 +2,7 @@
 """The duplicate index's reference implementation (docs/duplicate-index.md, src/index/afv_index.h).
 
 The same request, normalisation, keys and file as src/index/afv_index.c (the app's builder) and
-src/index/afv_index_lookup.c (a client's lookup), in Python, byte for byte: tests/test_afv_index.py
+src/index/afv_index_lookup.c (a client's lookup), in Python, byte for byte: tests/index/test_afv_index.py
 checks the C builder's file against this one's, and the C normalisation and request parser
 against these.
 
@@ -116,12 +116,20 @@ def _name(v, empty_ok):
     return b
 
 
+def _int(text):
+    """A JSON integer, of any length (RFC 8259 puts no limit on it; Python's int() refuses more than
+    4,300 digits): its value when it is short, else the text itself, which nothing compares with a
+    number (the only number a request holds, "v", must be exactly 1)."""
+    return int(text) if len(text) <= 4300 else text
+
+
 def parse_request(data):
     """afv_index_request_parse: a Request, or None for a file that is not one."""
     if len(data) > REQUEST_MAX:
         return None
     try:
-        obj = json.loads(data.decode("utf-8"), parse_constant=_reject_constant, object_pairs_hook=_pairs)
+        obj = json.loads(data.decode("utf-8"), parse_constant=_reject_constant, object_pairs_hook=_pairs,
+                         parse_int=_int)
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     if not isinstance(obj, dict) or _depth(obj) > JSON_DEPTH:

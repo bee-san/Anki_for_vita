@@ -12,7 +12,7 @@ endif()
 get_filename_component(AFV_INDEX_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../.. ABSOLUTE)
 set(AFV_INDEX_SRC ${CMAKE_CURRENT_SOURCE_DIR}/afv_index.c ${CMAKE_CURRENT_SOURCE_DIR}/afv_index_lookup.c
   ${CMAKE_CURRENT_SOURCE_DIR}/afv_sha256.c)
-set(AFV_INDEX_WARN -Wall -Wextra -Wno-unused-parameter)
+set(AFV_INDEX_WARN -Wall -Wextra)
 
 add_library(afv_index STATIC ${AFV_INDEX_SRC})
 target_include_directories(afv_index PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

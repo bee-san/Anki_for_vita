@@ -44,19 +44,23 @@ BE64(SHA-256(0x03 || lower(key) || 0x1F || lower(reading) || 0x1E || t1 || 0x1E 
 ```
 
 where `lower` folds ASCII A-Z only and `t1, t2, ...` are the note types' names, `lower`ed, in
-ascending byte order, each once. Two requests that index the same notes the same way have the same
-hash. The index's header carries it, so a client can tell that an index is the one it asked for.
+ascending byte order, each once. Two requests that are equal once normalised so (the same key,
+reading and note type names, ASCII case and order aside) have the same hash. Requests that only
+happen to index the same notes may not: `[]` and `["Lapis"]` hash differently even in a collection
+whose only note type with the field is Lapis. The index's header carries it, so a client can tell that an index is the one it asked for.
 For the request above it is `050ce21040448110`; with `"notetypes": ["Lapis"]`, `a655ea21cddf8c3b`.
 
 ## The keys
 
 A note gives at most one key. It gives none when its note type is not one the request names, the
 type has no key field, the note has fewer fields than that, the key field is longer than 4,096
-bytes (counted in `too_long`), or the key field is empty once normalised.
+bytes (the builder's statistics count these as `too_long`; the header does not), or the key field
+is empty once normalised.
 
 Let F be the note's key field normalised as a form, and R its reading field normalised as a reading
-(empty when the request names no reading field, the note type has none, or the field is empty once
-normalised; a reading field over 4,096 bytes gives the note no key). Then the note's key is
+(empty when the request names no reading field, the note type has none, the note has fewer fields
+than the reading field's position, or the field is empty once normalised; a reading field over
+4,096 bytes gives the note no key). Then the note's key is
 
 - with R not empty, the pair key: `(K_F & 0xFFFFFFFF00000000) | BE32(SHA-256(0x02 || F || 0x1F || R))`;
 - otherwise the form key `K_F = BE64(SHA-256(0x01 || F))`.
@@ -69,27 +73,37 @@ For 猫 (form) with the reading ねこ: `K_F = c26efe5d3e6897ee`, the pair key `
 A field is Anki's field HTML, as `notes.flds` holds it (the fields joined by 0x1F). It is changed
 byte by byte in three passes; nothing grows.
 
-1. **HTML, as Anki strips it** (rslib `text.rs` `strip_html`): at each `<`, in this order,
-   - `<!--` up to the first `-->` is removed;
-   - `<style` and `<script` (ASCII case ignored), up to the first `>` after it and then the first
-     `</style>` (or `</script>`) after that, are removed with everything between;
-   - otherwise `<` up to the first `>` is removed (a tag);
-   - a `<` with no `>` after it stays.
-
-   Entities are decoded once: `&nbsp;` `&amp;` `&lt;` `&gt;` `&quot;` `&apos;` (case-sensitive), and
-   `&#` + 1-7 decimal digits + `;` or `&#x` (or `&#X`) + 1-6 hex digits + `;` with a value from 1 to
-   U+10FFFF that is not a surrogate. Anything else stays as written. Every whitespace character, as
-   written or decoded (ASCII 9-13 and 32, U+00A0, U+3000), becomes one space (0x20).
+1. **HTML** (after rslib `text.rs` `strip_html`), in one scan left to right, each thing where it
+   stands:
+   - at a `<`, in this order: `<!--` up to the first `-->` is removed; `<style` or `<script` (ASCII
+     case ignored), up to the first `>` after it and then the first `</style>` (or `</script>`, ASCII
+     case ignored too) after that, is removed with everything between; otherwise `<` up to the
+     first `>` is removed (a tag); a `<` with no `>` after it stays;
+   - at a `&`, an entity written whole is decoded: `&nbsp;` `&amp;` `&lt;` `&gt;` `&quot;` `&apos;`
+     (case-sensitive), and `&#` + 1-7 decimal digits + `;` or `&#x` (or `&#X`) + 1-6 hex digits + `;`
+     with a value from 1 to U+10FFFF that is not a surrogate. Anything else stays as written: other
+     named entities (Anki decodes every HTML entity; Anki and Yomitan write fields with only these),
+     and an entity a tag interrupts (`&am<i></i>p;` stays `&amp;` here, where Anki, which strips
+     first, decodes it to `&`);
+   - each whitespace character, as written or decoded (ASCII 9-13 and 32, U+00A0 as `C2 A0`, U+3000
+     as `E3 80 80`), becomes one space (0x20).
 2. **Sound tags and furigana**: `[sound:` up to the first `]` is removed. Otherwise a `[` with a `]`
-   after it and at least one byte between them, and a non-empty *base* before it, is a furigana group
-   `base[text]`. The base is what the output holds since the last space, the last group or the
-   start. The group becomes its base (a form) or its text (a reading), and a space before the base
+   after it (the first `]`: `a[]b]` is not a group) and at least one byte between them, and a
+   non-empty *base* before it, is a furigana group `base[text]`. The base is what the output holds
+   since the last space, the last group or the start (a `>` does not end it: in `x>y[z]` the base is
+   `x>y`, where Anki's pattern stops at `>`). The group becomes its base (a form) or its text (a reading), and a space before the base
    is removed with it (Anki's `{{furigana:}}` and `{{kana:}}` pattern `" ?([^ >]+?)\[(.+?)\]"` on text
    whose HTML is gone). So `日本[にほん] 語[ご]` is `日本語` as a form, `にほんご` as a reading.
-3. **Folding**: runs of spaces become one, and none is left at either end. U+FF01-U+FF5E become
-   ASCII (U+FEE0 less: `ＡＢＣ！` is `ABC!`). In a reading, katakana U+30A1-U+30F6 and U+30FD-U+30FE
-   become hiragana (0x60 less: `コーヒー` is `こーひー`; ー is not katakana here and stays). Every other
-   byte stays as it is (invalid UTF-8 too); a three-byte sequence is read whole.
+3. **Folding**, reading the bytes left to right: a byte E0-EF followed by two bytes 80-BF is read
+   whole, as the code point its bits give (an overlong form too: `E0 80 89` reads as a tab); the two
+   bytes `C2 A0` read as U+00A0; any other byte is read alone. A whitespace character so read
+   (U+0009-U+000D, U+0020, U+00A0, U+3000) is a space; runs of spaces become one, and none is left
+   at either end. U+FF01-U+FF5E become ASCII (U+FEE0 less: `ＡＢＣ！` is `ABC!`). In a reading,
+   katakana U+30A1-U+30F6 and U+30FD-U+30FE become hiragana (0x60 less: `コーヒー` is `こーひー`; ー is
+   not katakana here and stays). Everything else keeps its bytes (invalid UTF-8 too).
+
+There is no Unicode normalisation: Anki stores fields in NFC, and a client gives its words in NFC
+too (a decomposed `か゛` is not `が`).
 
 ### A client's keys of a word
 
@@ -101,15 +115,26 @@ reading that holds one gives no pair key. `src/index/afv_index_lookup.c` `afv_in
 without copying the word (`feed`).
 
 A word (form, reading) is **in the collection** when its pair key is in the index, or its form key is
-(a note with that form and no reading).
+(a note with that form and no reading). A note gives one key, so a client looks a word up with its
+reading: a form looked up alone does not find the notes that have a reading.
+
+"Not there" does not prove that no note has the word when:
+- the header's flag bit 0 is clear, or its cap counts or `lost` are not 0 (keys were left out);
+- the note's field is over 4,096 bytes, or empty once normalised (it has no key);
+- the client's word, HTML-escaped, is over 4,096 bytes (no note can have its key);
+- the client looks the form up without the reading its notes have.
+
+For a client that saves a card unless the word is there (Rubi), each of these only means the card
+is saved: the safe side.
 
 ### The same normalisation in `duplicate_check`
 
 An inbox note's `duplicate_check` ([docs/interface.md](interface.md)) compares fields after this
 normalisation: the first listed field as an index key (normalised as a form), the second, when there
 is one, as its reading (normalised as a reading: furigana reduced to the reading, katakana folded to
-hiragana), and any others as keys. A field over 4,096 bytes is not compared, so the check finds no
-note, as such a field gives the index no key. The code is the index's own:
+hiragana), and any others as keys. A field over 4,096 bytes, or empty once normalised (for example
+one that holds only a picture), is not compared, so the check finds no note, as such a field gives
+the index no key. The code is the index's own:
 `afv_index_normalize(s, n, reading)` in `src/index/afv_index.h`, `normalize(field, reading)` in
 `tools/afv_index.py`, reading 1 (True) for the second field only.
 
@@ -150,8 +175,10 @@ number of keys in the buckets before b, so bucket b's keys are `keys[dir[b] .. d
 `dir[2^B] = N`.
 
 **Keys.** The distinct keys, in ascending order (so by bucket). A bucket keeps at most its 64
-smallest keys (a lookup reads at most 512 bytes of keys); of the keys left, the file keeps the
-1,048,576 smallest. Both caps are counted in the header. The largest file is 8,650,884 bytes.
+smallest keys (a lookup reads at most 512 bytes of keys), and the file at most 1,048,576 keys. The
+builder takes the keys in ascending order: a key after the file's 1,048,576th is counted as over the
+file's cap (`56`), else a key after its bucket's 64th as over the bucket's (`60`); the file holds the
+same keys whichever way they are counted. The largest file is 8,650,884 bytes.
 
 ### Looking a word up
 
@@ -164,7 +191,8 @@ smallest keys (a lookup reads at most 512 bytes of keys); of the keys left, the 
    largest bucket <= 64, the check and the size all hold, **and the request hash in the header is the
    hash of the client's own request** (the request it wrote, hashed as above). An index made for
    another request (other fields, other note types) answers another question: a client trusts it
-   only when the hashes are equal.
+   only when the hashes are equal. (`afv_index_lookup` skips this check when given a hash of 0:
+   that is for tests only; a client always passes its own request's hash.)
 3. Read `dir[b]` and `dir[b + 1]` (8 bytes at `128 + 4 b`) for the form key's bucket b. Refuse unless
    `dir[b] <= dir[b + 1] <= N` and the bucket has at most the largest bucket's keys.
 4. Read the bucket's keys (at `128 + 4 (2^B + 1) + 8 dir[b]`). Refuse unless each is in bucket b and
@@ -198,7 +226,7 @@ Rubi's request above, and two notes of a note type with the fields `Expression` 
 
 Two keyed notes, so B = 0: one bucket, `dir = [0, 2]`. The keys are 犬's form key `719cccfe5b5204d5`
 and 猫's pair key `c26efe5dbf385828`. Looked up: 猫/ねこ is in the collection with its reading, 犬
-with any reading as a form, 猫/びょう is not there. `tests/index/test_duplicate_index_doc.py`
+with any reading as a form, 猫/びょう is not there. `tests/docs/test_duplicate_index_doc.py`
 rebuilds this example, the hashes and the keys above with the reference.
 
 ## Building it (the app)
@@ -225,8 +253,12 @@ The order of the notes does not matter. When every key fits, the first pass is t
 builder sorts the keys (heapsort, in place), writes the directory and the keys in 4 KiB pieces and
 the header last. When they do not fit, `afv_index_end_pass` returns `AFV_INDEX_AGAIN`: it counted
 the keys by their top 8 bits in the first pass, and wants the same notes again once per run of those
-256 ranges that fits, writing the same file. A pass whose notes differ from the first's fails the
-build. With `last` set (the caller cannot give the notes again) it writes the keys it has and says
+256 ranges that fits: up to 257 passes in all. The file is the same as one pass's when the keyed
+notes of each of the 256 ranges fit the block's key array (about (block − 22,624) / 8 notes on the
+host); when one range does not fit, the file holds what fitted and says so (flag bit 0 clear, the
+keys it could not hold counted in `lost`). A pass that gives another number of notes than the first
+fails the build (a note changed in place is not noticed: the engine's collection does not change
+during a build). With `last` set (the caller cannot give the notes again) it writes the keys it has and says
 so (flag bit 0 clear, the header's count of keys it could not hold). `afv_index_begin` builds into
 any sink instead of a publication; `afv_index_build` and `afv_index_publish` take the notes from a
 source that is read again for each pass (the host tool and the tests).
@@ -238,6 +270,10 @@ loop above does) and one that gives every note write the same file.
 | --- | ---: |
 | the least, `afv_index_min_mem()`: the build's state (256 note types), two fields' copies, the output's two 4 KiB pieces, the pass plan, room for 1,024 keys | 30,816 on the host (x86-64), 30,728 on 32-bit ARM (the function gives it exactly) |
 | every key in one pass, `afv_index_mem_for(keyed)` | that + 8 per key, in steps of 1,024 keys |
+| an exact file in passes | the least + 8 × the keyed notes of the fullest of the 256 ranges (measured: at 500,000 notes the least gives an inexact file in 257 passes; 43,104 B an exact one) |
+
+A block at an address not aligned to 8 bytes needs 7 bytes more than these. The build takes at most
+256 note types; a 257th that the request covers fails it, and the old index stays.
 
 A publication (`afv_index_publish_begin`, or `afv_index_publish` from a source) replaces the index
 the way [docs/interface.md](interface.md) has a file that replaces one written, because the Vita's
@@ -272,14 +308,16 @@ notes), schema 18:
 | 500,000 | 484,845 | 396,350 | 15 | 33 | 3,302,004 B | 0.82 s, 3,905,632 B | 19, 14.6 s | yes |
 
 "Memory" is the builder's whole memory (the block it is given; it allocates nothing else): the least
-that holds every key in one pass, then a 256 KiB block, which gives the same file in more passes.
+that holds every key in one pass, then a 256 KiB block, which gives the same file in more passes
+(each of its ranges fits it at these sizes).
 A real-looking collection, made through Anki 26.09.3's own backend: Rubi's `.apkg` packages (706 Lapis
 notes) and 3,000 more Lapis notes, uploaded to the disposable local official sync server and fully
 downloaded by a second desktop (schema 18, integrity check ok): 3,706 notes, 3,510 keys, B = 8, a
 29,236 B index in 6.3 ms and 55,392 B, the reference's bytes, and every note's word found.
 
 A lookup on the host, the file in the page cache: 21.6-21.8 µs with its open and close; a word's two
-keys 1.4 µs. On a Vita a lookup is file I/O: about 15 ms for the open and the header and about 4 ms a
-read [estimate, from Rubi's measured dictionary lookups: 15.3 ms + 3.82 ms a read]. Rubi's reader runs
+keys 1.4 µs. On a Vita a lookup is file I/O: about 15 ms for the open and the header and about 4 ms for each of
+the two reads after it, about 23 ms in all [estimate, from Rubi's measured dictionary lookups:
+15.3 ms + 3.82 ms a read]. Rubi's reader runs
 14,694 Cortex-A9 instructions a lookup with its keys (86 % SHA-256) [measured under qemu-arm with the
 Vita compiler's objects]. Index sizes follow from the format: 128 + 4 (2^B + 1) + 8 N bytes.

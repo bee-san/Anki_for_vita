@@ -3,6 +3,7 @@
 #include <psp2/io/dirent.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
+#include <psp2/kernel/threadmgr.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -126,6 +127,7 @@ typedef struct {
     AfvCountsClient *client;
     unsigned char work[AFV_COUNTS_RESULT_MAX * 3 + 1024] __attribute__((aligned(8)));
     char text[AFV_COUNTS_RESULT_MAX + 1];
+    char note[AFV_COUNTS_NOTE_MAX + 1]; /* an inbox note, read to find its "v" */
 } Count;
 
 static int stop_now(Count *c)
@@ -173,14 +175,34 @@ static void counted(Count *c)
         c->progress(c->ud, c->out->files);
 }
 
+/* path opened for reading; when neither it nor its .old copy is there, looked for again 3 times, 100 ms
+ * apart (docs/interface.md, "Readers": a reader can fall between a writer's renames). < 0: not there. */
+static SceUID open_result(const char *path)
+{
+    char old[620];
+    snprintf(old, sizeof(old), "%s.old", path);
+    for (int tries = 0;; tries++) {
+        SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+        if (fd >= 0 || fd != MISSING)
+            return fd;
+        if ((fd = sceIoOpen(old, SCE_O_RDONLY, 0)) >= 0 || fd != MISSING)
+            return fd;
+        if (tries == 3)
+            return MISSING;
+        sceKernelDelayThread(100 * 1000);
+    }
+}
+
 /* A result file's status into the client's counts. */
 static void classify(Count *c, const char *path)
 {
     AfvArena w;
     AfvJson j;
-    SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+    SceUID fd = open_result(path);
     int n = 0, k, synced = 0, st, sy;
     char *status;
+    if (fd == MISSING) /* gone: the client removed a final result */
+        return;
     if (fd < 0) {
         c->client->unreadable++;
         return;
@@ -251,6 +273,96 @@ static int result_file(void *ctx, const SceIoDirent *e)
     return 0;
 }
 
+/* The top-level "v" of the JSON object in s (n bytes): 1 and *v when it is there as an integer, 0 when
+ * the object has no "v" or the text is not an object. A skim, not a parse: strings (with their
+ * escapes) and nested values are skipped by their depth, with no recursion and no allocation; the
+ * engine checks the rest when it takes the note. */
+static int top_level_v(const char *s, size_t n, long *v)
+{
+    size_t i = 0;
+    int depth = 0, expect_key = 0, key_is_v = 0;
+#define WS(ch) ((ch) == ' ' || (ch) == '\t' || (ch) == '\n' || (ch) == '\r')
+    while (i < n && WS(s[i]))
+        i++;
+    if (i >= n || s[i] != '{')
+        return 0;
+    depth = 1;
+    expect_key = 1;
+    i++;
+    while (i < n) {
+        char ch = s[i];
+        if (WS(ch) || (depth == 1 && ch == ',')) {
+            if (ch == ',' && depth == 1)
+                expect_key = 1;
+            i++;
+            continue;
+        }
+        if (ch == '"') { /* a string: a key at depth 1 when one is expected, else skipped */
+            size_t start = ++i;
+            while (i < n && s[i] != '"')
+                i += s[i] == '\\' ? 2 : 1;
+            if (i >= n)
+                return 0;
+            if (depth == 1 && expect_key) {
+                key_is_v = i - start == 1 && s[start] == 'v';
+                expect_key = 0;
+            }
+            i++;
+            continue;
+        }
+        if (depth == 1 && ch == ':') {
+            i++;
+            while (i < n && WS(s[i]))
+                i++;
+            if (key_is_v && i < n && (s[i] == '-' || (s[i] >= '0' && s[i] <= '9'))) {
+                long value = 0;
+                int neg = s[i] == '-';
+                if (neg)
+                    i++;
+                if (i >= n || s[i] < '0' || s[i] > '9')
+                    return 0;
+                while (i < n && s[i] >= '0' && s[i] <= '9' && value < 100000000)
+                    value = value * 10 + (s[i++] - '0');
+                if (i < n && (s[i] == '.' || s[i] == 'e' || s[i] == 'E'))
+                    return 0; /* not an integer */
+                *v = neg ? -value : value;
+                return 1;
+            }
+            key_is_v = 0;
+            continue;
+        }
+        if (ch == '{' || ch == '[')
+            depth++;
+        else if (ch == '}' || ch == ']') {
+            if (--depth == 0)
+                return 0; /* the object's end: no "v" */
+        }
+        i++;
+    }
+    return 0;
+#undef WS
+}
+
+/* An inbox note with no result: unknown when its "v" is an integer other than 1, else waiting (a
+ * note the engine cannot take gets its "rejected" result at the next sync). */
+static void waiting_or_unknown(Count *c, const char *path)
+{
+    SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+    int n = 0, k;
+    long v = 0;
+    if (fd < 0) {
+        c->client->waiting++;
+        return;
+    }
+    while (n < AFV_COUNTS_NOTE_MAX + 1 && (k = sceIoRead(fd, c->note + n, (SceSize)(AFV_COUNTS_NOTE_MAX + 1 - n))) > 0)
+        n += k;
+    sceIoClose(fd);
+    if (n > 0 && n <= AFV_COUNTS_NOTE_MAX && top_level_v(c->note, (size_t)n, &v) && v != 1)
+        c->client->unknown++;
+    else
+        c->client->waiting++;
+}
+
 static int note_file(void *ctx, const SceIoDirent *e)
 {
     Count *c = (Count *)ctx;
@@ -270,9 +382,10 @@ static int note_file(void *ctx, const SceIoDirent *e)
         snprintf(path, sizeof(path), "%s/%s/%s.old", AFV_APP_OUTBOX, c->client->name, e->d_name);
         rc = sceIoGetstat(path, &st);
     }
-    if (rc == MISSING)
-        c->client->waiting++;
-    else if (rc < 0)
+    if (rc == MISSING) {
+        snprintf(path, sizeof(path), "%s/%s/%s", AFV_APP_INBOX, c->client->name, e->d_name);
+        waiting_or_unknown(c, path);
+    } else if (rc < 0)
         c->client->unreadable++;
     return 0;
 }

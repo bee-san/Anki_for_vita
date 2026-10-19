@@ -927,12 +927,19 @@ static void draw_inbox(const AfvJobState *s)
         int y = ROW_Y + r * ROW_PITCH;
         size_t n;
         afv_card(y, ROW_H, inbox_top + r == inbox_selected);
-        afv_wrapped(CARD_X, y + 30, CARD_TEXT_W, AFV_WHITE, 26, 28, 1, c->name);
-        n = (size_t)snprintf(line, sizeof(line), "%d waiting, %d added, %d not on the server yet, %d duplicate, %d rejected",
-                             c->waiting, c->added, c->unsynced, c->duplicate, c->rejected);
+        afv_wrapped(CARD_X, y + 30, 440, AFV_WHITE, 26, 28, 1, c->name);
+        /* what needs the user, beside the name: notes for a newer app, results that cannot be read */
+        line[0] = '\0';
+        n = 0;
+        if (c->unknown)
+            n += (size_t)snprintf(line, sizeof(line), "%d for a newer app", c->unknown);
         if (c->unreadable && n < sizeof(line))
-            snprintf(line + n, sizeof(line) - n, ", %d unreadable", c->unreadable);
-        afv_wrapped(CARD_X, y + 58, CARD_TEXT_W, c->unreadable ? AFV_OFF : AFV_DIM, 22, 24, 1, line);
+            snprintf(line + n, sizeof(line) - n, "%s%d unreadable", n ? ", " : "", c->unreadable);
+        if (line[0])
+            afv_wrapped(500, y + 30, 420, AFV_OFF, 22, 24, 1, line);
+        snprintf(line, sizeof(line), "%d waiting, %d added, %d not synced yet, %d duplicate, %d rejected", c->waiting,
+                 c->added, c->unsynced, c->duplicate, c->rejected);
+        afv_wrapped(CARD_X, y + 58, CARD_TEXT_W, AFV_DIM, 20, 22, 1, line);
     }
 }
 
@@ -954,6 +961,15 @@ static void draw_about(void)
                 "Source and licences: github.com/bee-san/Anki_for_vita");
 }
 
+/* Inbox notes of a version this app does not know, in every client listed. */
+static int unknown_notes(void)
+{
+    int n = 0;
+    for (int i = 0; i < counts.clients; i++)
+        n += counts.c[i].unknown;
+    return n;
+}
+
 static const char *default_status(void)
 {
     switch (page) {
@@ -961,6 +977,8 @@ static const char *default_status(void)
         return account.signed_in ? "Signed in. Sync on the Sync page." : "Sign in once: the password is exchanged for the server's key.";
     case AFV_PAGE_SYNC: return "Sync sends the inbox's notes and merges both ways.";
     case AFV_PAGE_INBOX:
+        if (counts_valid && unknown_notes())
+            return "Some notes are for a newer version of this app: update Anki for Vita to add them.";
         if (counts_valid && counts.more_clients)
             return "More apps have notes than this page lists.";
         return "Counted from the inbox and the outbox, as the last sync left them.";

@@ -1053,7 +1053,7 @@ static void the_inbox_rows_touch_and_stick(void)
     wait_idle();
     TEST_CHECK(shown("alpha") && shown("delta") && !shown("echo")); /* four rows */
     TEST_CHECK(!strcmp(focused_row(), "alpha"));
-    TEST_CHECK(shown("0 waiting, 1 added, 0 not on the server yet, 0 duplicate, 0 rejected"));
+    TEST_CHECK(shown("0 waiting, 1 added, 0 not synced yet, 0 duplicate, 0 rejected"));
     layout_holds("the Inbox page");
     press(SCE_CTRL_DOWN);
     press(SCE_CTRL_DOWN);
@@ -1062,7 +1062,7 @@ static void the_inbox_rows_touch_and_stick(void)
     TEST_CHECK(!strcmp(focused_row(), "echo") && shown("echo") && !shown("alpha")); /* scrolled by one */
     press(SCE_CTRL_DOWN);
     TEST_CHECK(!strcmp(focused_row(), "rubi"));
-    TEST_CHECK(shown("0 waiting, 0 added, 1 not on the server yet, 1 duplicate, 1 rejected"));
+    TEST_CHECK(shown("0 waiting, 0 added, 1 not synced yet, 1 duplicate, 1 rejected"));
     press(SCE_CTRL_DOWN); /* Down wraps round */
     TEST_CHECK(!strcmp(focused_row(), "alpha") && shown("alpha"));
     press(SCE_CTRL_UP);   /* and Up */
@@ -1094,7 +1094,21 @@ static void the_inbox_rows_touch_and_stick(void)
     put_result("alpha", "w", "rejected", 0);
     press(SCE_CTRL_START);
     wait_idle();
-    TEST_CHECK(shown("0 waiting, 1 added, 0 not on the server yet, 0 duplicate, 1 rejected"));
+    TEST_CHECK(shown("0 waiting, 1 added, 0 not synced yet, 0 duplicate, 1 rejected"));
+    /* a note for a newer version of the interface: counted, and the page says to update the app */
+    {
+        FILE *f;
+        mkdir(AFV_APP_INBOX, 0777);
+        mkdir(AFV_APP_INBOX "/alpha", 0777);
+        TEST_ASSERT((f = fopen(AFV_APP_INBOX "/alpha/next.json", "wb")) != NULL);
+        fputs("{\"v\":2,\"id\":\"next\"}", f);
+        fclose(f);
+    }
+    press(SCE_CTRL_START);
+    wait_idle();
+    TEST_CHECK(shown("0 waiting, 1 added, 0 not synced yet, 0 duplicate, 1 rejected") && shown("1 for a newer app"));
+    TEST_CHECK_(strstr(footer(), "Some notes are for a newer version of this app: update Anki for Vita to add them.") != NULL,
+                "%s", footer());
 }
 
 /* ---------------- the log ---------------- */

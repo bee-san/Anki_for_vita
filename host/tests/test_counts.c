@@ -178,6 +178,67 @@ static void old_and_unreadable_results(void)
     TEST_CHECK(client(&c, "rubi")->added == 0 && client(&c, "rubi")->unreadable == 7);
 }
 
+/* A note with no result whose top-level "v" is an integer other than 1 is unknown (the app leaves it
+ * alone; docs/interface.md "Versions"); a "v" inside a nested value, in a string, or not an integer is
+ * not the note's, and such a note is waiting (the engine rejects what it cannot take). */
+static void notes_of_another_version(void)
+{
+    static const struct { const char *text; int unknown; } cases[] = {
+        {"{\"v\":2,\"id\":\"a\"}", 1},
+        {" \n{ \"id\" : \"a\", \"v\" : 3 }", 1},
+        {"{\"fields\":{\"v\":1},\"v\":7}", 1},
+        {"{\"v\":-1}", 1},
+        {"{\"v\":1,\"id\":\"a\"}", 0},
+        {"{\"id\":\"a\",\"fields\":{\"v\":2}}", 0},          /* nested: not the note's */
+        {"{\"tags\":[\"v\",{\"v\":9}],\"v\":1}", 0},
+        {"{\"id\":\"\\\"v\\\":5\",\"v\":1}", 0},           /* in a string, with escapes */
+        {"{\"v\":\"2\"}", 0},                                   /* a string: malformed, the engine's */
+        {"{\"v\":2.5}", 0},
+        {"{\"id\":\"a\"}", 0},                                  /* no v */
+        {"[{\"v\":2}]", 0},                                      /* not an object */
+        {"{\"v\"", 0},                                          /* cut */
+        {"", 0},
+    };
+    AfvCounts c;
+    reset();
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), AFV_APP_INBOX "/rubi/n%u.json", i);
+        put(path, cases[i].text);
+    }
+    TEST_ASSERT(afv_counts_read(&c, NULL, NULL, NULL) == 0);
+    {
+        const AfvCountsClient *r = client(&c, "rubi");
+        int unknown = 0;
+        for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+            unknown += cases[i].unknown;
+        TEST_ASSERT(r != NULL);
+        TEST_CHECK_(r->unknown == unknown && r->waiting == (int)(sizeof(cases) / sizeof(cases[0])) - unknown,
+                    "%d unknown, %d waiting", r->unknown, r->waiting);
+    }
+    /* each alone, so that a wrong one is named */
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char path[PATH_MAX];
+        reset();
+        snprintf(path, sizeof(path), AFV_APP_INBOX "/rubi/n.json");
+        put(path, cases[i].text);
+        TEST_ASSERT(afv_counts_read(&c, NULL, NULL, NULL) == 0);
+        TEST_CHECK_(client(&c, "rubi")->unknown == cases[i].unknown, "'%s': unknown %d", cases[i].text,
+                    client(&c, "rubi")->unknown);
+    }
+    /* a note over the interface's 64 KiB: waiting (the engine rejects it) */
+    {
+        static char big[AFV_COUNTS_NOTE_MAX + 100];
+        reset();
+        memset(big, ' ', sizeof(big) - 1);
+        big[sizeof(big) - 1] = '\0';
+        memcpy(big, "{\"v\":2}", 7);
+        put(AFV_APP_INBOX "/rubi/big.json", big);
+        TEST_ASSERT(afv_counts_read(&c, NULL, NULL, NULL) == 0);
+        TEST_CHECK(client(&c, "rubi")->unknown == 0 && client(&c, "rubi")->waiting == 1);
+    }
+}
+
 /* More clients than the page lists: the first by name, the rest counted. */
 static void more_clients_than_the_page_lists(void)
 {
@@ -259,6 +320,7 @@ TEST_LIST = {
     {"every_status_is_counted", every_status_is_counted},
     {"what_is_not_a_note_is_skipped", what_is_not_a_note_is_skipped},
     {"old_and_unreadable_results", old_and_unreadable_results},
+    {"notes_of_another_version", notes_of_another_version},
     {"more_clients_than_the_page_lists", more_clients_than_the_page_lists},
     {"a_stop_and_the_progress", a_stop_and_the_progress},
     {"an_unreadable_folder", an_unreadable_folder},

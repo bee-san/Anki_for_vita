@@ -3,7 +3,10 @@
  * ROOT/outbox/<client>/<id>.json. Read only: the engine adds the notes and writes the results; this
  * never opens a note, only lists the inbox and reads the small result files. A file that is not
  * <id>.json with a valid id (a *.tmp being written) is not counted; a result found only under its
- * <id>.json.old name (a writer stopped between its renames) counts, as the interface says to read it. */
+ * <id>.json.old name (a writer stopped between its renames) counts, as the interface says to read it;
+ * a result that is neither there nor under its .old name is looked for 3 times, 100 ms apart. A note
+ * with no result whose "v" is not 1 is counted as unknown: the app leaves it alone, and the Inbox page
+ * says to update the app (docs/interface.md, "Versions"). */
 #ifndef AFV_APP_COUNTS_H
 #define AFV_APP_COUNTS_H
 
@@ -11,11 +14,13 @@
 #define AFV_COUNTS_CLIENT_MAX 32    /* a client's name: 1-32 of [a-z0-9_-] */
 #define AFV_COUNTS_ID_MAX 64        /* a note's id: 1-64 of [a-z0-9_-] */
 #define AFV_COUNTS_RESULT_MAX 4096  /* a result file read at most (a longer one is unreadable) */
+#define AFV_COUNTS_NOTE_MAX 65536   /* an inbox file's limit (docs/interface.md): read to find its "v" */
 #define AFV_COUNTS_SCAN_MAX 200000  /* directory entries one count reads at most */
 
 typedef struct {
     char name[AFV_COUNTS_CLIENT_MAX + 1];
     int waiting;    /* in the inbox, no result yet */
+    int unknown;    /* in the inbox with a "v" this app does not know: left alone (update the app) */
     int unsynced;   /* added (or there already), not on the server yet: the inbox file stays */
     int added;      /* added or there already, and on the server: final */
     int duplicate;  /* not added: its duplicate check matched a note (final) */

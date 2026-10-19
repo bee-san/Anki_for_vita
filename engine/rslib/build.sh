@@ -37,7 +37,8 @@
 #              bridge alone (no other crate changes) and copies it back to engine/rslib/Cargo.lock
 #   licences   engine/rslib/licences-vita.tsv: every crate the Vita build links, its licence and pin
 #
-# Environment: WORK (default <repo>/build/rslib), AFV_TOOLCHAIN (where ci/install-toolchain.sh put
+# Environment: AFV_APP_VERSION (the app's version, in the client string servers see: "anki,26.09.3
+# (anki-for-vita-<version>),<os>"; default 0.1.0), WORK (default <repo>/build/rslib), AFV_TOOLCHAIN (where ci/install-toolchain.sh put
 # rustup, the proxies and protoc; default WORK), AFV_PREFETCH (where ci/prefetch.sh put Anki, ring
 # and the crates: then nothing is downloaded and cargo runs offline, as in CI's jobs, which have no
 # network), CARGO_HOME (the crate cache; default AFV_PREFETCH/cargo, else WORK/cargo),
@@ -76,6 +77,17 @@ fi
 export RUSTUP_HOME=$TOOLCHAIN/rustup CARGO_HOME=${CARGO_HOME:-$WORK/cargo}
 export PATH=$TOOLCHAIN/cargo/bin:$PATH PROTOC_BINARY=$TOOLCHAIN/protoc/bin/protoc
 export CARGO_BUILD_JOBS=$JOBS RUSTUP_AUTO_INSTALL=0 CARGO_NET_RETRY=5
+# The client string a sync server sees: rslib's "anki,<version> (<buildhash>),<os>" (and, in the
+# sync header, "<version>,<buildhash>,<os>"), its buildhash read at compile time from
+# <anki>/out/buildhash (rslib/build.rs; Anki's own build writes its git hash there, and without it
+# the field is empty). setup writes "anki-for-vita-<AFV_APP_VERSION>": the app, never desktop
+# Anki. AFV_APP_VERSION is the app's version, a build input (default 0.1.0); no spaces, so that a
+# server's version parser still reads rslib's version first.
+AFV_APP_VERSION=${AFV_APP_VERSION:-0.1.0}
+case "$AFV_APP_VERSION" in
+    "" | *[!A-Za-z0-9.+-]*) echo "build.sh: AFV_APP_VERSION must be letters, digits, '.', '+' or '-'" >&2; exit 2 ;;
+esac
+AFV_BUILDHASH="anki-for-vita-$AFV_APP_VERSION"
 ANKI=$WORK/anki
 RING=$ANKI/afv_vendor/ring-0.17.14
 # rslib's strings: Anki's English core templates only, without the Qt desktop's (an empty extra root,
@@ -112,6 +124,11 @@ step_setup() {
         # the i18n build script reruns only when a template changes, not when EXTRA_FTL_ROOT does
         find "$ANKI/ftl/core" -name '*.ftl' -exec touch {} +
         echo "$want" > "$ANKI/.afv-patch"
+    fi
+    # the client string's buildhash (rslib/build.rs: rerun when the file changes)
+    mkdir -p "$ANKI/out"
+    if [ "$(cat "$ANKI/out/buildhash" 2>/dev/null)" != "$AFV_BUILDHASH" ]; then
+        printf '%s' "$AFV_BUILDHASH" > "$ANKI/out/buildhash"
     fi
     # English only: the translation submodules stay empty (rslib reads the English templates)
     mkdir -p "$ANKI/ftl/core-repo/core" "$ANKI/ftl/qt-repo/desktop" "$EXTRA_FTL_ROOT"

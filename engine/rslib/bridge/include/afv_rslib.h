@@ -3,7 +3,9 @@
  * The rslib engine of Anki for Vita (engine/rslib/, docs/engine-rslib.md; bee-san/Anki_for_vita #1).
  * Every call blocks the calling thread until it is done. One rsl_ctx is used by one thread at a
  * time; a call made on a context while another call on it runs (from a callback, or from another
- * thread) returns RSL_E_STATE and does nothing. The engine starts no thread of its own except
+ * thread) returns RSL_E_STATE and does nothing. A callback never calls the bridge: since afv_rslib
+ * 0.2.3 any call made from inside one, on any context, returns RSL_E_STATE (rsl_new NULL; rsl_free
+ * does nothing). The engine starts no thread of its own except
  * tokio's blocking pool (at most one thread, for DNS and a full sync's file I/O, which exits 10 s
  * after its last job).
  *
@@ -15,8 +17,12 @@
  * TLS: https:// only (an http:// endpoint is refused unless the bridge was built with the
  * `insecure-http` feature, for host tests; a Vita build cannot have it), rustls with certificate
  * chain and host name verification against the roots compiled in (webpki-roots, Mozilla's set,
- * pinned by Cargo.lock) and/or a PEM file of extra roots (a self-hosted server's own CA), which
- * rsl_config.extra_ca_host limits to that server's host name.
+ * pinned by Cargo.lock) and/or a PEM file of extra roots (a self-hosted server's own CA: one
+ * certificate), which rsl_config.extra_ca_host limits to that server's host name. No redirect is
+ * followed but the 308 rslib handles itself (rsl_sync_out.new_endpoint).
+ *
+ * Memory: a server's reply held in memory is at most 16 MiB (RSL_E_TOO_LARGE above that); a full
+ * sync and a media download stream to and from files.
  *
  * Strings are UTF-8 and NUL-terminated. Note fields are joined by 0x1F (Anki's own storage form),
  * and so are a note type's field names. */
@@ -33,7 +39,9 @@ extern "C" {
 /* 2: rsl_note.notetype_id and .created, note types (find, get, foreach, add from schema 11), notes
  * (foreach), media (status, sha1), rsl_collection_info, RSL_PROGRESS_STEP; since afv_rslib 0.2.1,
  * rsl_config.extra_ca_host, and since 0.2.2 extra_ca_pem_data/_len (fields appended:
- * rsl_config.size tells the versions apart). */
+ * rsl_config.size tells the versions apart); since 0.2.3 rsl_media_registered, rsl_tls_probe and
+ * rsl_builtin_roots (calls added), RSL_E_CLOCK for a certificate's dates, RSL_E_TOO_LARGE for the
+ * bridge's memory limits, one certificate in the extra roots, a filtered deck refused. */
 #define RSL_ABI_VERSION 2
 
 /* Results: 0 or a negative code. rsl_last_error() has a message without secrets. */
@@ -48,12 +56,16 @@ enum {
     RSL_E_SERVER = -6,         /* the server's own message, or a server error (5xx) */
     RSL_E_CONFLICT = -7,       /* the server is busy with another sync of this account (409) */
     RSL_E_CLIENT_TOO_OLD = -8, /* the server wants a newer client (501) */
-    RSL_E_CLOCK = -9,          /* the device's clock is too far off */
+    RSL_E_CLOCK = -9,          /* the device's clock is too far off, or (since 0.2.3) outside the
+                                  server certificate's dates: expired or not valid yet */
     RSL_E_SANITY = -10,        /* the sanity check failed: the next sync must be a full sync */
-    RSL_E_TOO_LARGE = -11,     /* the collection is over the server's upload limit */
+    RSL_E_TOO_LARGE = -11,     /* the collection is over the server's upload limit; or (since
+                                  0.2.3) over one of the bridge's memory limits, which the message
+                                  names: a server reply over 16 MiB, a zstd frame asking for a
+                                  window over 8 MiB, a media file in a download over 100 MiB */
     RSL_E_CANCELLED = -12,     /* the progress callback asked to stop, or a foreach callback did */
     RSL_E_DB = -13,            /* SQLite: a damaged or unreadable collection */
-    RSL_E_IO = -14,            /* the file system */
+    RSL_E_IO = -14,            /* the file system (a full memory card too) */
     RSL_E_NOT_FOUND = -15,     /* no such note type */
     RSL_E_INTERNAL = -99
 };
@@ -64,7 +76,9 @@ enum {
 typedef struct rsl_config {
     uint32_t size;               /* sizeof(rsl_config) */
     uint32_t flags;              /* RSL_TLS_* */
-    const char *extra_ca_pem;    /* a PEM file of extra trusted roots, or NULL */
+    const char *extra_ca_pem;    /* a PEM file of an extra trusted root, or NULL: one certificate
+                                    (since 0.2.3 a file with more is refused, RSL_E_ARG: the user
+                                    is shown and confirms one) */
     uint32_t io_timeout_secs;    /* a stalled transfer fails after this; 0: rslib's 30 s */
     uint32_t sqlite_cache_kib;   /* the collection's SQLite page cache; 0: rslib's 40 MiB. It also
                                     bounds VACUUM's copy before a full upload (SQLite gives the
@@ -89,7 +103,8 @@ typedef struct rsl_config {
 } rsl_config;
 
 typedef struct rsl_auth {
-    const char *endpoint;        /* "https://host[:port]/[path/]", e.g. a self-hosted server */
+    const char *endpoint;        /* "https://host[:port]/[path/]", e.g. a self-hosted server (no
+                                    user name or password in it: RSL_E_ARG) */
     const char *hkey;            /* from rsl_login */
 } rsl_auth;
 
@@ -189,7 +204,8 @@ int rsl_full_sync(rsl_ctx *ctx, const rsl_auth *auth, int upload, uint32_t flags
                   rsl_progress_fn progress, void *user_data);
 int rsl_media_sync(rsl_ctx *ctx, const rsl_auth *auth, rsl_progress_fn progress, void *user_data);
 
-/* Adds a note (and its cards) in one transaction with the deck it may make and its creation time:
+/* Adds a note (and its cards) in one transaction with the deck it may make and its creation time
+ * (a deck name that is a filtered deck's: RSL_E_ARG, since afv_rslib 0.2.3):
  * after a stop at any point the collection has the note with its final id, or nothing of the call
  * (since afv_rslib 0.2.1). A note whose GUID is in the collection is not added again: *note_id is
  * the existing note's and *duplicate RSL_DUP_GUID. */
@@ -200,6 +216,11 @@ int rsl_add_note(rsl_ctx *ctx, const rsl_note *note, uint32_t flags, int64_t *no
  * lower-case name, and a different file with a name in use under "name-<sha1>.ext". */
 int rsl_add_media(rsl_ctx *ctx, const char *name, const void *data, size_t len, char *final_name,
                   size_t final_name_len);
+/* (Since afv_rslib 0.2.3) rsl_add_media, and a media download, write a file to a temporary file
+ * beside the media folder (never in it: its scan would take a partial file for a new one), sync it
+ * and only then rename it to its name, so a stop or a full memory card at any point leaves the
+ * whole file under its name, or nothing. rsl_open removes what a stop left of such a temporary
+ * file. */
 int rsl_get_counts(rsl_ctx *ctx, rsl_counts *out);
 
 /* ---- ABI 2 ---- */
@@ -254,6 +275,36 @@ int rsl_media_status(rsl_ctx *ctx, const char *name, const void *data, size_t le
 /* The SHA-1 of the file the media folder has under a name (looked up as rsl_media_status does):
  * *present 1 and sha1 written, or *present 0. */
 int rsl_media_sha1(rsl_ctx *ctx, const char *name, uint8_t sha1[20], int32_t *present);
+
+/* (Since afv_rslib 0.2.3) Whether the media database has the file a name finds (looked up as
+ * rsl_media_status does; the name in Anki's normal form when the folder has none): *registered 1,
+ * or 0 for a file never added through the bridge or rslib (or put in the folder after the last
+ * media sync, whose scan registers it). */
+int rsl_media_registered(rsl_ctx *ctx, const char *name, int32_t *registered);
+
+/* (Since afv_rslib 0.2.3) A TLS handshake with host:port and nothing else: no HTTP request, no
+ * account. The context's roots (the built-in ones, and its extra root for its extra_ca_host), the
+ * host name checked, the device's clock for the dates, TLS 1.2 or 1.3; at most io_timeout_secs a
+ * step. RSL_OK, or the class of the failure: RSL_E_NETWORK (no address, no connection, timeout),
+ * RSL_E_TLS (the chain, the name, a handshake failure), RSL_E_CLOCK (the certificate's dates
+ * against the device's clock), RSL_E_ARG. The server's certificate (the leaf) is described in out
+ * even when it was refused (subject and issuer empty when none came). For the app's self-test. */
+typedef struct rsl_tls_probe_out {
+    int32_t tls_version;         /* 0x0303 TLS 1.2, 0x0304 TLS 1.3; 0: no handshake */
+    int64_t not_before;          /* the leaf's dates, seconds UTC (0: no certificate) */
+    int64_t not_after;
+    int64_t now;                 /* the device's clock the check used, seconds UTC */
+    char subject[256];           /* the leaf's subject, e.g. "CN=sync.example.org, O=Example" */
+    char issuer[256];            /* its issuer */
+} rsl_tls_probe_out;
+int rsl_tls_probe(rsl_ctx *ctx, const char *host, uint16_t port, rsl_tls_probe_out *out); /* out: or NULL */
+
+/* (Since afv_rslib 0.2.3) The roots compiled in (webpki-roots, Mozilla's set as Cargo.lock pins it):
+ * their number, and a SHA-256 over them in their order: for each, its subject, its public key
+ * (SubjectPublicKeyInfo) and its name constraints, each as a 4-byte big-endian length and its DER
+ * (no name constraints: length 0). A build without them: 0 and the SHA-256 of nothing. Needs no
+ * context; any thread. */
+int rsl_builtin_roots(uint32_t *count, uint8_t sha256[32]);
 
 /* The collection's modification time (milliseconds UTC: col.mod) and its update sequence number
  * (col.usn: the server's at the last sync). */

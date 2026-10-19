@@ -74,7 +74,8 @@ never "Closes" or "Fixes", and no agent closes it.
 - **No plain HTTP on the Vita.** `http://` exists only in a host test build with
   `AFV_SYNC_ALLOW_HTTP`. A Vita build never has it, and the build checks this.
 - **The password** goes to the server's `/sync/hostKey` once. It is never stored, never logged, and
-  wiped after use.
+  wiped after use: the app's copies, the bridge's and rslib's login request (the compression and
+  TLS libraries' internal buffers are freed, not wiped: docs/engine-rslib.md, "TLS").
 - **The host key** (and the endpoint) are kept only in `private/account.json`, written atomically.
   Sign out removes it and every temporary or backup copy.
 - **No log line, and no file outside `private/`,** holds a password, host key, session key, user

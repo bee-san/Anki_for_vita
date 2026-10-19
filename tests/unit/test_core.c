@@ -557,6 +557,34 @@ static void test_inbox(void)
         int pending = -1;
         CHECK(afv_inbox_pending(&env, &a, &pending) == 0 && pending == 1);
     }
+    /* a run that stopped between its adds and their records left its journal: j1 was added by it
+     * (its note id is created * 1000), j2's GUID is a desktop note's: added, exists */
+    {
+        char p[600];
+        snprintf(p, sizeof(p), "%s/private/inbox/rubi", root);
+        mkdir(p, 0755);
+        snprintf(p, sizeof(p), "%s/private/inbox/rubi/.adding.json", root);
+        put(p, "{\"v\":1,\"ids\":[\"j1\",\"j2\"]}");
+        f.notes[f.n_notes].nid = 1792399300000LL;
+        f.notes[f.n_notes].ntid = 1001;
+        snprintf(f.notes[f.n_notes].guid, sizeof(f.notes[0].guid), "GUID-J1");
+        f.n_notes++;
+        f.notes[f.n_notes].nid = 1600000000123LL;
+        f.notes[f.n_notes].ntid = 1001;
+        snprintf(f.notes[f.n_notes].guid, sizeof(f.notes[0].guid), "GUID-J2");
+        f.n_notes++;
+        note_file("rubi", "j1", "{\"v\":1,\"id\":\"j1\",\"guid\":\"GUID-J1\",\"notetype\":{\"name\":\"Basic\"},"
+                                "\"deck\":\"Default\",\"fields\":{\"Front\":\"j\"},\"created\":1792399300}");
+        note_file("rubi", "j2", "{\"v\":1,\"id\":\"j2\",\"guid\":\"GUID-J2\",\"notetype\":{\"name\":\"Basic\"},"
+                                "\"deck\":\"Default\",\"fields\":{\"Front\":\"k\"},\"created\":1792399301}");
+        CHECK(afv_inbox_add(&env, &a, &k) == 0);
+        CHECK(result_is("rubi", "j1", "added", 0) && result_is("rubi", "j2", "exists", 0));
+        CHECK(!exists(p)); /* (the journal goes once the records are written) */
+        /* the client removes an outbox report early: the app's own record still decides */
+        snprintf(p, sizeof(p), "%s/outbox/rubi/j1.json", root);
+        remove(p);
+        CHECK(afv_inbox_finalize(&env, &a, &k) == 0 && result_is("rubi", "j1", "added", 1) && !inbox_has("rubi", "j1.json"));
+    }
 }
 
 int main(void)

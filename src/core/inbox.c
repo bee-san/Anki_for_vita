@@ -14,6 +14,7 @@
  * note type definition, the duplicate pass's keys and a result). */
 #define HEADROOM (AFV_INBOX_MEDIA_MAX + AFV_INBOX_NOTETYPE_MAX + 1024u * 1024u)
 #define DUP_GROUPS 8
+#define AFV_PRIVATE_INBOX "private/inbox" /* the app's own record of each inbox note */
 
 /* A note handed in. */
 typedef struct {
@@ -44,6 +45,7 @@ typedef struct {
     int64_t dup_nid;       /* a note of the collection, with another GUID, with the same keys */
     int written;   /* its result is in the outbox already (this run) */
     int unknown_v;         /* "v" is not 1: an interface version this app does not know (left in place) */
+    int recovering;        /* in the journal of a run that stopped while adding it, without a record */
 } Note;
 
 enum { S_NONE, S_ADDED, S_EXISTS, S_DUPLICATE, S_REJECTED };
@@ -366,19 +368,34 @@ static void fixed_init(Fixed *f, char *buf, size_t cap)
     buf[0] = '\0';
 }
 
+/* A note's result: first the app's own record, private/inbox/<client>/<id>.json (what later syncs
+ * decide by), then its report for the client, outbox/<client>/<id>.json (docs/interface.md: the
+ * outbox is a report; a client that removes one early loses the report, not the note). Both by the
+ * .old rule. */
+static int write_one(const AfvInboxEnv *env, const char *top, const char *client, const char *id, const char *buf,
+                     size_t len)
+{
+    char dir[AFV_PATH_MAX], p[AFV_PATH_MAX];
+    int rc;
+    if (!strncmp(top, "private/", 8) && !path(dir, sizeof(dir), "%s/private", env->root))
+        env->fs->mkdir(env->fs->ud, dir);
+    if ((rc = path(dir, sizeof(dir), "%s/%s", env->root, top)))
+        return rc;
+    env->fs->mkdir(env->fs->ud, dir);
+    if ((rc = path(dir, sizeof(dir), "%s/%s/%s", env->root, top, client)) || (rc = path(p, sizeof(p), "%s/%s.json", dir, id)))
+        return rc;
+    env->fs->mkdir(env->fs->ud, dir);
+    return afv_fs_replace(env->fs, p, buf, len);
+}
+
 static int write_result(const AfvInboxEnv *env, const char *client, const char *id, int status, int synced,
                         int64_t nid, const char *message)
 {
-    char buf[640], dir[AFV_PATH_MAX], p[AFV_PATH_MAX];
+    char buf[640];
     Fixed f;
     int rc;
-    if ((rc = path(dir, sizeof(dir), "%s/outbox", env->root)))
-        return rc;
-    env->fs->mkdir(env->fs->ud, dir);
-    if ((rc = path(dir, sizeof(dir), "%s/outbox/%s", env->root, client)) ||
-        (rc = path(p, sizeof(p), "%s/%s.json", dir, id)))
-        return rc;
-    env->fs->mkdir(env->fs->ud, dir);
+    if (status == S_REJECTED)
+        nid = 0; /* (docs/interface.md: 0 for rejected) */
     fixed_init(&f, buf, sizeof(buf));
     afv_sink_puts(&f.sink, "{\"v\":1,\"id\":");
     afv_sink_jstr(&f.sink, id, strlen(id));
@@ -389,14 +406,19 @@ static int write_result(const AfvInboxEnv *env, const char *client, const char *
     afv_sink_puts(&f.sink, ",\"time\":");
     afv_sink_i64(&f.sink, env->now);
     afv_sink_puts(&f.sink, ",\"message\":");
-    afv_sink_jstr(&f.sink, message ? message : "", message ? strlen(message) : 0);
+    if (status == S_REJECTED && message)
+        afv_sink_jstr(&f.sink, message, strlen(message));
+    else
+        afv_sink_puts(&f.sink, "\"\"");
     afv_sink_puts(&f.sink, "}\n");
     if (f.sink.err)
         return f.sink.err;
-    return afv_fs_replace(env->fs, p, buf, f.len);
+    if ((rc = write_one(env, AFV_PRIVATE_INBOX, client, id, buf, f.len)))
+        return rc;
+    return write_one(env, "outbox", client, id, buf, f.len);
 }
 
-/* The note's earlier result: its status (S_*) and whether it was synced; S_NONE when there is none. */
+/* The note's earlier result (the app's own record): its status (S_*) and whether it was synced; S_NONE when there is none. */
 static int read_result(const AfvInboxEnv *env, AfvArena *a, const char *client, const char *id, int *synced,
                        int64_t *nid)
 {
@@ -406,7 +428,7 @@ static int read_result(const AfvInboxEnv *env, AfvArena *a, const char *client, 
     int status = S_NONE;
     *synced = 0;
     *nid = 0;
-    if (path(p, sizeof(p), "%s/outbox/%s/%s.json", env->root, client, id) ||
+    if (path(p, sizeof(p), "%s/" AFV_PRIVATE_INBOX "/%s/%s.json", env->root, client, id) ||
         afv_fs_read(env->fs, a, p, 4096, 1, &json, &len))
         return S_NONE;
     afv_jp_init_mem(&jp, json, len, str, sizeof(str));
@@ -465,6 +487,7 @@ typedef struct {
     AfvInboxCounts *k;
     int rc;
     const char *client;
+    const char *adding;    /* the client's journal of an earlier run: ids joined by \n, or NULL */
 } Batch;
 
 /* A client's note type definition, checked before rslib sees it, so that a note type the app
@@ -744,6 +767,97 @@ static int read_media(Batch *b, const Note *nt, const char *name, char **data, s
     return rc;
 }
 
+/* ---------------- the journal of the notes being added ---------------- */
+
+/* Before a batch's adds, private/inbox/<client>/.adding.json lists their ids; it goes after their
+ * records are written. A run that stopped between an add and its record leaves the journal: the next
+ * run knows those notes may be in the collection by its own add (docs/interface.md: a note this app
+ * added keeps the result added). ".adding" is no note's id (ids have no dot). */
+static int journal_write(const Batch *b)
+{
+    size_t mark = afv_arena_mark(b->a), cap = 64u + (size_t)b->n * (AFV_ID_MAX + 4u);
+    char *buf = (char *)afv_arena_alloc(b->a, cap);
+    Fixed f;
+    int rc, any = 0;
+    if (!buf)
+        return AFV_E_OOM;
+    fixed_init(&f, buf, cap);
+    afv_sink_puts(&f.sink, "{\"v\":1,\"ids\":[");
+    for (int i = 0; i < b->n; i++) {
+        const Note *nt = &b->notes[i];
+        if (nt->status || nt->dup_of >= 0)
+            continue;
+        if (any++)
+            afv_sink_puts(&f.sink, ",");
+        afv_sink_jstr(&f.sink, nt->id, strlen(nt->id));
+    }
+    afv_sink_puts(&f.sink, "]}\n");
+    rc = f.sink.err ? f.sink.err : any ? write_one(b->env, AFV_PRIVATE_INBOX, b->client, ".adding", buf, f.len) : 0;
+    afv_arena_release(b->a, mark);
+    return rc;
+}
+
+static void journal_remove(const Batch *b)
+{
+    char p[AFV_PATH_MAX];
+    if (!path(p, sizeof(p), "%s/" AFV_PRIVATE_INBOX "/%s/.adding.json", b->env->root, b->client))
+        afv_fs_remove_all(b->env->fs, p);
+}
+
+/* The client's journal, if an earlier run left one: its ids joined by \n (in the arena), or NULL. */
+static const char *journal_read(const AfvInboxEnv *env, AfvArena *a, const char *client)
+{
+    char p[AFV_PATH_MAX], *json, *out, *str;
+    size_t len, at = 0;
+    AfvJp jp;
+    int more;
+    if (path(p, sizeof(p), "%s/" AFV_PRIVATE_INBOX "/%s/.adding.json", env->root, client) ||
+        afv_fs_read(env->fs, a, p, AFV_INBOX_JSON_MAX, 1, &json, &len) || !(out = (char *)afv_arena_alloc(a, len + 2)) ||
+        !(str = (char *)afv_arena_alloc(a, len + 64)))
+        return NULL;
+    out[0] = '\n';
+    at = 1;
+    afv_jp_init_mem(&jp, json, len, str, len + 64);
+    if (afv_jp_next(&jp) != AFV_JP_OBJ)
+        return NULL;
+    while (afv_jp_next(&jp) == AFV_JP_KEY) {
+        if (!afv_jp_str_is(&jp, "ids")) {
+            if (afv_jp_skip(&jp))
+                return NULL;
+            continue;
+        }
+        if (afv_jp_next(&jp) != AFV_JP_ARR)
+            return NULL;
+        while ((more = afv_jp_array_next(&jp)) == 1) {
+            if (afv_jp_next(&jp) != AFV_JP_STR || !afv_name_id(jp.str, jp.str_len) || at + jp.str_len + 2 > len + 2)
+                return NULL;
+            memcpy(out + at, jp.str, jp.str_len);
+            at += jp.str_len;
+            out[at++] = '\n';
+        }
+        if (more < 0)
+            return NULL;
+    }
+    out[at] = '\0';
+    return out;
+}
+
+static int journal_has(const char *journal, const char *id)
+{
+    size_t n = strlen(id);
+    for (const char *p = journal; p && (p = strstr(p, id)) != NULL; p += n)
+        if (p[-1] == '\n' && p[n] == '\n')
+            return 1;
+    return 0;
+}
+
+/* The note this app added for this id before it stopped: rslib gives a note added with "created" the
+ * id created * 1000, or the next free one. */
+static int ours(const Note *nt)
+{
+    return nt->nid >= nt->created * 1000 && nt->nid < nt->created * 1000 + 1000;
+}
+
 static int process(Batch *b)
 {
     const AfvStore *st = b->env->store;
@@ -824,7 +938,9 @@ static int process(Batch *b)
     /* 2. the duplicate check (the GUID check is the store's, at the add) */
     if (!rc)
         rc = duplicate_pass(b);
-    /* 3. media, then the notes */
+    /* 3. media, then the notes, the journal first */
+    if (!rc)
+        rc = journal_write(b);
     for (int i = 0; i < b->n && !rc; i++) {
         Note *nt = &b->notes[i];
         AfvStoreNote sn;
@@ -866,8 +982,9 @@ static int process(Batch *b)
         sn.created = nt->created;
         if ((rc = st->add_note(st->ud, &sn, &nt->nid, &existed)))
             break;
-        /* added before but never synced: still "added" (docs/interface.md) */
-        nt->status = existed && !nt->prev_added ? S_EXISTS : S_ADDED;
+        /* added before but never synced, or added by a run that stopped before its record: still
+         * "added" (docs/interface.md) */
+        nt->status = existed && !nt->prev_added && !(nt->recovering && ours(nt)) ? S_EXISTS : S_ADDED;
         if (!existed)
             b->k->inserted++;
         /* its result at once, so that an interruption between an add and its result is one note
@@ -896,6 +1013,8 @@ static int process(Batch *b)
         if (nt->status == S_DUPLICATE || nt->status == S_REJECTED) /* final */
             remove_note(b->env, b->a, nt);
     }
+    if (!rc)
+        journal_remove(b);
     return rc;
 }
 
@@ -952,6 +1071,7 @@ static int scan_note(void *ctx, const char *name, int is_dir)
             return 0;
         }
         nt->prev_added = prev == S_ADDED;
+        nt->recovering = prev == S_NONE && journal_has(b->adding, nt->id);
     }
     if ((rc = path(p, sizeof(p), "%s/inbox/%s/%s", b->env->root, nt->client, name)))
         return 0;
@@ -994,6 +1114,7 @@ static int scan_client(void *ctx, const char *name, int is_dir)
         return 0;
     c->b->client = name;
     s.b = c->b;
+    c->b->adding = journal_read(c->env, c->a, name);
     s.base = afv_arena_mark(c->a);
     rc = c->env->fs->list(c->env->fs->ud, dir, scan_note, &s);
     if (!rc && c->b->n)

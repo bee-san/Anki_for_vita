@@ -1,0 +1,156 @@
+/* The Anki sync engine's files on the host (src/core/sync.h AfvSyncFs over POSIX), for the host
+ * tool and the tests. The Rubi app's are sceIo's (settings/anki_sync.c). */
+#include "fs_posix.h"
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "errors.h"
+
+typedef struct {
+    int fd;
+} PosixFile;
+
+static PosixFile files[8];
+
+static int p_open(void *ud, const char *path, int mode, void **fh)
+{
+    int fd;
+    (void)ud;
+    fd = mode == 'w' ? open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644) : open(path, O_RDONLY);
+    if (fd < 0)
+        return AFV_E_SYNC_LOCAL;
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++)
+        if (!files[i].fd) {
+            files[i].fd = fd + 1; /* (0: free) */
+            *fh = &files[i];
+            return 0;
+        }
+    close(fd);
+    return AFV_E_SYNC_LOCAL;
+}
+
+static int p_read(void *ud, void *fh, void *buf, size_t n)
+{
+    PosixFile *f = (PosixFile *)fh;
+    ssize_t k;
+    (void)ud;
+    do
+        k = read(f->fd - 1, buf, n);
+    while (k < 0 && errno == EINTR);
+    return k < 0 ? AFV_E_SYNC_LOCAL : (int)k;
+}
+
+static int p_write(void *ud, void *fh, const void *buf, size_t n)
+{
+    PosixFile *f = (PosixFile *)fh;
+    const char *p = (const char *)buf;
+    (void)ud;
+    while (n) {
+        ssize_t k = write(f->fd - 1, p, n);
+        if (k < 0 && errno == EINTR)
+            continue;
+        if (k <= 0)
+            return AFV_E_SYNC_LOCAL;
+        p += k;
+        n -= (size_t)k;
+    }
+    return 0;
+}
+
+static int p_close(void *ud, void *fh, int flush)
+{
+    PosixFile *f = (PosixFile *)fh;
+    int rc = 0;
+    (void)ud;
+    if (flush && fsync(f->fd - 1))
+        rc = AFV_E_SYNC_LOCAL;
+    if (close(f->fd - 1))
+        rc = AFV_E_SYNC_LOCAL;
+    f->fd = 0;
+    return rc;
+}
+
+static int p_size(void *ud, const char *path, uint64_t *out)
+{
+    struct stat st;
+    (void)ud;
+    if (stat(path, &st) || !S_ISREG(st.st_mode))
+        return AFV_E_SYNC_LOCAL;
+    *out = (uint64_t)st.st_size;
+    return 0;
+}
+
+static int p_rename(void *ud, const char *from, const char *to)
+{
+    struct stat st;
+    (void)ud;
+    if (!stat(to, &st)) /* as the Vita's file system: the target must not exist */
+        return AFV_E_SYNC_LOCAL;
+    return rename(from, to) ? AFV_E_SYNC_LOCAL : 0;
+}
+
+static int p_remove(void *ud, const char *path)
+{
+    (void)ud;
+    return unlink(path) && errno != ENOENT ? AFV_E_SYNC_LOCAL : 0;
+}
+
+static int p_sync(void *ud, const char *dir)
+{
+    int fd = open(dir[0] ? dir : ".", O_RDONLY | O_DIRECTORY), rc;
+    (void)ud;
+    if (fd < 0)
+        return AFV_E_SYNC_LOCAL;
+    rc = fsync(fd) ? AFV_E_SYNC_LOCAL : 0;
+    close(fd);
+    return rc;
+}
+
+static int p_list(void *ud, const char *dir, int (*fn)(void *ctx, const char *name, int is_dir), void *ctx)
+{
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    int rc = 0;
+    (void)ud;
+    if (!d)
+        return errno == ENOENT ? 0 : AFV_E_SYNC_LOCAL;
+    while (!rc && (e = readdir(d))) {
+        char path[1024];
+        struct stat st;
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+            continue;
+        snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+        if (stat(path, &st))
+            continue;
+        rc = fn(ctx, e->d_name, S_ISDIR(st.st_mode));
+    }
+    closedir(d);
+    return rc < 0 ? rc : 0;
+}
+
+static int p_mkdir(void *ud, const char *dir)
+{
+    (void)ud;
+    return mkdir(dir, 0755) && errno != EEXIST ? AFV_E_SYNC_LOCAL : 0;
+}
+
+void afv_fs_posix(AfvSyncFs *fs)
+{
+    memset(fs, 0, sizeof(*fs));
+    fs->open = p_open;
+    fs->read = p_read;
+    fs->write = p_write;
+    fs->close = p_close;
+    fs->size = p_size;
+    fs->rename = p_rename;
+    fs->remove = p_remove;
+    fs->sync = p_sync;
+    fs->list = p_list;
+    fs->mkdir = p_mkdir;
+}

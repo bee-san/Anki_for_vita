@@ -387,7 +387,7 @@ int afv_sync_sign_out(void)
     int rc = sign_out_files();
     afv_arena_init(&a, scratch, sizeof(scratch));
     if (!rc) {
-        write_status(0, "", last_sync_of(&a), "ok", &a);
+        write_status(0, "", last_sync_of(&a), "none", &a); /* (no account: no sync has run since) */
         elog("account: signed out");
     }
     return rc;
@@ -580,7 +580,7 @@ int afv_sync_sign_in_trusting(AfvArena *a, const char *endpoint, const char *use
     rsl_free(ctx);
     elog("account: sign-in %s (%d)", rc ? "failed" : "done", rc);
     if (!rc)
-        write_status(1, endpoint, last_sync_of(a), "ok", a);
+        write_status(1, endpoint, last_sync_of(a), "none", a); /* (no sync has run since the sign-in) */
     return rc;
 }
 

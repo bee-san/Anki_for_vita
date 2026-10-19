@@ -288,6 +288,7 @@ def scenario_accounts(srv, work):
     check(srv.password not in json.dumps(acc), "the password is not stored")
     st = v.status()
     check(st.get("signed_in") is True and st.get("server") == "localhost", "status.json: signed in, the server by host only")
+    check(st.get("last_result") == "none", "status.json: last_result none until a sync has run since the sign-in")
     # a refused host key signs out (AnkiDroid's flow)
     acc = v.account()
     acc["hkey"] = "0" * len(acc["hkey"])
@@ -302,7 +303,7 @@ def scenario_accounts(srv, work):
     check(v.sign_in()["exit"] == 0, "sign-in again")
     r = v.cli("sign-out")
     check(r["exit"] == 0 and not os.path.exists(v.path("private", "account.json")), "sign-out removes account.json")
-    check(v.status().get("signed_in") is False, "status.json: signed out")
+    check(v.status().get("signed_in") is False and v.status().get("last_result") == "none", "status.json: signed out, last_result none")
     no_secrets(v, "accounts")
 
 

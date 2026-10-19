@@ -87,8 +87,10 @@ inbox (step 2).
   would then be rejected, and the note type would stay. So the engine refuses such a definition before
   anything is added:
   - field names equal under full case folding (`src/core/casefold.h`, Unicode 15.0, a superset of 12.1's);
-  - names rslib would change, with NFC tested conservatively: a combining mark of a decomposed form is
-    refused.
+  - names rslib would change. NFC is tested with the full NFC quick-check table, `src/core/nfc_qc.h`:
+    the 1,183 code points (Unicode 15.0) that NFC changes on their own or may compose. A
+    `duplicate_check` field holding one rejects the note, since it could never equal the NFC text Anki
+    stores.
 
   rslib keeps the file's id unless one of the collection's note types has it. It sets the modification time
   and marks the note type for the next normal sync.

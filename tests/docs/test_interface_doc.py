@@ -277,7 +277,7 @@ class Rules(unittest.TestCase):
 
 # The whole document, pinned: its SHA-256 with runs of white space folded to one space. A change to
 # the interface changes this number in the same pull request, and is listed in issue #1.
-INTERFACE_SHA256 = "260b3cced144d257239abc9ac351dba92a8139be60594a085944dc216465efd3"
+INTERFACE_SHA256 = "26c6d0936e98e651e88e51b231e4ec810d74132d67e40307c44c1c7df9c9863f"
 
 
 class Pinned(unittest.TestCase):

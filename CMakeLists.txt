@@ -41,7 +41,7 @@ target_compile_options(afv-unit-tests PRIVATE ${AFV_WARN})
 add_test(NAME unit COMMAND afv-unit-tests)
 
 if(AFV_RSLIB_LIB)
-  add_library(afv_engine STATIC src/core/engine.c src/core/store_rslib.c)
+  add_library(afv_engine STATIC src/core/engine.c src/core/store_rslib.c src/core/index_rslib.c)
   target_include_directories(afv_engine PUBLIC src/core engine/rslib/bridge/include)
   target_link_libraries(afv_engine PUBLIC afv_core ${AFV_RSLIB_LIB} pthread dl m)
   target_compile_options(afv_engine PRIVATE ${AFV_WARN})

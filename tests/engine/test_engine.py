@@ -27,6 +27,7 @@ import random
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -328,6 +329,10 @@ def scenario_main(srv, work):
                             "media": ["shared.jpg"]})
     v.media("rubi", "shared.jpg", shared)
     v.inbox("rubi", "UPPER", {"notetype": {"name": "Basic"}, "fields": {"Front": "大"}})  # a bad id: left alone
+    v.inbox("rubi", "r26", {"notetype": {"name": "Basic"}, "fields": {"Front": "", "Back": "空欄"}})  # Anki still makes a card
+    v.inbox("rubi", "r27", {"notetype": {"name": "Basic"}, "fields": {"Front": "多"}, "tags": ["t%d" % i for i in range(33)]})
+    v.inbox("rubi", "r28", {"notetype": {"name": "Basic"}, "fields": {"Front": "古"}, "created": 1000000000})
+    v.inbox("rubi", "r29", raw='{"v": 1, "id": "r29", "id": "r29", "created": 1792399000, "deck": "D", "notetype": {"name": "Basic"}, "fields": {"Front": "重"}}'.encode())
     # other
     v.inbox("other", "o01", {"guid": "afv-o01", "notetype": {"name": "Basic"}, "fields": {"Front": "空", "Back": '<img src="shared.jpg">'},
                              "media": ["shared.jpg"]})
@@ -336,6 +341,11 @@ def scenario_main(srv, work):
                              "duplicate_check": {"fields": ["Front", "Back"]}})
     v.inbox("Other", "x01", {"notetype": {"name": "Basic"}, "fields": {"Front": "外"}})  # a bad client name: left alone
 
+    # the duplicate index rubi asks for (docs/duplicate-index.md)
+    req = {"v": 1, "notetypes": ["Basic"], "key": "Front", "reading": "Back"}
+    os.makedirs(v.path("index"), exist_ok=True)
+    with open(v.path("index", "rubi.request.json"), "w") as f:
+        json.dump(req, f)
     # 1. a new Vita: the inbox waits, a full download is required (download only)
     r = v.sync()
     check(r["exit"] == 3 and r["outcome"] == 2 and r["download_ok"] == 1 and r["upload_ok"] == 0,
@@ -348,7 +358,8 @@ def scenario_main(srv, work):
     check(r["exit"] == 0 and r["rc"] == 0, "the full download and the inbox's sync (%s)" % r)
     expect = {"r01": "added", "r02": "added", "r03": "added", "r04": "duplicate", "r05": "rejected", "r10": "rejected",
               "r11": "rejected", "r12": "rejected", "r13": "rejected", "r14": "rejected", "r15": "rejected", "r16": "rejected",
-              "r17": "rejected", "r18": "rejected", "r19": "rejected", "r21": "added"}
+              "r17": "rejected", "r18": "rejected", "r19": "rejected", "r21": "added", "r26": "added", "r27": "rejected",
+              "r28": "rejected", "r29": "rejected"}
     del expect["r15"]  # (a later version of the interface: left in place, below)
     expect.update({k: "rejected" for k in hostile})
     for nid, want in sorted(expect.items()):
@@ -364,7 +375,10 @@ def scenario_main(srv, work):
     for nid in hostile:
         msg = (v.result("rubi", nid) or {}).get("message", "")
         check("media file name" in msg and hostile[nid] not in msg, "rubi/%s: the message names the rule, not the name" % nid)
-    check("lower case" in (v.result("rubi", "r07") or {}).get("message", ""), "rubi/r07: 'not lower case'")
+    check("a-z" in (v.result("rubi", "r07") or {}).get("message", ""), "rubi/r07: the media name rule (a-z 0-9 . _ -)")
+    check((v.result("rubi", "r05") or {}).get("note_id") == 0, "a rejected note's note_id is 0")
+    check(all((v.result("rubi", k) or {}).get("message") == "" for k in ("r01", "r02", "r04")), "messages are empty unless rejected")
+    check(v.status().get("unknown") == 1, "status.json: unknown 1 (the v 2 note)")
     check(v.result("rubi", "UPPER") is None and v.has_inbox("rubi", "UPPER.json"), "a note file with a bad id is left alone")
     check(v.result("Other", "x01") is None and v.has_inbox("Other", "x01.json"), "a client dir with a bad name is left alone")
     check(v.result("rubi", "r15") is None and v.has_inbox("rubi", "r15.json"), "a note of a later version (v 2) is left in place")
@@ -375,15 +389,16 @@ def scenario_main(srv, work):
     with open(v.path("interface.json"), "rb") as f:
         check(json.loads(f.read()) == {"v": 1, "app": "Anki for Vita", "app_version": "0.1.0", "interfaces": [1]},
               "interface.json")
+    check_index(srv, v, "main", [("猫", "ねこ", "pair"), ("犬", "いぬ", "pair"), ("<b>犬</b>", "イヌ", "pair"), ("馬", "うま", "none")])
     # 3. the desktop has exactly the right notes
     srv.ref(desk, "sync")
     d = json.loads(srv.ref(desk, "dump"))
     check(all(c == 1 for c in guid_counts(d).values()), "desktop: no GUID twice")
-    added = ["猫", "鳥", "共", "空", "山"]
+    added = ["猫", "鳥", "共", "空", "山", ""]
     for front in added:
         check(len(notes_by(d, "Front", front)) == 1, "desktop: one note %s" % front)
     check(len(notes_by(d, "Word", "魚")) == 1, "desktop: the note of the new note type")
-    for front in ["誤", "取", "無", "型", "名", "版", "長", "定", "大", "外"] + ["敵" + k for k in hostile]:  # (版: r15, left in place)
+    for front in ["誤", "取", "無", "型", "名", "版", "長", "定", "大", "外", "多", "古", "重"] + ["敵" + k for k in hostile]:  # (版: r15, left in place)
         check(not notes_by(d, "Front", front), "desktop: no rejected note %s" % front)
     check(len(notes_by(d, "Front", "<b>犬</b>")) == 1 and not notes_by(d, "Front", "犬"), "desktop: the duplicate was not added")
     check(len(d["notes"]) == 2 + len(added) + 1, "desktop: %d notes (2 + %d added + 1)" % (len(d["notes"]), len(added)))
@@ -393,7 +408,13 @@ def scenario_main(srv, work):
     check(notes_by(d, "Front", "空")[0]["guid"] == "afv-o01", "desktop: o01's given GUID")
     nts = {m["name"]: m["fields"] for m in d["notetypes"]}
     check(nts.get("AfvMining") == ["Word", "Reading", "Picture"], "desktop: the new note type AfvMining (%s)" % nts.get("AfvMining"))
-    check(any(x["name"] == "Vita::Mined" for x in d["decks"]), "desktop: deck Vita::Mined made")
+    check(any(x["name"] == "Vita::Mined" for x in d["decks"]) and any(x["name"] == "Vita" for x in d["decks"]),
+          "desktop: deck Vita::Mined made, with its parent Vita")
+    empty = notes_by(d, "Back", "空欄")
+    check(len(empty) == 1 and len([c for c in d["cards"] if c["nid"] == empty[0]["id"]]) >= 1,
+          "desktop: a note with an empty first field has a card, as Anki makes")
+    dupe = (v.result("rubi", "r04") or {}).get("note_id")
+    check(dupe == notes_by(d, "Front", "<b>犬</b>")[0]["id"], "a duplicate's note_id is the duplicated note's id")
     media = {m["name"]: m["sha1"] for m in d["media"]}
     check(media.get("shot_r02.jpg") == hashlib.sha1(shot).hexdigest(), "desktop: shot_r02.jpg, its bytes")
     check(media.get("shared.jpg") == hashlib.sha1(shared).hexdigest(), "desktop: shared.jpg once, its bytes")
@@ -401,6 +422,28 @@ def scenario_main(srv, work):
     check(not any(k.startswith("evil") or k.startswith("con") or "café" in k for k in media), "desktop: no hostile media name")
     no_secrets(v, "main", extra_words=["猫", "ねこ", "shot_r02.jpg", "shared.jpg", "taken.jpg", "afvmining.json"])
     return v, desk
+
+
+def check_index(srv, v, what, words):
+    """index/rubi.idx after the sync: present, equal byte for byte to the reference implementation's
+    build of the same collection (tools/afv_index.py), and its lookups right."""
+    idx, reqp = v.path("index", "rubi.idx"), v.path("index", "rubi.request.json")
+    if not check(os.path.exists(idx), "%s: index/rubi.idx written after the sync" % what):
+        return
+    data = open(idx, "rb").read()
+    built = struct.unpack_from("<Q", data, 40)[0]
+    d = tempfile.mkdtemp(prefix="afv-idx-")
+    try:
+        shutil.copy(v.path("private", "collection.anki2"), os.path.join(d, "c.anki2"))
+        tool = os.path.join(REPO, "tools", "afv_index.py")
+        run([sys.executable, tool, "build", os.path.join(d, "c.anki2"), reqp, os.path.join(d, "ref.idx"), "--built-ms", str(built)])
+        ref = open(os.path.join(d, "ref.idx"), "rb").read()
+        check(ref == data, "%s: the engine's index equals the reference build byte for byte (%d B)" % (what, len(data)))
+        for form, reading, want in words:
+            got = run([sys.executable, tool, "find", idx, form, reading, "--request", reqp]).stdout.decode().strip()
+            check(got == want, "%s: index lookup %s/%s -> %s (%s)" % (what, form, reading, want, got))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def scenario_redownload(srv, v, desk):

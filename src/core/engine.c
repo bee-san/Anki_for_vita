@@ -5,6 +5,7 @@
 #include "afv_rslib.h"
 #include "errors.h"
 #include "inbox.h"
+#include "index_rslib.h"
 #include "jstream.h"
 #include "port.h"
 #include "store_rslib.h"
@@ -634,6 +635,17 @@ int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
      * by usn: rslib clears the pending usns before a full upload is accepted) */
     if (synced && !(rc = afv_inbox_finalize(&env, a, &fin)))
         r->notes_done = fin.final_now;
+    /* 4. the duplicate indexes, of the collection now in step with the server (a failure is logged
+     * and leaves the clients the index they had: never a reason to call the sync failed) */
+    if (synced && !rc) {
+        AfvIndexRun ir;
+        int64_t mod_ms = 0, usn = 0;
+        if (ui && ui->progress)
+            ui->progress(ui->ud, AFV_SYNC_STAGE_INDEX, 0, 0);
+        if (rsl_collection_info(ctx, &mod_ms, &usn) == RSL_OK &&
+            !afv_index_rslib(ctx, P.fs, P.root, a, mod_ms, now_s() * 1000, log_cb, NULL, &ir) && ir.requests)
+            r->index_keys = ir.keys;
+    }
     goto done;
 bridge_error:
     if (rr == RSL_E_AUTH) { /* AnkiDroid: a refused host key signs out */

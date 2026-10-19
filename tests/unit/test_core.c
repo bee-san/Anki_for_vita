@@ -703,6 +703,25 @@ static void test_inbox(void)
         remove(p);
         CHECK(afv_inbox_finalize(&env, &a, &k) == 0 && result_is("rubi", "j1", "added", 1) && !inbox_has("rubi", "j1.json"));
     }
+    /* F5: a file where outbox/<client>/ goes (any app can make one) stops only that client's reports,
+     * never the sync: the notes are added, their records written, their inbox files kept until the
+     * reports can be written; then the next sync writes them */
+    {
+        char p[600];
+        snprintf(p, sizeof(p), "%s/outbox/evil", root);
+        put(p, "not a folder");
+        note_file("evil", "e1", "{\"v\":1,\"id\":\"e1\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                                "\"fields\":{\"Front\":\"evil\"},\"created\":1792399700}");
+        note_file("evil", "e2", "{\"v\":1,\"id\":\"e2\",\"notetype\":{\"name\":\"NoSuch\"},\"deck\":\"Default\","
+                                "\"fields\":{\"Front\":\"x\"},\"created\":1792399701}");
+        note_file("good", "g1", "{\"v\":1,\"id\":\"g1\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                                "\"fields\":{\"Front\":\"good\"},\"created\":1792399702}");
+        CHECK(afv_inbox_add(&env, &a, &k) == 0 && result_is("good", "g1", "added", 0));
+        CHECK(inbox_has("evil", "e1.json") && inbox_has("evil", "e2.json")); /* (kept: their reports are not written) */
+        remove(p);
+        CHECK(afv_inbox_add(&env, &a, &k) == 0 && result_is("evil", "e1", "added", 0) && result_is("evil", "e2", "rejected", 0));
+        CHECK(!inbox_has("evil", "e2.json")); /* (final and reported now) */
+    }
     /* E1: a first duplicate_check field that is empty once normalised compares nothing: no duplicate */
     f.notes[f.n_notes].nid = 1792399600000LL;
     f.notes[f.n_notes].ntid = 1001;

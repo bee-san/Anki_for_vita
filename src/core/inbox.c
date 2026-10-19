@@ -15,6 +15,7 @@
 #define HEADROOM (AFV_INBOX_MEDIA_MAX + AFV_INBOX_NOTETYPE_MAX + 1024u * 1024u)
 #define DUP_GROUPS 8
 #define AFV_PRIVATE_INBOX "private/inbox" /* the app's own record of each inbox note */
+#define REPORT_FAILED 1 /* write_result: the record is written, its outbox report is not */
 
 /* A note handed in. */
 typedef struct {
@@ -48,6 +49,7 @@ typedef struct {
     int recovering;        /* in the journal of a run that stopped while adding it, without a record */
     const char *nt_why;    /* the rule its note type definition breaks, or NULL */
     uint32_t media_replace; /* media[m]: the leftover of an add of this app that stopped (replaced) */
+    int report_failed;     /* its record is written but not its report: its inbox file stays */
 } Note;
 
 enum { S_NONE, S_ADDED, S_EXISTS, S_DUPLICATE, S_REJECTED };
@@ -531,7 +533,13 @@ static int write_result(const AfvInboxEnv *env, const char *client, const char *
         return f.sink.err;
     if ((rc = write_one(env, AFV_PRIVATE_INBOX, client, id, buf, f.len)))
         return rc;
-    return write_one(env, "outbox", client, id, buf, f.len);
+    /* the report: a failure there (any app can put a file where outbox/<client>/ goes) is only this
+     * note's, never the sync's (audit F5): REPORT_FAILED, and the next sync writes it from the record */
+    if (write_one(env, "outbox", client, id, buf, f.len)) {
+        say(env, "inbox: a note's report could not be written to the outbox: the next sync writes it again");
+        return REPORT_FAILED;
+    }
+    return 0;
 }
 
 /* The outbox report rewritten from the app's record, byte for byte: for a note whose record is final
@@ -1195,8 +1203,10 @@ static int process(Batch *b)
             b->k->inserted++;
         /* its result at once, so that an interruption between an add and its result is one note
          * wide (that note is then reported "exists" by the next run: docs/engine.md) */
-        if ((rc = write_result(b->env, nt->client, nt->id, nt->status, 0, nt->nid, nt->message)))
+        if ((rc = write_result(b->env, nt->client, nt->id, nt->status, 0, nt->nid, nt->message)) < 0)
             break;
+        nt->report_failed = rc == REPORT_FAILED;
+        rc = 0;
         nt->written = 1;
     }
     /* 4. the results */
@@ -1206,9 +1216,12 @@ static int process(Batch *b)
         if (!nt->status)
             continue;
         if (!nt->written && (wrc = write_result(b->env, nt->client, nt->id, nt->status, 0, nt->nid, nt->message))) {
-            if (!rc)
-                rc = wrc;
-            continue;
+            if (wrc < 0) {
+                if (!rc)
+                    rc = wrc;
+                continue;
+            }
+            nt->report_failed = 1;
         }
         switch (nt->status) {
         case S_ADDED: b->k->added++; b->k->pending++; break;
@@ -1216,7 +1229,7 @@ static int process(Batch *b)
         case S_DUPLICATE: b->k->duplicate++; break;
         default: b->k->rejected++; break;
         }
-        if (nt->status == S_DUPLICATE || nt->status == S_REJECTED) /* final */
+        if ((nt->status == S_DUPLICATE || nt->status == S_REJECTED) && !nt->report_failed) /* final, reported */
             remove_note(b->env, b->a, nt);
     }
     if (!rc)
@@ -1408,7 +1421,7 @@ static int final_note(void *ctx, const char *name, int is_dir)
         afv_arena_release(f->a, mark);
         return 0;
     }
-    if (!write_result(f->env, nt.client, nt.id, status, 1, nid, "")) {
+    if (!write_result(f->env, nt.client, nt.id, status, 1, nid, "")) { /* (a report that failed: the file stays, the next sync writes it) */
         if (!path(p, sizeof(p), "%s/inbox/%s/%s", f->env->root, nt.client, name) &&
             !afv_fs_read(f->env->fs, f->a, p, AFV_INBOX_JSON_MAX, 0, &json, &n))
             parse(f->a, &nt, json, n);

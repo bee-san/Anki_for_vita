@@ -533,6 +533,15 @@ tls_try --ca "$ANKI_SYNC_CA"
 [ $rc -eq 0 ] && ok "without extra_ca_host the extra CA serves every host (tests; the app always names its host)" || bad "CA without a host: exit $rc $out"
 tls_try --old-config --ca "$ANKI_SYNC_CA" --ca-host other.invalid
 [ $rc -eq 0 ] && ok "a caller built with the 0.2.0 header (smaller rsl_config): extra_ca_host is not read" || bad "old config size: exit $rc $out"
+# the extra roots as the bytes the caller checked (rsl_config.extra_ca_pem_data), not a path read later
+tls_try --ca-bytes "$ANKI_SYNC_CA" --ca-host localhost
+[ $rc -eq 0 ] && ok "the extra roots given as bytes (extra_ca_pem_data): trusted for their host" || bad "CA as bytes: exit $rc $out"
+tls_try --ca-bytes "$ANKI_SYNC_DIR/certs/otherca.pem" --ca-host localhost
+[ $rc -eq 6 ] && ok "  ... another CA's bytes: refused (exit 6)" || bad "other CA as bytes: exit $rc $out"
+tls_try --ca "$ANKI_SYNC_CA" --ca-bytes "$ANKI_SYNC_CA" --ca-host localhost
+[ $rc -eq 1 ] && [ "$(field "$out" op)" = new ] && ok "  ... a path and bytes both given: rsl_new refuses (RSL_E_ARG)" || bad "path and bytes: exit $rc $out"
+tls_try --config-0.2.1 --ca-bytes "$ANKI_SYNC_CA" --ca-host localhost
+[ $rc -eq 1 ] && [ "$(field "$out" op)" = new ] && ok "  ... a caller built with the 0.2.1 header: the bytes are not read (extra_ca_host alone is refused)" || bad "0.2.1 config size: exit $rc $out"
 timeout 10 "$DRIVER" --col "$W/dev/collection.anki2" --endpoint https://sync.ankiweb.net/ sync < /dev/null > /dev/null 2>&1; rc=$?
 [ $rc -eq 2 ] && ok "the test driver refuses a server that is not on this machine (AnkiWeb's name), before any request" || bad "the driver took a remote endpoint: exit $rc"
 expect_rc 0 "the good certificate again: sync" sync --media

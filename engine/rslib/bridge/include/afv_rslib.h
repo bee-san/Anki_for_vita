@@ -32,7 +32,8 @@ extern "C" {
 
 /* 2: rsl_note.notetype_id and .created, note types (find, get, foreach, add from schema 11), notes
  * (foreach), media (status, sha1), rsl_collection_info, RSL_PROGRESS_STEP; since afv_rslib 0.2.1,
- * rsl_config.extra_ca_host (a field appended: rsl_config.size tells the two apart). */
+ * rsl_config.extra_ca_host, and since 0.2.2 extra_ca_pem_data/_len (fields appended:
+ * rsl_config.size tells the versions apart). */
 #define RSL_ABI_VERSION 2
 
 /* Results: 0 or a negative code. rsl_last_error() has a message without secrets. */
@@ -79,6 +80,12 @@ typedef struct rsl_config {
                                     NULL: every host (tests; the app always gives the host the user
                                     confirmed, AGENTS.md). With or without it, the extra roots never
                                     vouch for ankiweb.net or any host under it */
+    /* afv_rslib 0.2.2 (a smaller size: not read) */
+    const void *extra_ca_pem_data; /* the extra roots as PEM bytes, instead of the file extra_ca_pem
+                                    names (give one of the two): the caller checks the bytes it
+                                    read (the user's SHA-256 pin) and the bridge uses those same
+                                    bytes, never a file read again later. At most 1 MiB */
+    size_t extra_ca_pem_len;
 } rsl_config;
 
 typedef struct rsl_auth {

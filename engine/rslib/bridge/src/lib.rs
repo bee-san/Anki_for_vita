@@ -111,9 +111,9 @@ const GUID_MAX: usize = 64;
 const TICK: Duration = Duration::from_millis(100);
 
 #[cfg(not(feature = "insecure-http"))]
-const VERSION: &CStr = c"afv_rslib 0.2.1 (rslib 26.09.3 29bb700b)";
+const VERSION: &CStr = c"afv_rslib 0.2.2 (rslib 26.09.3 29bb700b)";
 #[cfg(feature = "insecure-http")]
-const VERSION: &CStr = c"afv_rslib 0.2.1 (rslib 26.09.3 29bb700b) +insecure-http";
+const VERSION: &CStr = c"afv_rslib 0.2.2 (rslib 26.09.3 29bb700b) +insecure-http";
 
 /// A marker that only an insecure-http build has: CI's Vita check looks for its text.
 #[cfg(feature = "insecure-http")]
@@ -131,10 +131,17 @@ pub struct RslConfig {
     sqlite_soft_heap_kib: u32,
     // since 0.2.1: a caller built with the 0.2.0 header passes a smaller size, and has none
     extra_ca_host: *const c_char,
+    // since 0.2.2
+    extra_ca_pem_data: *const c_void,
+    extra_ca_pem_len: usize,
 }
 
 /// sizeof(rsl_config) in afv_rslib 0.2.0, before extra_ca_host
 const CONFIG_SIZE_0_2_0: usize = std::mem::offset_of!(RslConfig, extra_ca_host);
+/// sizeof(rsl_config) in afv_rslib 0.2.1, before extra_ca_pem_data
+const CONFIG_SIZE_0_2_1: usize = std::mem::offset_of!(RslConfig, extra_ca_pem_data);
+/// The largest extra-roots PEM the bridge takes (a few certificates are a few KiB)
+const EXTRA_CA_PEM_MAX: usize = 1024 * 1024;
 
 /// rsl_config's fields, read only as far as the caller's `size` says it has them.
 #[derive(Default)]
@@ -145,6 +152,7 @@ struct Cfg<'a> {
     sqlite_cache_kib: u32,
     sqlite_soft_heap_kib: u32,
     extra_ca_host: Option<&'a str>,
+    extra_ca_pem_data: Option<&'a [u8]>,
 }
 
 unsafe fn read_config<'a>(p: *const RslConfig) -> R<Cfg<'a>> {
@@ -156,8 +164,21 @@ unsafe fn read_config<'a>(p: *const RslConfig) -> R<Cfg<'a>> {
     if size < CONFIG_SIZE_0_2_0 {
         return fail(RSL_E_ARG, "config: size");
     }
-    let host = if size >= std::mem::size_of::<RslConfig>() {
+    let host = if size >= CONFIG_SIZE_0_2_1 {
         opt_cstr(addr_of!((*p).extra_ca_host).read_unaligned(), "extra_ca_host")?
+    } else {
+        None
+    };
+    let data = if size >= std::mem::size_of::<RslConfig>() {
+        let d = addr_of!((*p).extra_ca_pem_data).read_unaligned();
+        let n = addr_of!((*p).extra_ca_pem_len).read_unaligned();
+        if d.is_null() {
+            None
+        } else if n == 0 || n > EXTRA_CA_PEM_MAX {
+            return fail(RSL_E_ARG, "extra_ca_pem_len: 0 or over 1 MiB");
+        } else {
+            Some(std::slice::from_raw_parts(d as *const u8, n))
+        }
     } else {
         None
     };
@@ -168,6 +189,7 @@ unsafe fn read_config<'a>(p: *const RslConfig) -> R<Cfg<'a>> {
         sqlite_cache_kib: addr_of!((*p).sqlite_cache_kib).read_unaligned(),
         sqlite_soft_heap_kib: addr_of!((*p).sqlite_soft_heap_kib).read_unaligned(),
         extra_ca_host: host.filter(|h| !h.is_empty()),
+        extra_ca_pem_data: data,
     })
 }
 
@@ -755,8 +777,12 @@ impl RslCtx {
     fn new(cfg: Cfg<'_>) -> R<RslCtx> {
         let (flags, extra, timeout, cache_kib, soft_kib) =
             (cfg.flags, cfg.extra_ca_pem, cfg.io_timeout_secs, cfg.sqlite_cache_kib, cfg.sqlite_soft_heap_kib);
+        if extra.is_some() && cfg.extra_ca_pem_data.is_some() {
+            return fail(RSL_E_ARG, "extra_ca_pem and extra_ca_pem_data: give one");
+        }
+        let have_extra = extra.is_some() || cfg.extra_ca_pem_data.is_some();
         let scope = match cfg.extra_ca_host {
-            Some(_) if extra.is_none() => return fail(RSL_E_ARG, "extra_ca_host needs extra_ca_pem"),
+            Some(_) if !have_extra => return fail(RSL_E_ARG, "extra_ca_host needs extra_ca_pem"),
             Some(h) => extra_ca_scope(h)?,
             None => CaScope::Any,
         };
@@ -783,10 +809,19 @@ impl RslCtx {
         if flags & RSL_TLS_NO_BUILTIN_ROOTS != 0 {
             b = b.tls_built_in_root_certs(false);
         }
-        if let Some(path) = extra {
+        if have_extra {
             // the extra roots only where their scope allows, on every connection: rustls with the
-            // bridge's verifier
-            let pem = std::fs::read(path).or_else(|_| fail(RSL_E_IO, "extra_ca_pem: cannot read"))?;
+            // bridge's verifier. The bytes the caller checked (extra_ca_pem_data), else the file.
+            let pem: std::borrow::Cow<'_, [u8]> = match (cfg.extra_ca_pem_data, extra) {
+                (Some(d), _) => d.into(),
+                (None, Some(path)) => std::fs::read(path)
+                    .or_else(|_| fail(RSL_E_IO, "extra_ca_pem: cannot read"))?
+                    .into(),
+                (None, None) => unreachable!(),
+            };
+            if pem.len() > EXTRA_CA_PEM_MAX {
+                return fail(RSL_E_ARG, "extra_ca_pem: over 1 MiB");
+            }
             let certs: Vec<_> = rustls_pemfile::certs(&mut &pem[..])
                 .collect::<Result<_, _>>()
                 .or_else(|_| fail(RSL_E_ARG, "extra_ca_pem: not a PEM certificate bundle"))?;

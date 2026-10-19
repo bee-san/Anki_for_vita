@@ -1,5 +1,7 @@
 #include "names.h"
 
+#include "casefold.h"
+
 #include <string.h>
 
 static int lower_name(const char *s, size_t n, size_t max)
@@ -115,4 +117,154 @@ int afv_name_media(const char *s, size_t n)
 int afv_name_notetype_file(const char *s, size_t n)
 {
     return n > 5 && !memcmp(s + n - 5, ".json", 5) && afv_name_media(s, n);
+}
+
+/* ---------------- note type definitions: field names as rslib takes them ---------------- */
+
+/* One code point's full case folding (casefold.h): up to 3 code points into out, their count. */
+static int fold_cp(unsigned long cp, unsigned long out[3])
+{
+    size_t lo = 0, hi = sizeof(afv_fold_one) / sizeof(afv_fold_one[0]);
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (afv_fold_one[mid][0] == cp) {
+            out[0] = afv_fold_one[mid][1];
+            return 1;
+        }
+        if (afv_fold_one[mid][0] < cp)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    lo = 0;
+    hi = sizeof(afv_fold_multi) / sizeof(afv_fold_multi[0]);
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (afv_fold_multi[mid][0] == cp) {
+            int n = 0;
+            for (int k = 1; k < 4 && afv_fold_multi[mid][k]; k++)
+                out[n++] = afv_fold_multi[mid][k];
+            return n;
+        }
+        if (afv_fold_multi[mid][0] < cp)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    out[0] = cp;
+    return 1;
+}
+
+typedef struct {
+    const unsigned char *p;
+    size_t left;
+    unsigned long q[3];
+    int n, i;
+} FoldIter;
+
+/* The next folded code point: 1, 0 at the end, -1 for invalid UTF-8. */
+static int fold_next(FoldIter *it, unsigned long *out)
+{
+    if (it->i == it->n) {
+        unsigned long cp;
+        size_t k;
+        if (!it->left)
+            return 0;
+        if (!(k = next_cp(it->p, it->left, &cp)))
+            return -1;
+        it->p += k;
+        it->left -= k;
+        it->n = fold_cp(cp, it->q);
+        it->i = 0;
+    }
+    *out = it->q[it->i++];
+    return 1;
+}
+
+int afv_name_fold_eq(const char *a, const char *b)
+{
+    FoldIter x, y;
+    memset(&x, 0, sizeof(x));
+    memset(&y, 0, sizeof(y));
+    x.p = (const unsigned char *)a;
+    x.left = strlen(a);
+    y.p = (const unsigned char *)b;
+    y.left = strlen(b);
+    for (;;) {
+        unsigned long u = 0, v = 0;
+        int ra = fold_next(&x, &u), rb = fold_next(&y, &v);
+        if (ra < 0 || rb < 0)
+            return !strcmp(a, b);
+        if (!ra || !rb)
+            return ra == rb;
+        if (u != v)
+            return 0;
+    }
+}
+
+/* Unicode's White_Space, as Rust's char::is_whitespace (rslib trims field names with it). */
+static int uni_space(unsigned long c)
+{
+    return (c >= 9 && c <= 13) || c == 32 || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) ||
+           c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
+}
+
+/* A combining mark of the decomposed forms (NFD) of Latin, Greek, Cyrillic, kana and Hangul: a
+ * conservative test of NFC (rslib normalises names to NFC, which would change such a name). */
+static int combining(unsigned long c)
+{
+    return (c >= 0x0300 && c <= 0x036F) || (c >= 0x1AB0 && c <= 0x1AFF) || (c >= 0x1DC0 && c <= 0x1DFF) ||
+           (c >= 0x20D0 && c <= 0x20FF) || (c >= 0xFE20 && c <= 0xFE2F) || c == 0x3099 || c == 0x309A ||
+           (c >= 0x1100 && c <= 0x11FF) || (c >= 0xA960 && c <= 0xA97F) || (c >= 0xD7B0 && c <= 0xD7FF);
+}
+
+const char *afv_name_field_why(const char *s, size_t n)
+{
+    const unsigned char *p = (const unsigned char *)s;
+    size_t left = n;
+    unsigned long cp = 0, last = 0;
+    int first = 1;
+    if (!n)
+        return "a field name of the note type definition is empty";
+    while (left) {
+        size_t k = next_cp(p, left, &cp);
+        if (!k)
+            return "a field name of the note type definition is not valid UTF-8";
+        if (first && (cp == '#' || cp == '/' || cp == '^' || uni_space(cp)))
+            return "a field name of the note type definition starts with #, /, ^ or a space (Anki would change it)";
+        if (cp == ':' || cp == '{' || cp == '}' || cp == '"')
+            return "a field name of the note type definition holds : { } or a quote (Anki would change it)";
+        if (cp < 0x20 || cp == 0x7F)
+            return "a field name of the note type definition holds a control character";
+        if (combining(cp))
+            return "a field name of the note type definition is not in NFC (Anki would change it)";
+        first = 0;
+        last = cp;
+        p += k;
+        left -= k;
+    }
+    if (uni_space(last))
+        return "a field name of the note type definition ends with a space (Anki would change it)";
+    return NULL;
+}
+
+const char *afv_name_notetype_why(const char *s, size_t n)
+{
+    const unsigned char *p = (const unsigned char *)s;
+    size_t left = n;
+    if (!n)
+        return "the note type definition's name is empty";
+    while (left) {
+        unsigned long cp;
+        size_t k = next_cp(p, left, &cp);
+        if (!k)
+            return "the note type definition's name is not valid UTF-8";
+        if (cp == '"')
+            return "the note type definition's name holds a quote (Anki would change it)";
+        if (combining(cp))
+            return "the note type definition's name is not in NFC (Anki would change it)";
+        p += k;
+        left -= k;
+    }
+    return NULL;
 }

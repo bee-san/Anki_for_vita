@@ -75,8 +75,19 @@ inbox (step 2).
 - **Definitions**: checked before rslib sees them, so that a note type the app cannot use is never added.
   A definition must be:
   - a standard note type (`"type": 0`);
-  - 1-64 fields with unique names;
+  - named as the note names its note type (and with its id, when the note gives one);
+  - 1-64 fields, their names unique under Unicode full case folding;
   - 1-32 templates.
+
+  rslib's `prepare_for_update` (Anki 26.09.3) would change the name of a definition that is not in the form
+  it keeps. It makes field names unique by appending `+` to a name equal to an earlier one under
+  unicase 2.6.0's UniCase (full case folding, Unicode 12.1). It removes `:`, `{`, `}` and `"`, and trims
+  spaces and a leading `#`, `/` or `^`. It also NFC-normalises names. A note naming the original fields
+  would then be rejected, and the note type would stay. So the engine refuses such a definition before
+  anything is added:
+  - field names equal under full case folding (`src/core/casefold.h`, Unicode 15.0, a superset of 12.1's);
+  - names rslib would change, with NFC tested conservatively: a combining mark of a decomposed form is
+    refused.
 
   rslib keeps the file's id unless one of the collection's note types has it. It sets the modification time
   and marks the note type for the next normal sync.

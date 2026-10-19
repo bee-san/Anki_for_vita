@@ -98,6 +98,22 @@ static void test_names(void)
         CHECK(!afv_name_media(n, 121));
         CHECK(afv_name_media(n, 120));
     }
+    /* note type definitions: rslib's UniCase (full case folding) and its fix_name rules */
+    CHECK(afv_name_fold_eq("Word", "wORD"));
+    CHECK(afv_name_fold_eq("\xC3\x84rger", "\xC3\xA4RGER"));          /* Ärger / äRGER */
+    CHECK(afv_name_fold_eq("Stra\xC3\x9F" "e", "STRASSE"));               /* Straße / STRASSE (ß -> ss) */
+    CHECK(afv_name_fold_eq("\xCE\xA3\xCE\xBF\xCF\x86", "\xCF\x83\xCE\xBF\xCF\x86")); /* Σοφ / σοφ */
+    CHECK(afv_name_fold_eq("\xEF\xBC\xA1", "\xEF\xBD\x81"));          /* full-width A / a */
+    CHECK(!afv_name_fold_eq("Word", "Words") && !afv_name_fold_eq("Front", "Back"));
+    CHECK(!afv_name_fold_eq("\xE8\xAA\xAD\xE3\x81\xBF", "\xE8\xA9\xA0\xE3\x81\xBF")); /* 読み / 詠み */
+    CHECK(afv_name_field_why("Expression", 10) == NULL && afv_name_field_why("Reading 2", 9) == NULL);
+    CHECK(afv_name_field_why("a:b", 3) && afv_name_field_why("{x}", 3) && afv_name_field_why("q\"", 2));
+    CHECK(afv_name_field_why(" lead", 5) && afv_name_field_why("trail ", 6) && afv_name_field_why("#x", 2));
+    CHECK(afv_name_field_why("/x", 2) && afv_name_field_why("^x", 2) && afv_name_field_why("", 0));
+    CHECK(afv_name_field_why("\xE3\x80\x80x", 4));                      /* U+3000 first */
+    CHECK(afv_name_field_why("e\xCC\x81", 3));                           /* NFD */
+    CHECK(afv_name_field_why("\xE8\xAA\xAD\xE3\x81\xBF", 6) == NULL); /* 読み */
+    CHECK(afv_name_notetype_why("Lapis", 5) == NULL && afv_name_notetype_why("La\"pis", 6));
     CHECK(afv_name_notetype_file("lapis-1.7.0.json", 16));
     CHECK(!afv_name_notetype_file("lapis.txt", 9));
     CHECK(!afv_name_notetype_file("../a.json", 9));
@@ -497,6 +513,14 @@ static void test_inbox(void)
                 "{\"name\":\"Other\",\"flds\":[{\"name\":\"A\"}],\"tmpls\":[{}]}");
     client_file("rubi", "notetypes", "case.json",
                 "{\"name\":\"Case\",\"flds\":[{\"name\":\"Word\"},{\"name\":\"word\"}],\"tmpls\":[{}]}");
+    client_file("rubi", "notetypes", "fold.json",
+                "{\"name\":\"Fold\",\"flds\":[{\"name\":\"Stra\xC3\x9F" "e\"},{\"name\":\"STRASSE\"}],\"tmpls\":[{}]}");
+    note_file("rubi", "e4", "{\"v\":1,\"id\":\"e4\",\"notetype\":{\"name\":\"Fold\",\"definition\":\"fold.json\"},"
+                            "\"deck\":\"D\",\"fields\":{\"STRASSE\":\"x\"},\"created\":1792399234}");
+    client_file("rubi", "notetypes", "colon.json",
+                "{\"name\":\"Colon\",\"flds\":[{\"name\":\"a:b\"}],\"tmpls\":[{}]}");
+    note_file("rubi", "e5", "{\"v\":1,\"id\":\"e5\",\"notetype\":{\"name\":\"Colon\",\"definition\":\"colon.json\"},"
+                            "\"deck\":\"D\",\"fields\":{\"a:b\":\"x\"},\"created\":1792399235}");
     client_file("rubi", "notetypes", "withid.json",
                 "{\"name\":\"WithId\",\"id\":5,\"flds\":[{\"name\":\"A\"}],\"tmpls\":[{}]}");
     note_file("rubi", "e1", "{\"v\":1,\"id\":\"e1\",\"notetype\":{\"name\":\"Mine\",\"definition\":\"other.json\"},"
@@ -604,6 +628,7 @@ static void test_inbox(void)
     CHECK(result_is("rubi", "d1", "rejected", 0) && result_is("rubi", "d2", "rejected", 0) && result_is("rubi", "d3", "rejected", 0));
     CHECK(f.n_nts == 3); /* (only Mining was added: no stray note type) */
     CHECK(result_is("rubi", "e1", "rejected", 0) && result_is("rubi", "e2", "rejected", 0) && result_is("rubi", "e3", "rejected", 0));
+    CHECK(result_is("rubi", "e4", "rejected", 0) && result_is("rubi", "e5", "rejected", 0));
     CHECK(result_is("rubi", "f1", "rejected", 0) && result_is("rubi", "g1", "rejected", 0));
     CHECK(!result_is("rubi", "v2", "rejected", 0) && !result_is("rubi", "v2", "added", 0) && inbox_has("rubi", "v2.json"));
     CHECK(result_is("rubi", "t1", "rejected", 0) && result_is("rubi", "t2", "rejected", 0) &&

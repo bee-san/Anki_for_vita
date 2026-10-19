@@ -628,15 +628,6 @@ typedef struct {
  * distinct names, and at least one of "tmpls". 0; AFV_E_PARSE or AFV_E_TOO_LARGE (each rejects the
  * note); AFV_E_OOM. rslib then gives it a free id if its own is taken, and marks it for the sync
  * (usn -1, mod now: docs/engine.md). */
-static int ascii_casecmp(const char *x, const char *y)
-{
-    for (;; x++, y++) {
-        int a = *x >= 'A' && *x <= 'Z' ? *x + 32 : *x, b = *y >= 'A' && *y <= 'Z' ? *y + 32 : *y;
-        if (a != b || !a)
-            return a - b;
-    }
-}
-
 static int check_definition(AfvArena *a, const char *json, size_t n, const Note *nt, const char **why)
 {
     size_t mark = afv_arena_mark(a);
@@ -663,6 +654,8 @@ static int check_definition(AfvArena *a, const char *json, size_t n, const Note 
             goto out;
         if (afv_jp_str_is(&p, "name")) {
             if (afv_jp_next(&p) != AFV_JP_STR || !p.str_len || has_nul(&p))
+                goto out;
+            if ((*why = afv_name_notetype_why(p.str, p.str_len)) != NULL)
                 goto out;
             if (nt->nt_name && strcmp(p.str, nt->nt_name)) {
                 *why = "the note type definition's name is not the note's note type name";
@@ -699,6 +692,8 @@ static int check_definition(AfvArena *a, const char *json, size_t n, const Note 
                     if (afv_jp_str_is(&p, "name")) {
                         if (afv_jp_next(&p) != AFV_JP_STR || !p.str_len)
                             goto out;
+                        if ((*why = afv_name_field_why(p.str, p.str_len)) != NULL)
+                            goto out;
                         if (!(names[n_f] = dup_str(a, &p))) {
                             rc = has_nul(&p) ? AFV_E_PARSE : AFV_E_OOM;
                             goto out;
@@ -710,7 +705,7 @@ static int check_definition(AfvArena *a, const char *json, size_t n, const Note 
                 if (!names[n_f])
                     goto out;
                 for (int i = 0; i < n_f; i++)
-                    if (!ascii_casecmp(names[i], names[n_f])) {
+                    if (afv_name_fold_eq(names[i], names[n_f])) { /* (rslib's UniCase: full case folding) */
                         *why = "the note type definition has two fields of one name (letter case aside)";
                         goto out;
                     }

@@ -24,4 +24,14 @@ int afv_name_notetype_file(const char *s, size_t n);
 /* 1: s (n bytes) is well-formed UTF-8 (no overlong form, no surrogate, at most U+10FFFF). */
 int afv_utf8_valid(const char *s, size_t n);
 
+/* A note type definition's field names and name, checked as rslib takes them (Anki 26.09.3,
+ * notetype/mod.rs prepare_for_update): it would change a name that is not NFC, holds : { } or a
+ * quote (a note type name: a quote), starts with #, / or ^, or starts or ends with a space; and it
+ * makes field names unique by appending "+" to one equal to an earlier one under Unicode full case
+ * folding (unicase 2.6.0's UniCase). A definition the app takes therefore has none of these: NULL,
+ * or the rule a name breaks. afv_name_fold_eq: equal under full case folding (casefold.h). */
+const char *afv_name_field_why(const char *s, size_t n);
+const char *afv_name_notetype_why(const char *s, size_t n);
+int afv_name_fold_eq(const char *a, const char *b);
+
 #endif

@@ -510,6 +510,23 @@ static int write_result(const AfvInboxEnv *env, const char *client, const char *
     return write_one(env, "outbox", client, id, buf, f.len);
 }
 
+/* The outbox report rewritten from the app's record, byte for byte: for a note whose record is final
+ * while its report may not be (a stop between the two writes). 0, or < 0. */
+static int report_from_record(const AfvInboxEnv *env, AfvArena *a, const char *client, const char *id)
+{
+    char p[AFV_PATH_MAX], *json;
+    size_t mark = afv_arena_mark(a), len;
+    int rc;
+    if ((rc = path(p, sizeof(p), "%s/" AFV_PRIVATE_INBOX "/%s/%s.json", env->root, client, id)) ||
+        (rc = afv_fs_read(env->fs, a, p, 4096, 1, &json, &len))) {
+        afv_arena_release(a, mark);
+        return rc > 0 ? 0 : rc;
+    }
+    rc = write_one(env, "outbox", client, id, json, len);
+    afv_arena_release(a, mark);
+    return rc;
+}
+
 /* The note's earlier result (the app's own record): its status (S_*) and whether it was synced; S_NONE when there is none. */
 static int read_result(const AfvInboxEnv *env, AfvArena *a, const char *client, const char *id, int *synced,
                        int64_t *nid)
@@ -1174,8 +1191,11 @@ static int scan_note(void *ctx, const char *name, int is_dir)
         int64_t nid;
         int prev = read_result(b->env, b->a, nt->client, nt->id, &synced, &nid);
         if ((prev == S_DUPLICATE || prev == S_REJECTED) || ((prev == S_ADDED || prev == S_EXISTS) && synced)) {
-            /* final already (a removal that did not happen): finish it */
+            /* final already (a stop after the record): the report as the record has it, then the
+             * removal that did not happen */
             Note tmp = *nt;
+            if (report_from_record(b->env, b->a, nt->client, nt->id))
+                return 0; /* (the card: the next sync tries again) */
             tmp.status = prev;
             if (!path(p, sizeof(p), "%s/inbox/%s/%s", b->env->root, nt->client, name) &&
                 !afv_fs_read(b->env->fs, b->a, p, AFV_INBOX_JSON_MAX, 0, &json, &n))

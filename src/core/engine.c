@@ -459,7 +459,10 @@ static int on_progress(void *user, const rsl_progress *p)
     return pr->ui && pr->ui->stopped && pr->ui->stopped(pr->ui->ud);
 }
 
-static rsl_ctx *bridge_new(const char *extra)
+/* extra: the pinned extra-roots file, or NULL; host: the host it is pinned for. The bridge trusts the
+ * file for that host only (rsl_config.extra_ca_host): a server that moves the account to another
+ * host mid-sync gets Mozilla's roots there. */
+static rsl_ctx *bridge_new(const char *extra, const char *host)
 {
     rsl_config cfg;
     char err[160];
@@ -467,6 +470,7 @@ static rsl_ctx *bridge_new(const char *extra)
     memset(&cfg, 0, sizeof(cfg));
     cfg.size = sizeof(cfg);
     cfg.extra_ca_pem = extra; /* (roots_for decided: the pinned file for its host, or NULL) */
+    cfg.extra_ca_host = extra ? host : NULL;
     cfg.io_timeout_secs = IO_TIMEOUT_SECS;
     cfg.sqlite_cache_kib = SQLITE_CACHE_KIB;
     cfg.sqlite_soft_heap_kib = SQLITE_SOFT_HEAP_KIB;
@@ -549,7 +553,7 @@ int afv_sync_sign_in_trusting(AfvArena *a, const char *endpoint, const char *use
         afv_snprintf(msg, cap, "The network did not start (check the Wi-Fi).");
         return AFV_E_NET;
     }
-    if (!(ctx = bridge_new(use))) {
+    if (!(ctx = bridge_new(use, host))) {
         afv_snprintf(msg, cap, "The sync engine did not start (the certificate file?).");
         return AFV_E_TLS;
     }
@@ -660,7 +664,7 @@ int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
                          "The server's certificate file has changed: confirm it again on the Account screen.");
             goto done;
         }
-        if (!(ctx = bridge_new(use))) {
+        if (!(ctx = bridge_new(use, acc.roots_host))) {
             rc = AFV_E_TLS;
             afv_snprintf(r->message, sizeof(r->message), "The sync engine did not start (the certificate file?).");
             goto done;

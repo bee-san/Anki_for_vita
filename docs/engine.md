@@ -157,9 +157,9 @@ because it is there.
   - never for AnkiWeb (`afv_host_is_ankiweb`: `ankiweb.net` and every name under it);
   - and only while the file's SHA-256 is the pinned one.
 - A changed file is refused until the user confirms it again.
-- A known limit: the bridge gets the file for the whole sync. A server that moves the account to another
-  host during that sync is trusted with the pinned CA for that sync. The engine then drops the pin for the
-  new host.
+- The bridge trusts the file for the pinned host name only (`rsl_config.extra_ca_host`, afv_rslib 0.2.1).
+  A server that moves the account to another host during a sync gets Mozilla's roots there, and the
+  engine then drops the pin.
 
 **What is never written.** No log line, outbox file or `status.json` holds:
 - a password, a host key or a user name;

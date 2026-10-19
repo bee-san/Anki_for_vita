@@ -598,6 +598,21 @@ static void test_inbox(void)
         remove(p);
         CHECK(afv_inbox_finalize(&env, &a, &k) == 0 && result_is("rubi", "j1", "added", 1) && !inbox_has("rubi", "j1.json"));
     }
+    /* a stop between the final record and its report: the record says final, the report and the
+     * inbox file are the old ones; the next run writes the report as the record has it, then removes
+     * the inbox file */
+    {
+        char p[600];
+        note_file("rubi", "s1", "{\"v\":1,\"id\":\"s1\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                                "\"fields\":{\"Front\":\"s\"},\"created\":1792399400}");
+        snprintf(p, sizeof(p), "%s/private/inbox/rubi/s1.json", root);
+        put(p, "{\"v\":1,\"id\":\"s1\",\"status\":\"added\",\"synced\":true,\"note_id\":1792399400000,\"time\":1,\"message\":\"\"}\n");
+        snprintf(p, sizeof(p), "%s/outbox/rubi/s1.json", root);
+        put(p, "{\"v\":1,\"id\":\"s1\",\"status\":\"added\",\"synced\":false,\"note_id\":1792399400000,\"time\":1,\"message\":\"\"}\n");
+        f.adds = 0;
+        CHECK(afv_inbox_add(&env, &a, &k) == 0 && f.adds == 0);
+        CHECK(result_is("rubi", "s1", "added", 1) && !inbox_has("rubi", "s1.json"));
+    }
 }
 
 /* ---------------- the extra roots (AGENTS.md, Security) ---------------- */

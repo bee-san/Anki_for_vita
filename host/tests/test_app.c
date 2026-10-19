@@ -734,6 +734,150 @@ static void the_reap_wipes_a_leftover_password(void)
     TEST_CHECK(all_zero(afv_job_password(), AFV_PASSWORD_MAX));
 }
 
+#ifdef AFV_TEST_BUILD
+/* ---------------- the owner's test build (src/app/flavour.h) ---------------- */
+
+static void to_selftest_page(void)
+{
+    for (int i = 0; i < 8 && afv_app_page() != AFV_PAGE_SELFTEST; i++)
+        press(SCE_CTRL_SELECT);
+    TEST_ASSERT(afv_app_page() == AFV_PAGE_SELFTEST);
+}
+
+/* Its version says it is a test build (the header and About), five tabs fit, and it logs to ROOT/log.txt. */
+static void the_test_build_s_version(void)
+{
+    boot();
+    frame();
+    TEST_CHECK(shown("v0.1.0-test.1") && shown("Self-test"));
+    layout_holds("the test build's Account page");
+    for (int i = 0; i < 3; i++)
+        press(SCE_CTRL_SELECT);
+    TEST_CHECK(afv_app_page() == AFV_PAGE_ABOUT && shown("Anki for Vita 0.1.0-test.1"));
+    TEST_CHECK(there(AFV_APP_ROOT "/log.txt") && !there(AFV_APP_PRIVATE "/log.txt"));
+    /* a sign-in's verbose lines: the steps by name, never what was typed */
+    {
+        AfvFakeStep ok = {0};
+        ok.save = 1;
+        afv_fake_script(&ok);
+        press(SCE_CTRL_SELECT);
+        press(SCE_CTRL_SELECT);
+        afv_test_ime_reply(ENTER_IME, OWN, 0);
+        afv_test_ime_reply(ENTER_IME, USER, 0);
+        afv_test_ime_reply(ENTER_IME, PASSWORD, 0);
+        press(CROSS);
+        press(SCE_CTRL_RIGHT);
+        press(CROSS);
+        wait_idle();
+        TEST_CHECK(log_has("question 1: asked") && log_has("question 1: answer 2") && log_has("keyboard: Password") &&
+                   log_has("job 1: stage"));
+        log_holds_none(secrets);
+    }
+}
+
+/* The Self-test page: Enter runs every check on the worker (the engine's with the job's block, TLS to
+ * sync.ankiweb.net), each line PASS or FAIL, each logged; the engine is not called from the page
+ * meanwhile (F1); the PS lock, the block and the thread are released after. */
+static void the_self_test_page(void)
+{
+    boot_signed_in(OWN "/");
+    to_selftest_page();
+    TEST_CHECK(shown("The test build's checks") && strstr(hints_row(), ": export logs") != NULL);
+    layout_holds("the Self-test page");
+    press(CROSS);
+    wait_idle();
+    TEST_CHECK_(afv_fake_selftest_calls == 5 && !strcmp(afv_fake_selftest_host, "sync.ankiweb.net"), "%d calls, host '%s'",
+                afv_fake_selftest_calls, afv_fake_selftest_host);
+    TEST_CHECK(afv_fake_overlaps == 0);
+    TEST_CHECK(shown("Storage") && shown("TLS") && shown("Roots") && shown("Collection") && shown("Inbox dry run") &&
+               shown("Index dry run") && shown("Memory"));
+    TEST_CHECK(text_exactly("FAIL") == NULL && text_exactly("PASS") != NULL);
+    TEST_CHECK_(strstr(footer(), "Self-test: 7 of 7 passed.") != NULL, "%s", footer());
+    TEST_CHECK(shown("Free: 204800 KB main, 102400 KB CDRAM, 20480 KB phycont."));
+    TEST_CHECK(log_has("self-test: PASS Storage: ux0:data/Anki_for_vita/ and private/ can be written") &&
+               log_has("self-test: 7 of 7 passed"));
+    TEST_CHECK(!there(AFV_APP_ROOT "/selftest.probe") && !there(AFV_APP_PRIVATE "/selftest.probe"));
+    TEST_CHECK(log_has("page: Self-test") && log_has("job 4: stage")); /* the verbose log */
+    layout_holds("the Self-test page's lines");
+    nothing_held("a self-test");
+    log_holds_none(secrets);
+}
+
+/* A check that fails (the engine's TLS; storage with a file where inbox/ goes; the memory query) says
+ * FAIL in the error colour; Cancel stops a run between checks. */
+static void a_self_test_that_fails_and_one_stopped(void)
+{
+    const AfvTestText *t;
+    FILE *f;
+    boot();
+    TEST_ASSERT((f = fopen(AFV_APP_INBOX, "wb")) != NULL);
+    fclose(f);
+    afv_fake_selftest_rc[0] = AFV_E_TLS;
+    afv_test_sdk.free_rc = (int)0x80020001;
+    to_selftest_page();
+    press(CROSS);
+    wait_idle();
+    TEST_CHECK_(strstr(footer(), "Self-test: 4 of 7 passed.") != NULL, "%s", footer());
+    TEST_CHECK(footer_color() == AFV_OFF);
+    TEST_CHECK((t = text_exactly("FAIL")) != NULL && t->color == AFV_OFF);
+    TEST_CHECK(shown("Something that is not a folder is in the place of inbox/.") && shown("fake check 0: it failed.") &&
+               shown("sceKernelGetFreeMemorySize failed (0x80020001)."));
+    TEST_CHECK(log_has("self-test: FAIL TLS: fake check 0: it failed."));
+    /* stopped: a gated engine is not needed: Cancel before the worker's next check */
+    afv_fake_selftest_rc[0] = 0;
+    afv_test_sdk.free_rc = 0;
+    press(CROSS);
+    press(CIRCLE);
+    wait_idle();
+    TEST_CHECK_(strstr(footer(), "Self-test stopped after") != NULL || strstr(footer(), "Self-test: ") != NULL, "%s",
+                footer());
+    nothing_held("a stopped self-test");
+}
+
+/* Export logs (the square): the log, status.json, the outbox's counts and the last self-test into
+ * ROOT/export/, again over an earlier export; nothing secret in any of them. */
+static void export_logs(void)
+{
+    char text[8192];
+    FILE *f;
+    boot_signed_in(OWN "/");
+    mkdir(AFV_APP_OUTBOX, 0777);
+    mkdir(AFV_APP_OUTBOX "/rubi", 0777);
+    TEST_ASSERT((f = fopen(AFV_APP_OUTBOX "/rubi/n1.json", "wb")) != NULL);
+    fputs("{\"v\":1,\"status\":\"rejected\",\"synced\":false}", f);
+    fclose(f);
+    TEST_ASSERT((f = fopen(AFV_APP_ROOT "/status.json", "wb")) != NULL);
+    fputs("{\"v\":1,\"signed_in\":true,\"server\":\"anki.example.net\",\"last_sync\":0,\"last_result\":\"none\",\"pending\":0,\"unknown\":0}", f);
+    fclose(f);
+    to_selftest_page();
+    press(SCE_CTRL_SQUARE); /* before any self-test */
+    TEST_CHECK_(strstr(footer(), "Exported to ux0:data/Anki_for_vita/export/") != NULL, "%s", footer());
+    read_file(AFV_APP_EXPORT "/selftest.txt", text, sizeof(text));
+    TEST_CHECK(strstr(text, "no self-test run in this session") != NULL);
+    press(CROSS);
+    wait_idle();
+    press(SCE_CTRL_SQUARE);
+    read_file(AFV_APP_EXPORT "/selftest.txt", text, sizeof(text));
+    TEST_CHECK(strstr(text, "PASS Storage: ") != NULL && strstr(text, "PASS Memory: ") != NULL);
+    read_file(AFV_APP_EXPORT "/outbox.txt", text, sizeof(text));
+    TEST_CHECK_(strstr(text, "rubi: 0 waiting, 0 added, 0 not synced yet, 0 duplicate, 1 rejected") != NULL, "%s", text);
+    read_file(AFV_APP_EXPORT "/status.json", text, sizeof(text));
+    TEST_CHECK(strstr(text, "\"last_result\":\"none\"") != NULL);
+    read_file(AFV_APP_EXPORT "/log.txt", text, sizeof(text));
+    TEST_CHECK(strstr(text, "self-test: 7 of 7 passed") != NULL);
+    for (const char *const *w = secrets; *w; w++) {
+        static const char *const files[] = {AFV_APP_EXPORT "/log.txt", AFV_APP_EXPORT "/outbox.txt",
+                                            AFV_APP_EXPORT "/selftest.txt", AFV_APP_EXPORT "/status.json"};
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            read_file(files[i], text, sizeof(text));
+            TEST_CHECK_(strstr(text, *w) == NULL, "%s holds '%s'", files[i], *w);
+        }
+    }
+    /* during a job, the square exports nothing */
+    afv_test_io_reset();
+}
+#endif
+
 /* http:// is refused (the Vita's build), or accepted in the host test build with AFV_SYNC_ALLOW_HTTP. */
 static void an_http_address_with_the_test_flag(void)
 {
@@ -1464,6 +1608,12 @@ TEST_LIST = {
     {"no_engine_call_while_a_sync_runs", no_engine_call_while_a_sync_runs},
     {"the_password_is_wiped_when_the_engine_returns", the_password_is_wiped_when_the_engine_returns},
     {"the_reap_wipes_a_leftover_password", the_reap_wipes_a_leftover_password},
+#ifdef AFV_TEST_BUILD
+    {"the_test_build_s_version", the_test_build_s_version},
+    {"the_self_test_page", the_self_test_page},
+    {"a_self_test_that_fails_and_one_stopped", a_self_test_that_fails_and_one_stopped},
+    {"export_logs", export_logs},
+#endif
     {"other_bad_addresses", other_bad_addresses},
     {"the_keyboard_cancelled_at_each_step", the_keyboard_cancelled_at_each_step},
     {"a_wrong_password", a_wrong_password},

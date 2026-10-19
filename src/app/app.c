@@ -23,6 +23,7 @@
 #include "draw.h"
 #include "errors.h"
 #include "counts.h"
+#include "flavour.h"
 #include "job.h"
 #include "paths.h"
 #include "secure_wipe.h"
@@ -33,8 +34,12 @@
 #error "AFV_SYNC_ALLOW_HTTP is a host test flag: a Vita build never accepts http:// (AGENTS.md)"
 #endif
 
+#ifdef AFV_TEST_BUILD
+static const char *const tabs[AFV_PAGES] = {"Account", "Sync", "Inbox", "About", "Self-test"};
+#else
 static const char *const tabs[AFV_PAGES] = {"Account", "Sync", "Inbox", "About"};
-#define VERSION "v" AFV_APP_VERSION
+#endif
+#define VERSION "v" AFV_BUILD_VERSION
 
 /* ---------------- the layout ---------------- */
 #define CARD_X 42           /* text inside a card */
@@ -81,6 +86,9 @@ static int account_rc;
 static AfvExtraRoots roots;
 static int roots_rc;
 static char asked_sha[65], pending_ep[AFV_ENDPOINT_MAX];
+#ifdef AFV_TEST_BUILD
+static AfvSelftest selftest; /* the last self-test's lines (the test build's Self-test page) */
+#endif
 /* afv_sync_extra_roots_info's and afv_sync_trust's arena, taken for the call: the file (at most
  * AFV_EXTRA_ROOTS_MAX, 64 KiB) and its first certificate's DER (no larger), with room (src/core/roots.c). */
 #define ROOTS_ARENA (2u * AFV_EXTRA_ROOTS_MAX + 32u * 1024u)
@@ -106,6 +114,14 @@ typedef struct {
     char label[3][40];
 } Question;
 static Question q;
+
+/* The test build's verbose log (src/app/flavour.h): what the user did and what ran, by fixed names and
+ * numbers only (never a typed text, a user name, a server's path or a note's content). */
+#if AFV_VERBOSE
+#define vlog(...) afv_log(__VA_ARGS__)
+#else
+#define vlog(...) ((void)0)
+#endif
 
 static void say(int error, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 static void say(int error, const char *fmt, ...)
@@ -189,7 +205,7 @@ static int engine_busy(void)
 {
     AfvJobState s;
     afv_job_state(&s);
-    return s.kind == AFV_JOB_SIGN_IN || s.kind == AFV_JOB_SYNC;
+    return s.kind == AFV_JOB_SIGN_IN || s.kind == AFV_JOB_SYNC || s.kind == AFV_JOB_SELFTEST;
 }
 
 /* The extra-roots file's first certificate, for the Account page and the trust questions. */
@@ -273,6 +289,7 @@ static void start_count(void)
 static void show(int p)
 {
     page = p;
+    vlog("page: %s", tabs[p]);
     if (p == AFV_PAGE_ACCOUNT || p == AFV_PAGE_SYNC)
         refresh_account();
     if (p == AFV_PAGE_SYNC)
@@ -317,6 +334,10 @@ static void stage_words(const AfvJobState *s, char *out, size_t cap)
     }
     if (s->kind == AFV_JOB_COUNT) {
         snprintf(out, cap, "Counting… %llu files", (unsigned long long)s->done);
+        return;
+    }
+    if (s->kind == AFV_JOB_SELFTEST) {
+        snprintf(out, cap, "Checking… %llu of %llu", (unsigned long long)s->done + 1, (unsigned long long)s->total);
         return;
     }
     if (!s->have_progress) {
@@ -390,6 +411,7 @@ static const char *rc_words(int rc)
 
 static void ask(int id, const char *title, int focus)
 {
+    vlog("question %d: asked", id);
     memset(&q, 0, sizeof(q));
     q.id = id;
     q.focus = focus;
@@ -542,7 +564,10 @@ static int type(const char *title, const char *initial, int kind, unsigned max, 
                 const char *what)
 {
     AfvTextEntry e = {title, initial, kind, max};
-    int rc = afv_text_entry(&e, out, cap, keyboard_frame, NULL);
+    int rc;
+    vlog("keyboard: %s", title); /* (the step's fixed title, never what is typed) */
+    rc = afv_text_entry(&e, out, cap, keyboard_frame, NULL);
+    vlog("keyboard: rc=%d", rc);
     keyboard_ran = 1;
     if (rc == 1)
         return 1;
@@ -815,6 +840,17 @@ static void reap(void)
         sign_in_done(&r);
     else if (r.kind == AFV_JOB_SYNC)
         sync_done(&r);
+#ifdef AFV_TEST_BUILD
+    else if (r.kind == AFV_JOB_SELFTEST) {
+        selftest = r.selftest;
+        refresh_account();
+        if (r.rc == AFV_E_CANCELLED)
+            say(0, "Self-test stopped after %d checks.", selftest.n);
+        else
+            say(selftest.failed > 0, "Self-test: %d of %d passed. %s: export the logs for the owner.",
+                selftest.n - selftest.failed, selftest.n, "\xE2\x96\xA1");
+    }
+#endif
     else {
         counts = r.counts;
         counts_valid = r.rc == AFV_OK;
@@ -832,6 +868,7 @@ static void reap(void)
 static void choose(int action)
 {
     int was = q.id;
+    vlog("question %d: answer %d", was, action);
     memset(&q, 0, sizeof(q));
     switch (action) {
     case A_ANKIWEB: sign_in_flow(0); break;
@@ -931,7 +968,7 @@ static int page_input(uint32_t pressed, int move, int tx, int ty)
     int tab = tx >= 0 ? tab_at(tx, ty) : -1;
     afv_job_state(&s);
     if (pressed & buttons.cancel) {
-        if (s.kind == AFV_JOB_SIGN_IN || s.kind == AFV_JOB_SYNC) {
+        if (s.kind == AFV_JOB_SIGN_IN || s.kind == AFV_JOB_SYNC || s.kind == AFV_JOB_SELFTEST) {
             afv_job_cancel();
             return 0;
         }
@@ -948,7 +985,7 @@ static int page_input(uint32_t pressed, int move, int tx, int ty)
     }
     if (pressed & SCE_CTRL_START)
         show(page);
-    int busy = s.kind == AFV_JOB_SIGN_IN || s.kind == AFV_JOB_SYNC;
+    int busy = s.kind == AFV_JOB_SIGN_IN || s.kind == AFV_JOB_SYNC || s.kind == AFV_JOB_SELFTEST;
     int act = (pressed & buttons.enter) || (tx >= 24 && tx < 936 && ty >= ACTION_Y && ty < ACTION_Y + ACTION_H);
     switch (page) {
     case AFV_PAGE_ACCOUNT:
@@ -966,6 +1003,24 @@ static int page_input(uint32_t pressed, int move, int tx, int ty)
         if (act && !busy)
             start_sync(AFV_SYNC_NORMAL);
         break;
+#ifdef AFV_TEST_BUILD
+    case AFV_PAGE_SELFTEST:
+        if (act && !busy) {
+            char msg[160];
+            stop_count();
+            if (afv_job_selftest(msg, sizeof(msg)) < 0)
+                say(1, "%s", msg);
+            else
+                say(0, "%s", "");
+        } else if ((pressed & SCE_CTRL_SQUARE) && !busy) {
+            char msg[200];
+            int rc;
+            stop_count(); /* (the export counts the outbox itself) */
+            rc = afv_selftest_export(&selftest, msg, sizeof(msg));
+            say(rc < 0, "%s", msg);
+        }
+        break;
+#endif
     case AFV_PAGE_INBOX:
         if (counts_valid && counts.clients) {
             if (pressed & SCE_CTRL_UP)
@@ -1185,10 +1240,38 @@ static void draw_inbox(const AfvJobState *s)
     }
 }
 
+#ifdef AFV_TEST_BUILD
+/* The test build's Self-test page: the run card, then a row per check (its name, pass or fail, its
+ * sentence cut to the row: the whole of it is in the log and the export). */
+static void draw_selftest(const AfvJobState *s)
+{
+    char line[200];
+    int running = s->kind == AFV_JOB_SELFTEST;
+    afv_card(ACTION_Y, 80, 1);
+    afv_text(CARD_X, ACTION_Y + 34, AFV_WHITE, 28, "Self-test");
+    afv_badge(BADGE_X, ACTION_Y + 10, BADGE_W, BADGE_H, running ? "Checking…" : "Run", running);
+    if (running)
+        stage_words(s, line, sizeof(line));
+    else if (!selftest.n)
+        snprintf(line, sizeof(line), "The test build's checks: storage, TLS, roots, a collection, the inbox, the index, memory.");
+    else
+        snprintf(line, sizeof(line), "%d of %d passed. The log: ux0:data/Anki_for_vita/log.txt.", selftest.n - selftest.failed,
+                 selftest.n);
+    afv_wrapped(CARD_X, ACTION_Y + 64, CARD_TEXT_W, AFV_DIM, 20, 22, 1, line);
+    for (int i = 0; i < selftest.n && i < AFV_SELFTEST_LINES; i++) {
+        const AfvSelftestLine *l = &selftest.line[i];
+        int y = ACTION_Y + 112 + i * 26;
+        afv_text(CARD_X, y, l->ok ? AFV_ACCENT : AFV_OFF, 20, l->ok ? "PASS" : "FAIL");
+        afv_text(CARD_X + 64, y, AFV_WHITE, 20, l->name);
+        afv_wrapped(CARD_X + 230, y, CARD_TEXT_W - 230, AFV_DIM, 18, 20, 1, l->text);
+    }
+}
+#endif
+
 static void draw_about(void)
 {
     afv_card(AFV_CONTENT_Y, AFV_CONTENT_END - AFV_CONTENT_Y, 0);
-    afv_text(CARD_X, AFV_CONTENT_Y + 36, AFV_WHITE, 28, "Anki for Vita " AFV_APP_VERSION);
+    afv_text(CARD_X, AFV_CONTENT_Y + 36, AFV_WHITE, 28, "Anki for Vita " AFV_BUILD_VERSION);
     afv_wrapped(CARD_X, AFV_CONTENT_Y + 70, CARD_TEXT_W, AFV_DIM, 22, 24, 2,
                 "Keeps a copy of your Anki collection on this Vita and syncs it, with its media, with a sync server. "
                 "It never reviews cards.");
@@ -1224,7 +1307,10 @@ static const char *default_status(void)
         if (counts_valid && counts.more_clients)
             return "More apps have notes than this page lists.";
         return "Counted from the inbox and the outbox, as the last sync left them.";
-    default: return "Anki for Vita " AFV_APP_VERSION ".";
+#ifdef AFV_TEST_BUILD
+    case AFV_PAGE_SELFTEST: return "A test build: it logs more, to ux0:data/Anki_for_vita/log.txt.";
+#endif
+    default: return "Anki for Vita " AFV_BUILD_VERSION ".";
     }
 }
 
@@ -1232,7 +1318,7 @@ static void hints(const AfvJobState *s, char *out, size_t cap)
 {
     if (q.id)
         snprintf(out, cap, "Left/Right: choose   %s: OK   %s: cancel", buttons.enter_glyph, buttons.cancel_glyph);
-    else if (s->kind == AFV_JOB_SIGN_IN || s->kind == AFV_JOB_SYNC)
+    else if (s->kind == AFV_JOB_SIGN_IN || s->kind == AFV_JOB_SYNC || s->kind == AFV_JOB_SELFTEST)
         snprintf(out, cap, "%s: stop   Select: page", buttons.cancel_glyph);
     else if (page == AFV_PAGE_ACCOUNT)
         snprintf(out, cap, "%s: %s   %sStart: refresh   Select: page   %s: exit", buttons.enter_glyph,
@@ -1242,6 +1328,11 @@ static void hints(const AfvJobState *s, char *out, size_t cap)
         snprintf(out, cap, "%s: sync now   Start: refresh   Select: page   %s: exit", buttons.enter_glyph, buttons.cancel_glyph);
     else if (page == AFV_PAGE_INBOX)
         snprintf(out, cap, "Up/Down: app   Start: count again   Select: page   %s: exit", buttons.cancel_glyph);
+#ifdef AFV_TEST_BUILD
+    else if (page == AFV_PAGE_SELFTEST)
+        snprintf(out, cap, "%s: run   \xE2\x96\xA1: export logs   Select: page   %s: exit", buttons.enter_glyph,
+                 buttons.cancel_glyph);
+#endif
     else
         snprintf(out, cap, "Select: page   %s: exit", buttons.cancel_glyph);
 }
@@ -1264,6 +1355,10 @@ static void draw_screen(int dialog)
         draw_sync(&s);
     else if (page == AFV_PAGE_INBOX)
         draw_inbox(&s);
+#ifdef AFV_TEST_BUILD
+    else if (page == AFV_PAGE_SELFTEST)
+        draw_selftest(&s);
+#endif
     else
         draw_about();
     hints(&s, controls, sizeof(controls));
@@ -1303,6 +1398,23 @@ int afv_app_init(const AfvPlatform *p)
     return 0;
 }
 
+#if AFV_VERBOSE
+/* A job's stage, logged once each time it changes (the test build). */
+static void log_stage(void)
+{
+    static int last_kind, last_stage = -1;
+    AfvJobState s;
+    afv_job_state(&s);
+    if (s.kind != last_kind || (s.have_progress && s.stage != last_stage && s.kind != AFV_JOB_COUNT)) {
+        if (s.kind)
+            afv_log("job %d: stage %d, %llu of %llu", s.kind, s.have_progress ? s.stage : -1,
+                    (unsigned long long)s.done, (unsigned long long)s.total);
+        last_kind = s.kind;
+        last_stage = s.have_progress ? s.stage : -1;
+    }
+}
+#endif
+
 int afv_app_frame(void)
 {
     SceCtrlData pad;
@@ -1315,6 +1427,9 @@ int afv_app_frame(void)
         pad.ly = AFV_STICK_CENTER; /* a failed read: no buttons, the stick at rest */
     pressed = pad.buttons & ~previous;
     previous = pad.buttons;
+#if AFV_VERBOSE
+    log_stage();
+#endif
     now = sceKernelGetProcessTimeWide();
     move = afv_stick_scroll(&stick, pad.ly, now);
     memset(&touch, 0, sizeof(touch));

@@ -21,7 +21,9 @@ static pthread_mutex_t gate_lock = PTHREAD_MUTEX_INITIALIZER;
 static int at_gate, opened;
 static AfvFs card_fs;     /* src/vita/vita_fs.c: sceIo, the scripted card's */
 static int64_t last_sync; /* the engine keeps it in status.json; the fake in memory */
-static int in_call; /* a sign-in or a sync is inside the fake (under gate_lock) */
+static int in_call; /* a sign-in, a sync or a self-test is inside the fake (under gate_lock) */
+int afv_fake_selftest_rc[5], afv_fake_selftest_calls;
+char afv_fake_selftest_host[64];
 int afv_fake_overlaps;
 AfvExtraRoots afv_fake_roots;
 
@@ -67,6 +69,9 @@ void afv_fake_reset(void)
     afv_fake_trusted[0] = afv_fake_pin[0] = '\0';
     last_sync = 0;
     afv_fake_overlaps = in_call = 0;
+    memset(afv_fake_selftest_rc, 0, sizeof(afv_fake_selftest_rc));
+    afv_fake_selftest_calls = 0;
+    afv_fake_selftest_host[0] = '\0';
 }
 
 static const AfvFs *card(void)
@@ -344,6 +349,19 @@ int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
     int rc;
     enter(1);
     rc = run_body(a, mode, ui, r);
+    enter(0);
+    return rc;
+}
+
+int afv_sync_self_test(AfvArena *a, int step, const char *tls_host, const AfvSyncUi *ui, char *line, size_t cap)
+{
+    int rc;
+    (void)ui;
+    enter(1);
+    afv_fake_selftest_calls++;
+    snprintf(afv_fake_selftest_host, sizeof(afv_fake_selftest_host), "%s", tls_host ? tls_host : "");
+    rc = step < 0 || step > 4 ? AFV_E_PARSE : !a || !a->base ? AFV_E_OOM : afv_fake_selftest_rc[step];
+    snprintf(line, cap, "fake check %d: %s.", step, rc ? "it failed" : "it passed");
     enter(0);
     return rc;
 }

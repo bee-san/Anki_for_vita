@@ -35,7 +35,7 @@ target_link_libraries(afv_test_sdk PUBLIC Threads::Threads)
 set(AFV_APP_SRC
   ${AFV_ROOT}/src/app/applog.c ${AFV_ROOT}/src/app/buttons_vita.c
   ${AFV_ROOT}/src/app/draw.c ${AFV_ROOT}/src/app/counts.c ${AFV_ROOT}/src/app/job.c ${AFV_ROOT}/src/app/json.c
-  ${AFV_ROOT}/src/app/linebreak.c ${AFV_ROOT}/src/app/shell_hold.c ${AFV_ROOT}/src/app/text_entry.c
+  ${AFV_ROOT}/src/app/linebreak.c ${AFV_ROOT}/src/app/selftest.c ${AFV_ROOT}/src/app/shell_hold.c ${AFV_ROOT}/src/app/text_entry.c
   ${AFV_ROOT}/src/app/text_layout.c ${AFV_ROOT}/src/app/utf.c
   # the C layer's bridge-free parts the app uses, as in the Vita build (vita/CMakeLists.txt): the
   # account file's module over src/vita/vita_fs.c on the scripted memory card (its own tests are the
@@ -45,6 +45,10 @@ set(AFV_APP_SRC
   ${AFV_ROOT}/src/vita/vita_fs.c)
 add_library(afv_app_common STATIC ${AFV_APP_SRC})
 target_link_libraries(afv_app_common PUBLIC afv_test_sdk)
+# The owner's test build (src/app/flavour.h): the same code with AFV_TEST_BUILD.
+add_library(afv_app_common_test STATIC ${AFV_APP_SRC})
+target_compile_definitions(afv_app_common_test PUBLIC AFV_TEST_BUILD=1)
+target_link_libraries(afv_app_common_test PUBLIC afv_test_sdk)
 
 add_executable(afv-applog-tests ${AFV_ROOT}/host/tests/test_applog.c)
 target_link_libraries(afv-applog-tests afv_app_common)
@@ -63,6 +67,11 @@ foreach(_afv IN ITEMS app app-http)
 endforeach()
 target_compile_definitions(afv-app-http-tests PRIVATE AFV_SYNC_ALLOW_HTTP=1)
 add_test(NAME app COMMAND afv-app-tests)
+add_executable(afv-app-testbuild-tests ${AFV_ROOT}/host/tests/test_app.c ${AFV_ROOT}/src/app/app.c
+  ${AFV_ROOT}/host/tests/fake_engine.c)
+target_link_libraries(afv-app-testbuild-tests afv_app_common_test)
+add_test(NAME app_testbuild COMMAND afv-app-testbuild-tests the_test_build_s_version the_self_test_page
+  a_self_test_that_fails_and_one_stopped export_logs)
 add_test(NAME app_http COMMAND afv-app-http-tests an_http_address_with_the_test_flag)
 
 # The Vita entry (src/app/main.c) itself, its loop driven by the scripted controls.

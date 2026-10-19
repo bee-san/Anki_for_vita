@@ -11,8 +11,14 @@
 #define AFV_APP_ACCOUNT AFV_APP_ROOT "/" AFV_ACCOUNT
 #define AFV_APP_EXTRA_ROOTS AFV_APP_ROOT "/" AFV_EXTRA_ROOTS
 #define AFV_APP_COLLECTION AFV_APP_ROOT "/" AFV_COLLECTION
+#ifdef AFV_TEST_BUILD /* the owner's test build logs verbosely beside the interface (src/app/flavour.h) */
+#define AFV_APP_LOG AFV_APP_ROOT "/log.txt"
+#define AFV_APP_LOG_OLD AFV_APP_ROOT "/log.old.txt"
+#else
 #define AFV_APP_LOG AFV_APP_PRIVATE "/log.txt"
 #define AFV_APP_LOG_OLD AFV_APP_PRIVATE "/log.old.txt"
+#endif
+#define AFV_APP_EXPORT AFV_APP_ROOT "/export"
 #define AFV_APP_INBOX AFV_APP_ROOT "/inbox"
 #define AFV_APP_OUTBOX AFV_APP_ROOT "/outbox"
 

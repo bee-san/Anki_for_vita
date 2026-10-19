@@ -24,6 +24,9 @@ void afv_test_sdk_reset(void)
     afv_test_sdk.button_assign = 1;
     afv_test_sdk.utc = 1792400000; /* 2026-10-19 08:53:20 UTC */
     afv_test_sdk.exited = -1;
+    afv_test_sdk.free_user = 200 * 1024 * 1024; /* (test values, not a console's) */
+    afv_test_sdk.free_cdram = 100 * 1024 * 1024;
+    afv_test_sdk.free_phycont = 20 * 1024 * 1024;
     afv_test_vblank_hook = NULL;
 }
 
@@ -261,6 +264,18 @@ int sceKernelFreeMemBlock(SceUID uid)
     blocks[i] = NULL;
     afv_test_sdk.blocks_freed++;
     afv_test_sdk.blocks_alive--;
+    return 0;
+}
+
+int sceKernelGetFreeMemorySize(SceKernelFreeMemorySizeInfo *info)
+{
+    if (!info || info->size != (int)sizeof(*info))
+        return (int)0x80020001; /* (an invalid argument) */
+    if (afv_test_sdk.free_rc < 0)
+        return afv_test_sdk.free_rc;
+    info->size_user = afv_test_sdk.free_user;
+    info->size_cdram = afv_test_sdk.free_cdram;
+    info->size_phycont = afv_test_sdk.free_phycont;
     return 0;
 }
 

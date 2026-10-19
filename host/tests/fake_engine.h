@@ -57,6 +57,11 @@ extern char afv_fake_pin[65];       /* the pin: the SHA-256 the account trusts, 
 /* A file of one certificate, as afv_sync_extra_roots_info gives it (sha256 set from the seed). */
 void afv_fake_roots_file(int seed);
 
+/* The Self-test page's engine checks (afv_sync_self_test): each step's result (0 passes) and the host
+ * the TLS check was given. */
+extern int afv_fake_selftest_rc[5], afv_fake_selftest_calls;
+extern char afv_fake_selftest_host[64];
+
 /* An account on the card, as an earlier sign-in left it (the fake's host key), and its last sync. */
 int afv_fake_account(const char *endpoint, const char *user, int64_t last_sync);
 

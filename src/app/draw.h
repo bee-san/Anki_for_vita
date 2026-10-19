@@ -15,11 +15,17 @@
 #define AFV_ACCENT 0xFFCFDC5Bu   /* RGBA8(91, 220, 207, 255) */
 #define AFV_OFF 0xFFA7A0F4u      /* RGBA8(244, 160, 167, 255): errors */
 
+#ifdef AFV_TEST_BUILD /* (src/app/flavour.h: the test build's fifth page, Self-test) */
+#define AFV_PAGES 5
+#define AFV_TAB_W 176
+#define AFV_TAB_PITCH 184
+#else
 #define AFV_PAGES 4
-#define AFV_TAB_Y 52
-#define AFV_TAB_H 48
 #define AFV_TAB_W 220
 #define AFV_TAB_PITCH 228
+#endif
+#define AFV_TAB_Y 52
+#define AFV_TAB_H 48
 #define AFV_TAB_X(i) (24 + (i) * AFV_TAB_PITCH)
 #define AFV_CONTENT_Y 112   /* below the tabs */
 #define AFV_CONTENT_END 408 /* above the status box */

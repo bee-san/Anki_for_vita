@@ -79,6 +79,10 @@ static int worker_main(SceSize args, void *argp)
         result.sync.rc = result.rc;
         memcpy(result.message, result.sync.message, sizeof(result.message));
         result.message[sizeof(result.message) - 1] = '\0';
+#ifdef AFV_TEST_BUILD
+    } else if (kind == AFV_JOB_SELFTEST) {
+        result.rc = afv_selftest_run(&arena, &result.selftest, on_stopped, on_files, NULL);
+#endif
     } else {
         result.rc = afv_counts_read(&result.counts, on_stopped, on_files, NULL);
     }
@@ -96,7 +100,7 @@ static void release(void)
         block = -1;
     }
     memset(&arena, 0, sizeof(arena));
-    if (kind == AFV_JOB_SIGN_IN || kind == AFV_JOB_SYNC)
+    if (kind != AFV_JOB_COUNT) /* (a sign-in, a sync, a self-test: start() took it) */
         afv_shell_hold(0, "sync");
 }
 
@@ -114,7 +118,8 @@ static int start(int what, char *msg, size_t cap)
     int rc;
     msg[0] = '\0';
     if (running) {
-        snprintf(msg, cap, "Wait for the %s to end first.", kind == AFV_JOB_COUNT ? "count" : kind == AFV_JOB_SIGN_IN ? "sign-in" : "sync");
+        snprintf(msg, cap, "Wait for the %s to end first.", kind == AFV_JOB_COUNT ? "count" : kind == AFV_JOB_SIGN_IN ? "sign-in"
+                                                            : kind == AFV_JOB_SELFTEST ? "self-test" : "sync");
         return AFV_E_CANCELLED;
     }
     if (lock < 0 && (lock = sceKernelCreateMutex("AfvJob", 0, 0, NULL)) < 0) {
@@ -189,6 +194,10 @@ int afv_job_sync(int m, char *msg, size_t cap)
 
 int afv_job_count(char *msg, size_t cap) { return start(AFV_JOB_COUNT, msg, cap); }
 
+#ifdef AFV_TEST_BUILD
+int afv_job_selftest(char *msg, size_t cap) { return start(AFV_JOB_SELFTEST, msg, cap); }
+#endif
+
 void afv_job_cancel(void)
 {
     if (!running)
@@ -206,10 +215,10 @@ void afv_job_state(AfvJobState *s)
     sceKernelLockMutex(lock, 1, NULL);
     s->kind = kind;
     s->cancelling = cancelled;
-    s->have_progress = have_progress || kind == AFV_JOB_COUNT;
+    s->have_progress = have_progress || kind == AFV_JOB_COUNT || kind == AFV_JOB_SELFTEST;
     s->stage = stage;
-    s->done = kind == AFV_JOB_COUNT ? (uint64_t)files_counted : done_n;
-    s->total = kind == AFV_JOB_COUNT ? 0 : total_n;
+    s->done = kind == AFV_JOB_COUNT || kind == AFV_JOB_SELFTEST ? (uint64_t)files_counted : done_n;
+    s->total = kind == AFV_JOB_COUNT ? 0 : kind == AFV_JOB_SELFTEST ? AFV_SELFTEST_CHECKS : total_n;
     sceKernelUnlockMutex(lock, 1);
 }
 

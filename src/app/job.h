@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include "engine.h"
 #include "counts.h"
+#include "selftest.h"
 
 /* The worker's stack. The engine runs on it: the C engine's deepest call chain (SQLite's parser and
  * its B-tree, BearSSL's handshake, zstd's decoder, the JSON stream) is not measured yet; 256 KiB is
@@ -28,7 +29,7 @@
 /* A password's room, its NUL included: engine.h's AFV_PASSWORD_MAX (the keyboard takes at most this
  * many characters less one, in UTF-8 bytes). */
 
-enum { AFV_JOB_NONE, AFV_JOB_SIGN_IN, AFV_JOB_SYNC, AFV_JOB_COUNT };
+enum { AFV_JOB_NONE, AFV_JOB_SIGN_IN, AFV_JOB_SYNC, AFV_JOB_COUNT, AFV_JOB_SELFTEST /* the test build's */ };
 
 typedef struct {
     int kind;                      /* the AFV_JOB_* that ended */
@@ -37,6 +38,7 @@ typedef struct {
     AfvSyncResult sync;            /* a sync's result */
     char message[AFV_MESSAGE_MAX]; /* a sign-in's sentence for the screen (a sync's: sync.message) */
     AfvCounts counts;         /* a count's */
+    AfvSelftest selftest;          /* a self-test's lines */
     uint64_t bytes_down, bytes_up; /* the most a full download / upload reported */
     size_t arena_size, arena_peak; /* the block, and the most of it the engine used */
     char endpoint[AFV_ENDPOINT_MAX]; /* a sign-in's server */
@@ -62,6 +64,8 @@ void afv_job_password_wipe(void);
 int afv_job_sign_in(const char *endpoint, const char *user, const char *trust_sha256, char *msg, size_t cap);
 int afv_job_sync(int mode, char *msg, size_t cap);
 int afv_job_count(char *msg, size_t cap);
+/* The test build's self-test (src/app/selftest.c): the engine's checks with the job's block. */
+int afv_job_selftest(char *msg, size_t cap);
 /* The job is asked to stop (the engine returns AFV_E_CANCELLED within a second or two of I/O). */
 void afv_job_cancel(void);
 void afv_job_state(AfvJobState *s);

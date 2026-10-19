@@ -42,9 +42,16 @@ endif()
 set(AFV_ENGINE none CACHE STRING "the app's engine: none or rslib")
 set_property(CACHE AFV_ENGINE PROPERTY STRINGS none rslib)
 set(AFV_RSLIB_VITA_LIB "" CACHE FILEPATH "the rslib bridge's static library for the Vita (AFV_ENGINE=rslib)")
-set(AFV_APP_VER "00.10") # the VPK's APP_VER (src/core/engine.h AFV_APP_VERSION 0.1.0)
+set(AFV_APP_VER "00.10") # the VPK's APP_VER (src/core/engine.h AFV_APP_VERSION 0.1.0), in both flavours
+# The flavour (src/app/flavour.h): release, or the owner's test build (its version AFV_APP_VERSION-AFV_TEST_TAG,
+# a verbose log in ROOT/log.txt, the Self-test page and Export logs).
+set(AFV_FLAVOUR release CACHE STRING "the build's flavour: release or test")
+set_property(CACHE AFV_FLAVOUR PROPERTY STRINGS release test)
+set(AFV_TEST_TAG "test.1" CACHE STRING "the test build's version tag (AFV_FLAVOUR=test)")
 
 file(GLOB AFV_APP_SRC ${AFV_ROOT}/src/app/*.c)
+# (src/app/selftest_none.c only for an engine without its self-test calls: below)
+list(REMOVE_ITEM AFV_APP_SRC ${AFV_ROOT}/src/app/selftest_none.c)
 # src/vita/vita_fs.c: the engine's files over sceIo, which src/app/main.c gives the engine.
 set(AFV_CORE_SRC ${AFV_ROOT}/src/core/arena.c ${AFV_ROOT}/src/core/account.c ${AFV_ROOT}/src/core/fs.c
   ${AFV_ROOT}/src/core/jstream.c ${AFV_ROOT}/src/core/names.c ${AFV_ROOT}/src/core/roots.c
@@ -56,6 +63,11 @@ if(AFV_ENGINE STREQUAL rslib)
     message(FATAL_ERROR "AFV_ENGINE=rslib needs AFV_RSLIB_VITA_LIB: the bridge's libafv_rslib.a for the Vita")
   endif()
   list(REMOVE_ITEM AFV_APP_SRC ${AFV_ROOT}/src/app/engine_none.c ${AFV_ROOT}/src/app/no_net.c)
+  file(READ ${AFV_ROOT}/src/core/engine.c _afv_engine_c)
+  string(FIND "${_afv_engine_c}" "int afv_sync_self_test(" _afv_self_test)
+  if(_afv_self_test EQUAL -1) # (the engine's self-test calls are not there yet: each says so)
+    list(APPEND AFV_APP_SRC ${AFV_ROOT}/src/app/selftest_none.c)
+  endif()
   # (vita/build.sh's list, the C layer's: with AFV_CORE_SRC, all of it)
   list(APPEND AFV_CORE_SRC ${AFV_ROOT}/src/core/engine.c ${AFV_ROOT}/src/core/store_rslib.c
     ${AFV_ROOT}/src/core/index_rslib.c ${AFV_ROOT}/src/core/inbox.c
@@ -75,6 +87,12 @@ endif()
 # the C layer's code with its own warnings (vita/build.sh: -Wno-unused-parameter)
 set_source_files_properties(${AFV_CORE_SRC} PROPERTIES COMPILE_OPTIONS "-Wno-unused-parameter")
 add_executable(AnkiForVita ${AFV_APP_SRC} ${AFV_CORE_SRC})
+if(AFV_FLAVOUR STREQUAL test)
+  list(APPEND AFV_APP_DEFS AFV_TEST_BUILD=1 AFV_TEST_TAG="${AFV_TEST_TAG}")
+  message(STATUS "Anki for Vita: the test build (${AFV_TEST_TAG}): verbose log, Self-test page")
+elseif(NOT AFV_FLAVOUR STREQUAL release)
+  message(FATAL_ERROR "AFV_FLAVOUR is release or test")
+endif()
 target_compile_definitions(AnkiForVita PRIVATE ${AFV_APP_DEFS})
 target_include_directories(AnkiForVita PRIVATE ${AFV_ROOT}/src/app ${AFV_ROOT}/src/core ${AFV_ROOT}/src/index
   ${AFV_ROOT}/engine/rslib/bridge/include ${AFV_ROOT}/third_party/jsmn ${AFV_VITA_DEPS}/include)

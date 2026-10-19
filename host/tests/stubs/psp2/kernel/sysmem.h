@@ -6,4 +6,12 @@
 SceUID sceKernelAllocMemBlock(const char *name, int type, SceSize size, void *opt);
 int sceKernelGetMemBlockBase(SceUID uid, void **base);
 int sceKernelFreeMemBlock(SceUID uid);
+typedef struct SceKernelFreeMemorySizeInfo {
+    int size;         /* sizeof(SceKernelFreeMemorySizeInfo) */
+    int size_user;    /* free *_USER_RW */
+    int size_cdram;   /* free USER_CDRAM_RW */
+    int size_phycont; /* free USER_MAIN_PHYCONT_*_RW */
+} SceKernelFreeMemorySizeInfo;
+/* (the test's afv_test_sdk.free_user, .free_cdram, .free_phycont; free_rc < 0: it fails) */
+int sceKernelGetFreeMemorySize(SceKernelFreeMemorySizeInfo *info);
 #endif

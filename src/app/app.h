@@ -7,7 +7,7 @@
 #include "engine.h"
 
 /* The pages, in their tabs' order. */
-enum { AFV_PAGE_ACCOUNT, AFV_PAGE_SYNC, AFV_PAGE_INBOX, AFV_PAGE_ABOUT };
+enum { AFV_PAGE_ACCOUNT, AFV_PAGE_SYNC, AFV_PAGE_INBOX, AFV_PAGE_ABOUT, AFV_PAGE_SELFTEST /* the test build's */ };
 
 /* At the start: the engine started with p, the font, the controls, the account read. 0, or < 0 when
  * the app cannot draw (no system font). */

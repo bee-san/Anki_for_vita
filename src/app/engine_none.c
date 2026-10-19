@@ -3,11 +3,13 @@
  * src/core/account.c over the platform's files (an account an engine build wrote reads, and Sign out
  * removes it); a sign-in or a sync says that this build cannot sync. It writes no interface.json: an
  * app that cannot add the inbox's notes does not announce the interface. */
+#include <stdio.h>
 #include <string.h>
 
 #include "account.h"
 #include "engine.h"
 #include "errors.h"
+#include "selftest.h"
 
 static AfvPlatform platform;
 
@@ -75,6 +77,18 @@ int afv_sync_trust(AfvArena *a, const char *trust_sha256)
 {
     (void)a;
     (void)trust_sha256;
+    return AFV_E_NO_ENGINE;
+}
+
+/* The Self-test page's engine checks: none in this build. */
+int afv_sync_self_test(AfvArena *a, int step, const char *tls_host, const AfvSyncUi *ui, char *line, size_t cap)
+{
+    (void)a;
+    (void)step;
+    (void)tls_host;
+    (void)ui;
+    if (cap)
+        snprintf(line, cap, "This build has no sync engine.");
     return AFV_E_NO_ENGINE;
 }
 

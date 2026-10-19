@@ -84,6 +84,7 @@ typedef struct {
     char last_thread_name[32];
     /* memory blocks */
     int blocks_alive, blocks_allocated, blocks_freed, block_refuse, block_misaligned;
+    int free_user, free_cdram, free_phycont, free_rc; /* sceKernelGetFreeMemorySize's answer */
     SceSize last_block_size;
     int last_block_type;
     /* the PS button and power-off menu lock; the auto-suspend ticks */

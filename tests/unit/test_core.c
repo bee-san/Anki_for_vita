@@ -564,6 +564,12 @@ static void test_inbox(void)
                             "\"fields\":{\"Front\":\"a\"},\"tags\":[\"a\\u3000b\"],\"created\":1792399223}");
     note_file("rubi", "t2", "{\"v\":1,\"id\":\"t2\",\"notetype\":{\"name\":\"Basic\",\"name\":\"Basic\"},\"deck\":\"Default\","
                             "\"fields\":{\"Front\":\"a\"},\"created\":1792399224}");
+    note_file("rubi", "t5", "{\"v\":1,\"id\":\"t5\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                            "\"fields\":{\"Front\":\"a\"},\"tags\":[\"x\\u00a0y\"],\"created\":1792399226}");
+    note_file("rubi", "t6", "{\"v\":1,\"id\":\"t6\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                            "\"fields\":{\"Front\":\"a\"},\"tags\":[\"a b\"],\"created\":1792399227}");
+    /* F6: a later version's file that holds a key twice (or a NUL) is malformed, not left in place */
+    note_file("rubi", "v3", "{\"v\":2,\"id\":\"v3\",\"id\":\"v3\"}");
     note_file("rubi", "t3", "{\"v\":1,\"id\":\"t3\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
                             "\"fields\":{\"Front\":\"a\"},\"created\":1000000000}");
     note_file("rubi", "t4", "{\"v\":1,\"id\":\"t4\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
@@ -645,6 +651,7 @@ static void test_inbox(void)
     CHECK(result_is("rubi", "e4", "rejected", 0) && result_is("rubi", "e5", "rejected", 0));
     CHECK(result_is("rubi", "f1", "rejected", 0) && result_is("rubi", "g1", "rejected", 0));
     CHECK(!result_is("rubi", "v2", "rejected", 0) && !result_is("rubi", "v2", "added", 0) && inbox_has("rubi", "v2.json"));
+    CHECK(result_is("rubi", "t5", "rejected", 0) && result_is("rubi", "t6", "rejected", 0) && result_is("rubi", "v3", "rejected", 0));
     CHECK(result_is("rubi", "t1", "rejected", 0) && result_is("rubi", "t2", "rejected", 0) &&
           result_is("rubi", "t3", "rejected", 0) && result_is("rubi", "t4", "rejected", 0));
     /* a second run before any sync: the same notes, the store says they exist: still "added" */

@@ -113,22 +113,20 @@ static int has_nul(const AfvJp *p)
 }
 
 /* The current string, copied (NULL: out of memory, or a NUL inside it). */
-/* A tag as docs/interface.md has it: 1-100 bytes, no space, no U+3000 (Anki's other tag separator),
- * no control character. */
+/* A tag as docs/interface.md has it: 1-100 bytes, no white space (U+0020, U+3000 and every other
+ * Unicode White_Space), no control character. */
 static int tag_ok(const char *s, size_t n)
 {
     if (n < 1 || n > AFV_INBOX_TAG_MAX)
         return 0;
     for (size_t i = 0; i < n; i++) {
         unsigned char c = (unsigned char)s[i];
-        if (c < 0x20 || c == 0x7F || c == ' ')
+        if (c < 0x20 || c == 0x7F)
             return 0;
         if (c == 0xC2 && i + 1 < n && (unsigned char)s[i + 1] >= 0x80 && (unsigned char)s[i + 1] <= 0x9F)
             return 0; /* C1 controls */
-        if (c == 0xE3 && i + 2 < n && (unsigned char)s[i + 1] == 0x80 && (unsigned char)s[i + 2] == 0x80)
-            return 0; /* U+3000 */
     }
-    return 1;
+    return !afv_name_has_space(s, n); /* (no Unicode white space: the bridge splits tags on any, audit F7) */
 }
 
 static char *dup_str(AfvArena *a, const AfvJp *p)
@@ -214,29 +212,6 @@ out:
     return *why ? 1 : 0;
 }
 
-/* The file's nesting is at most AFV_JP_DEPTH (checked before "v", for every version). */
-static int depth_ok(const char *s, size_t n)
-{
-    int depth = 0, in_str = 0;
-    for (size_t i = 0; i < n; i++) {
-        char c = s[i];
-        if (in_str) {
-            if (c == '\\')
-                i++;
-            else if (c == '"')
-                in_str = 0;
-        } else if (c == '"') {
-            in_str = 1;
-        } else if (c == '[' || c == '{') {
-            if (++depth > AFV_JP_DEPTH)
-                return 0;
-        } else if (c == ']' || c == '}') {
-            depth--;
-        }
-    }
-    return 1;
-}
-
 /* The file's top-level "v", read before anything else (a later version may look different): 0
  * when there is none or the file is not a JSON object. */
 static int64_t top_v(const char *json, size_t n, char *str, size_t cap)
@@ -267,11 +242,9 @@ static int parse(AfvArena *a, Note *nt, const char *json, size_t n)
     int v = 0, seen_id = 0, seen_created = 0, rc = 0, n_tags = 0, seen_dup = 0;
     if (!str)
         return AFV_E_OOM;
-    if (afv_utf8_valid(json, n) && depth_ok(json, n) && top_v(json, n, str, n + 64) >= 2) {
-        nt->unknown_v = 1; /* (size, UTF-8 and depth checked first, for every version) */
-        return 0;
-    }
     {
+        /* the malformed rules hold for every version (docs/interface.md), so they come before "v":
+         * size, UTF-8, depth, a NUL, a key twice, a lone surrogate (audit F6) */
         const char *why;
         int fc = file_check(a, json, n, &why);
         if (fc < 0)
@@ -281,6 +254,10 @@ static int parse(AfvArena *a, Note *nt, const char *json, size_t n)
             nt->message = why;
             return 0;
         }
+    }
+    if (top_v(json, n, str, n + 64) >= 2) {
+        nt->unknown_v = 1;
+        return 0;
     }
     afv_jp_init_mem(&p, json, n, str, n + 64);
     if (!afv_utf8_valid(json, n) || afv_jp_next(&p) != AFV_JP_OBJ)
@@ -1409,7 +1386,10 @@ static int final_note(void *ctx, const char *name, int is_dir)
             if (!path(p, sizeof(p), "%s/inbox/%s/%s", f->env->root, nt.client, name) &&
                 !afv_fs_read(f->env->fs, f->a, p, AFV_INBOX_JSON_MAX, 0, &json, &n) &&
                 (str = (char *)afv_arena_alloc(f->a, n + 64)) != NULL)
-                later = afv_utf8_valid(json, n) && depth_ok(json, n) && top_v(json, n, str, n + 64) >= 2;
+                {
+                    const char *why;
+                    later = !file_check(f->a, json, n, &why) && top_v(json, n, str, n + 64) >= 2;
+                }
             f->pending += !later;
             f->unknown += later;
         }

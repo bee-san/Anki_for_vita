@@ -268,3 +268,20 @@ const char *afv_name_notetype_why(const char *s, size_t n)
     }
     return NULL;
 }
+
+int afv_name_has_space(const char *s, size_t n)
+{
+    const unsigned char *p = (const unsigned char *)s;
+    size_t left = n;
+    while (left) {
+        unsigned long cp;
+        size_t k = next_cp(p, left, &cp);
+        if (!k)
+            return 1; /* (not UTF-8: refused too) */
+        if (uni_space(cp))
+            return 1;
+        p += k;
+        left -= k;
+    }
+    return 0;
+}

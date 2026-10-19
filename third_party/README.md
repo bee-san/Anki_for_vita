@@ -6,7 +6,9 @@ it links Anki's rslib (README, "Licence").
 
 ## The rslib engine (`engine/rslib/`, docs/engine-rslib.md)
 
-`engine/rslib/build.sh setup` fetches each of these and checks it by hash before the build uses it.
+`engine/rslib/build.sh setup` fetches each of these and checks it by hash before the build uses it
+(in CI, `engine/rslib/ci/prefetch.sh` does so when the job's image is built, and the job runs with
+no network).
 Anki is cloned at its tag and its commit is checked; the toolchain is installed by
 `engine/rslib/ci/install-toolchain.sh`; every crate comes from crates.io as
 `engine/rslib/Cargo.lock` pins it (Anki 26.09.3's own `Cargo.lock` plus the bridge's entries), and
@@ -28,7 +30,8 @@ Anki is cloned at its tag and its commit is checked; the toolchain is installed 
 | zstd (bundled C) | 1.5.7, inside zstd-sys 2.0.15+zstd.1.5.7 (zstd 0.13.3, zstd-safe 7.2.4) | crates.io | `Cargo.lock`: zstd-sys `eb81183ddd97d0c74cedf1d50d85c8d08c1b8b68ee863bdee9e706eedba1a237` | zstd: BSD-3-Clause (dual BSD-3-Clause / GPL-2.0-only; used under BSD); the crates: MIT, MIT OR Apache-2.0 |
 | serde_json (the schema-11 note type reader) | 1.0.143 | crates.io | `Cargo.lock`, `d401abef…` | MIT OR Apache-2.0 |
 | The other crates the Vita build links (284 in all, the ones above included: regex, prost, zip, zlib-rs, flate2, futures, …) | each as `Cargo.lock` pins it | crates.io, and one git crate: `percent-encoding-iri` from https://github.com/ankitects/rust-url (Anki's own pin) | `Cargo.lock`: each crate's SHA-256, the git crate's commit `bb930b8d089f4d30d7d19c12e54e66191de47b88`; names, versions, licences and pins in `engine/rslib/licences-vita.tsv` (`build.sh licences`, from `cargo tree`) | each crate's own: permissive (MIT, Apache-2.0, ISC, BSD-2/3-Clause, 0BSD, Zlib, Unicode-3.0, CC0-1.0, BSL-1.0, Unlicense, CDLA-Permissive-2.0), apart from Anki's AGPL-3.0-or-later and four with file-level copyleft that AGPL-3.0 code may link (MPL-2.0 section 3.3): cssparser, dtoa-short and option-ext (MPL-2.0), priority-queue (LGPL-3.0-or-later OR MPL-2.0, taken under MPL-2.0) |
-| Rust's standard library (built from rust-src with `-Z build-std` for the Vita) | nightly-2026-10-11 (rustc 1.101.0-nightly 6f5da406b) | rustup | `install-toolchain.sh`: rustup's signed channel manifest of that date | MIT OR Apache-2.0 |
+| Rust's standard library (core, alloc, std, std_detect, unwind, panic_abort, compiler_builtins), built from rust-src with `-Z build-std` | nightly-2026-10-11 (rustc 1.101.0-nightly 6f5da406b) | rustup | `install-toolchain.sh`: rustup's signed channel manifest of that date | MIT OR Apache-2.0 |
+| The crates that standard library depends on, compiled for the Vita: addr2line 0.27.1, adler2 2.0.1, cfg-if 1.0.4, gimli 0.34.0, hashbrown 0.17.1, libc 0.2.189, memchr 2.8.3, miniz_oxide 0.9.1, object 0.39.1, rustc-demangle 0.1.28 (`-Z build-std` also compiles getopts 0.2.24 and rustc-literal-escaper 0.0.8, for the `test` and `proc_macro` crates; getopts 0.2.24 is in the bridge's own graph too, `licences-vita.tsv`) | as listed | crates.io | rust-src's `library/Cargo.lock` with their SHA-256 (fetched with `cargo fetch --locked`; in CI by `engine/rslib/ci/prefetch.sh`) | MIT OR Apache-2.0 (memchr: Unlicense OR MIT; miniz_oxide: MIT OR Zlib OR Apache-2.0; adler2: 0BSD OR MIT OR Apache-2.0) |
 | newlib, the VitaSDK's C library and its stub libraries | VitaSDK in `vitasdk/vitasdk:2026.08` (`sha256:fd82d88ff456d118eef16533ebf9a3a6ae0e292684fb8a3a35f15f0707b4692d`) | https://hub.docker.com/r/vitasdk/vitasdk | the image digest (`ci/Dockerfile.rslib-vita`) | newlib: BSD-style and others (its `COPYING.NEWLIB`); VitaSDK's stubs: MIT |
 
 ### Patches to other projects' code (the patch files carry their context lines)

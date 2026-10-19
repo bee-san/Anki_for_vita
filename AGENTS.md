@@ -3,7 +3,8 @@
 Anki for Vita is a standalone PS Vita app (title ID `ANKV00001`). It keeps a copy of an Anki
 collection on the Vita and syncs it, with its media, with a sync server. It never reviews cards.
 Other apps hand it notes through the file interface in [docs/interface.md](docs/interface.md).
-The plan and the decisions are tracked in issue #1.
+The plan and the decisions are tracked in issue #1, which stays open: pull requests say "Refs #1",
+never "Closes" or "Fixes", and no agent closes it.
 
 ## This repository (binding)
 
@@ -24,21 +25,31 @@ The plan and the decisions are tracked in issue #1.
 
 ## What the app is, and is not
 
-- **A normal application.** It runs with a game's memory budget: 256 MiB of main memory and up to
-  112 MiB of video memory on a retail console [SDK: Programming-Startup_Guide, cited in
-  bee-san/Rubi_for_vita docs/vita-memory.md 6.1]. A game must close before it starts, so no game
-  ever runs during a sync.
+- **A normal application.** It runs with a game's memory budget: 282 MiB of main memory (256 MiB
+  ordinary and 26 MiB physically contiguous) and up to 112 MiB of video memory on a retail console
+  [SDK: Programming-Startup_Guide, cited in bee-san/Rubi_for_vita docs/vita-memory.md 6.1]. The
+  console runs one normal application at a time, so a game closes before this app starts and no
+  game runs during a sync [inference from the Vita's one-application rule, which Rubi's
+  docs/vita-memory.md 5.4 describes; to test on a console].
+  - That is not a guarantee that nothing else runs. A system application (the Rubi app is one) can
+    run beside this app, and plugins (Rubi's Shell plugin) run all the time, so a client may read
+    or write `ux0:data/Anki_for_vita/` while a sync runs. docs/interface.md's writing rules are
+    made for that.
 - **No reviewing.** No scheduler, no review or browse screens. Review data syncs through
   untouched.
 - **Nothing client-specific.** The code knows no other app and no particular note type: no Rubi,
   no Lapis. Notes arrive only through the file interface (its inbox), and results leave through
   its outbox, its duplicate index and `status.json`.
-  - That interface is a contract other apps build against. Change it only with its version
-    number, `docs/interface.md` and its tests, in the same pull request.
+  - That interface is a contract other apps build against. Change it only together with
+    `docs/interface.md` and its tests, in the same pull request. Until version 1 is frozen (issue
+    #1 records when), a change keeps the number 1 and is listed in issue #1; after the freeze, a
+    change that a version-1 reader would misread takes a new number.
 - **Paths.**
   - The app's files: `ux0:data/Anki_for_vita/`.
   - Its private files (the account, its copy of the collection, media, logs): `private/` under
-    that.
+    that. "Private" is a convention between apps, not a protection: on a console with homebrew,
+    any app can read and write `ux0:data/`, `private/` included (the host key and the
+    collection). The docs say so where it matters to the user.
 - **Code prefix:** `afv_` for functions, `AFV_` for macros, `Afv` for types.
 
 ## Security (binding)
@@ -46,9 +57,12 @@ The plan and the decisions are tracked in issue #1.
 - **HTTPS only.**
   - The whole certificate chain is verified, and the host name checked, against a pinned root set
     built from a pinned Mozilla bundle; a new release updates the set.
-  - A self-hosted server's own CA may be added by the user in
-    `ux0:data/Anki_for_vita/private/extra_roots.pem` (no client writes there). While extra roots are
-    in use, the Account screen says so.
+  - A self-hosted server's own CA, in `ux0:data/Anki_for_vita/private/extra_roots.pem`: any app
+    can write that file, so it is never trusted because it is there. It is off by default. The
+    user turns it on in the app for one server: the Account screen shows the CA's subject and
+    SHA-256 fingerprint, and `account.json` then records the file's SHA-256 and that server's host
+    name. The CA is used for that host name only, never for `sync.ankiweb.net`, and a file whose
+    SHA-256 has changed is refused until the user confirms it again.
   - TLS 1.2 or later.
   - No option ever accepts an unverified certificate.
 - **No plain HTTP on the Vita.** `http://` exists only in a host test build with
@@ -57,8 +71,10 @@ The plan and the decisions are tracked in issue #1.
   wiped after use.
 - **The host key** (and the endpoint) are kept only in `private/account.json`, written atomically.
   Sign out removes it and every temporary or backup copy.
-- **Logs and messages** never hold a password, host key, session key, user name, card field,
-  vocabulary or media name. A server is named by its host name only.
+- **No log line, and no file outside `private/`,** holds a password, host key, session key, user
+  name, card field, vocabulary or media name. A server is named by its host name only. In
+  `private/`, `account.json` holds the endpoint, the host key, the user name (shown on the Account
+  screen) and the extra-root pin, if any.
 - **The console's clock** decides certificate validity. A wrong clock is reported to the user,
   never worked around.
 
@@ -73,15 +89,28 @@ The plan and the decisions are tracked in issue #1.
     reviews, edits, deletions and media.
 - **No console runs while the owner has hardware paused.** Steps for a console go into issue #1
   as "to test on console". Vita3K is not evidence about a console.
-- **Cite or mark.** Every number in docs and pull request bodies is one of:
+- **Cite or mark.** Every number, and every claim about how the console behaves, in docs and pull
+  request bodies is one of:
   - measured, saying where (the host, or a console);
   - cited to a source;
-  - marked as an estimate.
+  - marked as an estimate or an inference ("to test on a console").
+
+## How syncing works: AnkiDroid is the reference
+
+How a sync behaves follows AnkiDroid ([Anki-Android](https://github.com/ankidroid/Anki-Android)'s
+sync flow over its Rust backend, [Anki-Android-Backend](https://github.com/ankidroid/Anki-Android-Backend)):
+signing in and keeping the host key, the full-sync direction question, conflicts and errors and
+what the user is told, media after the collection, and a server's redirect to a new endpoint,
+which is stored and used from then on. Where this app differs (it never reviews; it takes notes
+from other apps), the docs say so.
 
 ## Memory and storage
 
-- **A sync's peak working memory is at most 64 MiB** [host-measured] for collections of up to
-  50,000 notes with 20 MB of media.
+- **A sync's peak working memory is at most 64 MiB** [budget: issue #1's pre-registered rule; its
+  test is a host measurement] for collections of up to 50,000 notes with 20 MB of media. The peak
+  must not grow with the collection (the measurements show it flat from 1,000 to 50,000 notes), so
+  a larger collection stays within it; a step whose memory does grow with its input (one note, one
+  media file, a note type) has a documented cap and a clear message.
   - Full uploads and downloads are streamed between the socket and files, or capped with a clear
     message.
   - Every large buffer is named and sized in the docs.
@@ -95,9 +124,10 @@ The plan and the decisions are tracked in issue #1.
 
 ## Licences and copied code
 
-- The code is GPL-3.0-or-later ([LICENSE](LICENSE)). If the app links Anki's rslib
-  (AGPL-3.0-or-later), it becomes AGPL-3.0-or-later; `LICENSE` and the README change in that same
-  pull request.
+- The code is GPL-3.0-or-later ([LICENSE](LICENSE)). It becomes AGPL-3.0-or-later when the app
+  links Anki's rslib, or when code is copied or adapted from rslib or from Anki-Android-Backend
+  (both AGPL-3.0); `LICENSE` and the README change in that same pull request. Code from AnkiDroid
+  (GPL-3.0) or Rubi (GPL-3.0) keeps the app GPL-3.0-or-later.
 - Code may be copied or adapted from AnkiDroid (GPL-3.0), its backend Anki-Android-Backend and
   Anki's rslib (AGPL-3.0), bee-san/Rubi_for_vita (GPL-3.0) or anything else whose licence allows
   it. Record it in `third_party/README.md` in the same commit: the source repository, its commit,
@@ -107,7 +137,10 @@ The plan and the decisions are tracked in issue #1.
 
 ## Code
 
-- C99 for the app, built without warnings (`-Wall -Wextra`).
-- Host tests run under ASan and UBSan.
-- No recursion on data from the network or the memory card. Every length is checked before it is
-  used.
+- C code written in this repository is C99, built without warnings (`-Wall -Wextra`), and parses
+  data from the network or the memory card without recursion, checking every length before it is
+  used. Its host tests run under ASan and UBSan.
+- Rust code (an engine bridge) keeps `unsafe` to its C boundary, never lets a panic cross it
+  (`panic = "abort"`, or caught at the boundary), and parses data only with a library's bounded
+  recursion (for example serde_json's 128-level limit).
+- Third-party code keeps its own style; how it is built and checked is in its pull request.

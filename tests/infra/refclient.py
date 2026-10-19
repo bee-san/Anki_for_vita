@@ -15,7 +15,7 @@ Commands (one per call; the collection is opened and closed each time):
   add-media FILE...                     copy files into the media folder
   rm-media NAME...                      trash media files
   review [--count N] [--ease E]         answer N due/new cards (creates revlog rows)
-  force-full                            mark the schema modified (the next sync needs a full sync)
+  force-full                            change the schema (and the collection): the next sync needs a full sync
   sync [--no-media] [--full upload|download]
                                         normal sync (login once; the hkey is cached beside the
                                         collection); exit 3 if a full sync is required and no --full
@@ -183,6 +183,8 @@ def main(argv):
     sub.add_parser("full-upload"); sub.add_parser("full-download"); sub.add_parser("media-sync")
     sub.add_parser("dump"); sub.add_parser("integrity")
     args = ap.parse_args(argv)
+    if args.server:
+        check_local(args.server)  # before anything is opened or written
 
     if args.cmd == "integrity":
         # Through Anki's own backend, whose SQLite has its "unicase" collation (plain sqlite3 has not),
@@ -255,6 +257,10 @@ def main(argv):
             print(done)
         elif args.cmd == "force-full":
             col.mod_schema(check=False)
+            # rslib's meta compares the collection's modification time before its schema time
+            # (sync/collection/meta.rs), and mod_schema changes only the schema time: change the
+            # collection as well, as any real schema change does, so the next sync is a full one
+            col.set_config("refclientForceFull", int(time.time() * 1000))
         elif args.cmd == "sync":
             auth = get_auth(col, args)
             out = col.sync_collection(auth, not args.no_media)

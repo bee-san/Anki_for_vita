@@ -51,8 +51,9 @@ typedef struct {
  * error: the notes not done yet stay for the next sync; AFV_E_CANCELLED). */
 int afv_inbox_add(const AfvInboxEnv *env, AfvArena *a, AfvInboxCounts *k);
 /* After a sync the server took (a normal sync's finish, an accepted upload, no changes): every
- * inbox note whose result is added or exists becomes final (synced), its file and the media files no
- * other inbox note names removed. Also counts what is still pending. */
+ * inbox note whose result is added or exists becomes final (synced): the app's record and the report
+ * written, then its <id>.json removed (its media files stay: they are the client's). Also counts what
+ * is still pending. */
 int afv_inbox_finalize(const AfvInboxEnv *env, AfvArena *a, AfvInboxCounts *k);
 /* The inbox notes not final yet, and the files of a later version left alone (status.json's pending
  * and unknown), without changing anything. unknown may be NULL. */

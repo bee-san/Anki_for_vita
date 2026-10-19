@@ -1,0 +1,35 @@
+name: CI
+# CI is tools/local_ci.sh: each job of ci/run.sh in its pinned container (ci/Dockerfile.<job>, else
+# ci/Dockerfile), on a clean export of the commit. Actions runs that same script, so its runs and a
+# local run are the same steps in the same images. Actions may not run on this private repository,
+# and it does not run on draft pull requests, which every pull request here is (the owner's rule): a
+# pull request's body then carries a local run's summary instead (AGENTS.md).
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docs:
+    name: docs (the file interface)
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/local_ci.sh --out ci-logs docs
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-logs-docs
+          path: ci-logs/
+          retention-days: 7

@@ -111,8 +111,14 @@ class Vita:
         res["exit"] = p.returncode
         return res
 
-    def sign_in(self, password=None):
-        return self.cli("sign-in", "--server", self.srv.env["ANKI_SYNC_TLS_URL"], "--user", self.srv.user,
+    def roots_sha(self):
+        return hashlib.sha256(open(self.path("private", "extra_roots.pem"), "rb").read()).hexdigest()
+
+    def sign_in(self, password=None, trust=True):
+        """Sign in; trust: the test CA in private/extra_roots.pem confirmed for this server (its SHA-256
+        pinned, as the Account screen does after showing it)."""
+        extra = ["--trust-roots", self.roots_sha()] if trust else []
+        return self.cli("sign-in", "--server", self.srv.env["ANKI_SYNC_TLS_URL"], "--user", self.srv.user, *extra,
                         password=self.srv.password if password is None else password)
 
     def sync(self, *opts):
@@ -253,10 +259,32 @@ def scenario_accounts(srv, work):
     r = v.sign_in(password="wrong-" + srv.password)
     check(r["exit"] == 1 and r["rc"] == -124, "sign-in with a wrong password is refused (rc -124)")
     check(not os.path.exists(v.path("private", "account.json")), "a refused sign-in stores nothing")
+    # the server's own CA is never trusted because its file is there (AGENTS.md, Security)
+    r = v.sign_in(trust=False)
+    check(r["exit"] == 1 and r["rc"] == -122, "sign-in without the pin: the extra roots file is not trusted (rc -122)")
+    check(not os.path.exists(v.path("private", "account.json")), "no account after a refused certificate")
+    info = v.cli("roots")
+    check(info.get("present") == 1 and info.get("certs", 0) >= 1 and "CN=" in info.get("subject", "") and
+          re.match(r"^([0-9A-F]{2}:){31}[0-9A-F]{2}$", info.get("fingerprint", "")) and
+          info.get("file_sha256") == v.roots_sha(), "roots: the CA's subject, fingerprint and the file's SHA-256 (%s)" % info.get("subject"))
+    r = v.cli("sign-in", "--server", srv.env["ANKI_SYNC_TLS_URL"], "--user", srv.user, "--trust-roots", "0" * 64, password=srv.password)
+    check(r["exit"] == 1 and r["rc"] == -122, "sign-in pinning another file's SHA-256 is refused")
     r = v.sign_in()
-    check(r["exit"] == 0, "sign-in")
+    check(r["exit"] == 0, "sign-in, the CA confirmed for this server")
     acc = v.account()
-    check(set(acc) <= {"v", "endpoint", "user", "hkey"} and acc.get("hkey"), "account.json holds only endpoint, user, host key")
+    check(set(acc) <= {"v", "endpoint", "user", "hkey", "roots_sha256", "roots_host"} and acc.get("hkey"),
+          "account.json holds only endpoint, user, host key and the pin")
+    check(acc.get("roots_sha256") == v.roots_sha() and acc.get("roots_host") == "localhost", "the pin: the file's SHA-256 and the host")
+    a2 = v.cli("account")
+    check(a2.get("extra_roots") == 1 and a2.get("extra_roots_changed") == 0, "account: the extra roots in use, unchanged")
+    with open(v.path("private", "extra_roots.pem"), "ab") as f:
+        f.write(b"\n")
+    check(v.cli("account").get("extra_roots_changed") == 1, "account: a changed file is reported")
+    r = v.sync()
+    check(r["exit"] == 1 and r["rc"] == -122 and "changed" in r.get("message", ""), "a changed file is refused until confirmed again")
+    check(v.cli("trust", v.roots_sha())["rc"] == 0 and v.sync()["exit"] in (0, 3), "confirmed again: the sync connects")
+    check(v.cli("trust", "off")["rc"] == 0 and v.sync()["rc"] == -122, "pin off: the server's CA is not trusted")
+    check(v.cli("trust", v.roots_sha())["rc"] == 0, "pin on again")
     check(srv.password not in json.dumps(acc), "the password is not stored")
     st = v.status()
     check(st.get("signed_in") is True and st.get("server") == "localhost", "status.json: signed in, the server by host only")

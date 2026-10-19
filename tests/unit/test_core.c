@@ -14,6 +14,7 @@
 #include "inbox.h"
 #include "jstream.h"
 #include "names.h"
+#include "roots.h"
 
 static int failures, checks;
 #define CHECK(c)                                                                                  \
@@ -599,6 +600,57 @@ static void test_inbox(void)
     }
 }
 
+/* ---------------- the extra roots (AGENTS.md, Security) ---------------- */
+
+/* a test CA made for this test (openssl req -x509, P-256): its subject and SHA-256 fingerprint are
+ * what openssl x509 -subject -fingerprint -sha256 printed */
+static const char test_ca[] =
+    "-----BEGIN CERTIFICATE-----\n"
+    "MIIB0zCCAXmgAwIBAgIUTxQ89XtsOq6Engh/D8BrNilsDnowCgYIKoZIzj0EAwIw\n"
+    "PzEUMBIGA1UECgwLRXhhbXBsZSBPcmcxDTALBgNVBAsMBFN5bmMxGDAWBgNVBAMM\n"
+    "D0V4YW1wbGUgVGVzdCBDQTAeFw0yNjEwMTkxMjM5MTFaFw0zNjEwMTYxMjM5MTFa\n"
+    "MD8xFDASBgNVBAoMC0V4YW1wbGUgT3JnMQ0wCwYDVQQLDARTeW5jMRgwFgYDVQQD\n"
+    "DA9FeGFtcGxlIFRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAR3kI8C\n"
+    "HryAZJJdJW+U9V2kgmCjtsS4V0J3tWSwaDsF1XTmqsymzKOnjraHG7G4Pls05udH\n"
+    "KSq1qvjhSA17Dr7Io1MwUTAdBgNVHQ4EFgQUpifpEBFatsoKG5E8VwcqbInj4FMw\n"
+    "HwYDVR0jBBgwFoAUpifpEBFatsoKG5E8VwcqbInj4FMwDwYDVR0TAQH/BAUwAwEB\n"
+    "/zAKBggqhkjOPQQDAgNIADBFAiEApYxuc+5ZA8ZtwHe1lDKV6yhNHgnIdKNT2SSq\n"
+    "YB0vjw8CIH6huGd+3FGvnKy3+kuMB7JxLPHcE1xva9tSZaGNLJO/\n"
+    "-----END CERTIFICATE-----\n";
+
+static void test_roots(void)
+{
+    AfvArena a;
+    AfvExtraRoots er;
+    char two[2048], sha[65];
+    afv_arena_init(&a, arena_mem, sizeof(arena_mem));
+    CHECK(afv_host_is_ankiweb("sync.ankiweb.net") && afv_host_is_ankiweb("ankiweb.net") &&
+          afv_host_is_ankiweb("SYNC.AnkiWeb.NET") && afv_host_is_ankiweb("sync.ankiweb.net.") &&
+          afv_host_is_ankiweb("a.b.ankiweb.net"));
+    CHECK(!afv_host_is_ankiweb("ankiweb.net.example.org") && !afv_host_is_ankiweb("myankiweb.net") &&
+          !afv_host_is_ankiweb("anki.example.org") && !afv_host_is_ankiweb("localhost"));
+    CHECK(afv_roots_info(test_ca, sizeof(test_ca) - 1, &a, &er) == 0);
+    CHECK(er.present == 1 && er.certs == 1);
+    CHECK(!strcmp(er.subject, "O=Example Org, OU=Sync, CN=Example Test CA"));
+    CHECK(!strcmp(er.fingerprint, "20:FD:04:0B:5F:5E:2C:47:7E:2A:F7:F6:90:94:BE:CA:B6:9C:90:BC:07:19:76:B8:15:6D:F6:83:A0:96:7D:1D"));
+    afv_roots_sha256_hex(test_ca, sizeof(test_ca) - 1, sha);
+    CHECK(!strcmp(er.file_sha256, sha) && strlen(sha) == 64);
+    snprintf(two, sizeof(two), "%s%s", test_ca, test_ca);
+    CHECK(afv_roots_info(two, strlen(two), &a, &er) == 0 && er.certs == 2 && strcmp(er.file_sha256, sha));
+    CHECK(afv_roots_info("not a pem", 9, &a, &er) == 0 && !er.present && !er.certs);
+    {
+        /* a damaged body: no crash, nothing read past it */
+        char bad[sizeof(test_ca)];
+        memcpy(bad, test_ca, sizeof(test_ca));
+        memset(bad + 40, '!', 20);
+        CHECK(afv_roots_info(bad, sizeof(bad) - 1, &a, &er) == 0 && !er.present && er.certs == 1);
+        memcpy(bad, test_ca, sizeof(test_ca));
+        bad[100] = 'A';
+        bad[101] = 'A';
+        CHECK(afv_roots_info(bad, sizeof(bad) - 1, &a, &er) == 0); /* (a valid base64, a wrong DER: walked safely) */
+    }
+}
+
 int main(void)
 {
     snprintf(tmpdir, sizeof(tmpdir), "%s/afv-unit-%d", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", (int)getpid());
@@ -608,6 +660,7 @@ int main(void)
     test_json();
     test_old_rule();
     test_inbox();
+    test_roots();
     rm_rf(tmpdir);
     printf("unit: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

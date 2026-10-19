@@ -1,4 +1,4 @@
-/* rsl_driver: a small C program on the bridge's C ABI (include/afv_rslib.h), the "device" in
+/* rsl_driver: a small C program on the bridge's C ABI (include/afv_rslib.h, ABI 2), the "device" in
  * engine/rslib's host tests and the C side of the Vita link (vita_main.c calls run_driver).
  *
  *   rsl_driver [OPTIONS] COMMAND [ARGS]
@@ -9,16 +9,24 @@
  *     --no-builtin-roots  trust only --ca
  *     --hkey-file F       where login stores the host key (default COL.hkey), mode 0600
  *     --cancel-after N    cancel at the Nth progress callback (the interrupted-sync tests)
- *     --cancel-kind K     count only callbacks of that kind (1 normal, 2 full, 3 media)
+ *     --cancel-kind K     count only callbacks of that kind (1 normal, 2 full, 3 media, 4 step)
  *     --metrics           print the call's memory figures (stderr, one JSON line)
  *     --soft-heap MIB     SQLite's soft heap limit (it then frees cached pages to stay under it)
  *     --cache-kib K       the collection's SQLite page cache (rslib's own: 40 MiB)
- *   Commands: login USER (password from $RSL_PASSWORD) | sync [--media] | full-upload [--media]
- *     | full-download [--media] | media-sync | add-note NOTETYPE DECK GUID|- [--skip-dup]
- *     [--tags T] FIELD... | add-media FILE [NAME] | counts | open
+ *   Commands:
+ *     login USER (password from $RSL_PASSWORD) | sync [--media] | full-upload [--media]
+ *     | full-download [--media] | media-sync | counts | open | abi
+ *     | add-note NOTETYPE|- DECK GUID|- [--skip-dup] [--tags T] [--ntid ID] [--created SECS] FIELD...
+ *     | add-media FILE [NAME]
+ *     | notetype-find ID NAME|-   (ID 0: by name only)       | notetype-get ID
+ *     | notetypes                                             | notetype-add FILE.json
+ *     | notes NTID [--stop-after N] [--out FILE]  (NTID 0: every note type; prints the count and an
+ *       FNV-1a 64 digest of the lines "id<TAB>guid<TAB>flds<LF>"; --out writes those lines)
+ *     | media-status NAME FILE | media-sha1 NAME | col-info | reenter
  *
  * It prints results as JSON on stdout. It never prints the password or the host key; the tests
- * grep its output and the server log for both. */
+ * grep its output and the server log for both. Exit status: 0, 1 (an error), 2 (usage), 3 (a full
+ * sync is required), 4 (cancelled), 5 (auth), 6 (TLS), 7 (not found), 8 (state). */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -31,7 +39,6 @@
 #include <unistd.h>
 #ifndef __vita__
 #include <dlfcn.h>
-#include <sys/resource.h>
 #endif
 
 #include "afv_rslib.h"
@@ -50,11 +57,19 @@ static long g_soft_heap_mib = 0;
 static long g_cache_kib = 0;
 static int g_calls = 0;
 static rsl_progress g_last;
+static char g_steps[32]; /* the steps the progress named, in order: "1,2" */
 
 static int on_progress(void *user, const rsl_progress *p)
 {
     (void)user;
-    g_last = *p;
+    if (p->kind == RSL_PROGRESS_FULL || p->kind == RSL_PROGRESS_MEDIA || p->kind == RSL_PROGRESS_NORMAL)
+        g_last = *p;
+    if (p->kind == RSL_PROGRESS_STEP) {
+        size_t n = strlen(g_steps);
+        if (n + 4 < sizeof g_steps)
+            snprintf(g_steps + n, sizeof g_steps - n, "%s%d", n ? "," : "", p->stage);
+        fprintf(stderr, "rsl_driver: step %d\n", p->stage);
+    }
     if (g_cancel_kind && p->kind != g_cancel_kind)
         return 0;
     g_calls++;
@@ -120,18 +135,58 @@ static void mem_read(struct mem_mark *m)
 }
 
 /* ---- helpers ---- */
+
+/* s as a JSON string's contents (UTF-8 kept; quotes, backslashes and control characters escaped) */
+static void json_str(FILE *f, const char *s, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '"' || c == '\\')
+            fprintf(f, "\\%c", c);
+        else if (c < 0x20)
+            fprintf(f, "\\u%04x", c);
+        else
+            fputc(c, f);
+    }
+}
+
+/* field names joined by 0x1F as a JSON array */
+static void json_names(FILE *f, const char *joined)
+{
+    fputc('[', f);
+    for (const char *p = joined; *joined;) { /* an empty string: no names */
+        const char *e = strchr(p, 0x1f);
+        size_t n = e ? (size_t)(e - p) : strlen(p);
+        fprintf(f, "%s\"", p == joined ? "" : ",");
+        json_str(f, p, n);
+        fputc('"', f);
+        if (!e)
+            break;
+        p = e + 1;
+    }
+    fputc(']', f);
+}
+
+static int exit_for(int rc)
+{
+    switch (rc) {
+    case RSL_E_CANCELLED: return 4;
+    case RSL_E_AUTH: return 5;
+    case RSL_E_TLS: return 6;
+    case RSL_E_NOT_FOUND: return 7;
+    case RSL_E_STATE: return 8;
+    default: return 1;
+    }
+}
+
 static int die_ctx(rsl_ctx *ctx, const char *what, int rc)
 {
     char msg[1024];
     rsl_last_error(ctx, msg, sizeof msg);
     printf("{\"op\":\"%s\",\"rc\":%d,\"error\":\"", what, rc);
-    for (const char *p = msg; *p; p++) {
-        if (*p == '"' || *p == '\\')
-            putchar('\\');
-        putchar(*p == '\n' ? ' ' : *p);
-    }
+    json_str(stdout, msg, strlen(msg));
     printf("\"}\n");
-    return rc == RSL_E_CANCELLED ? 4 : rc == RSL_E_AUTH ? 5 : rc == RSL_E_TLS ? 6 : 1;
+    return exit_for(rc);
 }
 
 static char *read_file(const char *path, size_t *len)
@@ -139,9 +194,15 @@ static char *read_file(const char *path, size_t *len)
     FILE *f = fopen(path, "rb");
     if (!f)
         return NULL;
-    fseek(f, 0, SEEK_END);
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return NULL;
+    }
     long n = ftell(f);
-    fseek(f, 0, SEEK_SET);
+    if (n < 0 || fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return NULL;
+    }
     char *buf = malloc((size_t)n + 1);
     if (!buf || fread(buf, 1, (size_t)n, f) != (size_t)n) {
         fclose(f);
@@ -206,6 +267,66 @@ static double now_s(void)
     return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 }
 
+/* ---- foreach callbacks ---- */
+
+struct nt_list {
+    int count;
+};
+
+static int on_notetype(void *u, int64_t id, const char *name, const char *field_names)
+{
+    struct nt_list *l = u;
+    printf("%s{\"id\":%lld,\"name\":\"", l->count ? "," : "", (long long)id);
+    json_str(stdout, name, strlen(name));
+    printf("\",\"fields\":");
+    json_names(stdout, field_names);
+    printf("}");
+    l->count++;
+    return 0;
+}
+
+struct note_walk {
+    uint64_t count, hash;
+    long stop_after;
+    FILE *out;
+    rsl_ctx *ctx;
+    int reenter_rc;
+};
+
+static void fnv(uint64_t *h, const void *p, size_t n)
+{
+    const unsigned char *b = p;
+    for (size_t i = 0; i < n; i++) {
+        *h ^= b[i];
+        *h *= 0x100000001b3ull;
+    }
+}
+
+static int on_note(void *u, int64_t id, const char *guid, const char *flds, size_t flds_len)
+{
+    struct note_walk *w = u;
+    char num[32];
+    int n = snprintf(num, sizeof num, "%lld\t", (long long)id);
+    fnv(&w->hash, num, (size_t)n);
+    fnv(&w->hash, guid, strlen(guid));
+    fnv(&w->hash, "\t", 1);
+    fnv(&w->hash, flds, flds_len);
+    fnv(&w->hash, "\n", 1);
+    if (w->out) {
+        fwrite(num, 1, (size_t)n, w->out);
+        fprintf(w->out, "%s\t", guid);
+        fwrite(flds, 1, flds_len, w->out);
+        fputc('\n', w->out);
+    }
+    w->count++;
+    if (w->ctx) { /* reenter: a call from inside a callback must be refused, not run */
+        rsl_counts c;
+        w->reenter_rc = rsl_get_counts(w->ctx, &c);
+        return 1;
+    }
+    return w->stop_after > 0 && (long)w->count >= w->stop_after;
+}
+
 int run_driver(int argc, char **argv)
 {
     int i = 1;
@@ -241,6 +362,11 @@ int run_driver(int argc, char **argv)
         return 2;
     }
     const char *cmd = argv[i++];
+    if (!strcmp(cmd, "abi")) {
+        printf("{\"op\":\"abi\",\"rc\":0,\"abi\":%d,\"header_abi\":%d,\"version\":\"%s\"}\n", rsl_abi_version(),
+               RSL_ABI_VERSION, rsl_version());
+        return rsl_abi_version() == RSL_ABI_VERSION ? 0 : 1;
+    }
     static char hkey_path[1024], dir[1024], media[1100], mdb[1100];
     if (!g_hkey_file) {
         snprintf(hkey_path, sizeof hkey_path, "%s.hkey", g_col);
@@ -261,7 +387,9 @@ int run_driver(int argc, char **argv)
     char err[512];
     rsl_ctx *ctx = rsl_new(&cfg, err, sizeof err);
     if (!ctx) {
-        printf("{\"op\":\"new\",\"rc\":-1,\"error\":\"%s\"}\n", err);
+        printf("{\"op\":\"new\",\"rc\":-1,\"error\":\"");
+        json_str(stdout, err, strlen(err));
+        printf("\"}\n");
         return 1;
     }
     int rc = rsl_open(ctx, g_col, media, mdb);
@@ -273,15 +401,20 @@ int run_driver(int argc, char **argv)
     int status = 0;
     char hkey[256] = "";
     rsl_auth auth = {g_endpoint, hkey};
-    int needs_auth = strcmp(cmd, "login") && strcmp(cmd, "add-note") && strcmp(cmd, "add-media") &&
-                     strcmp(cmd, "counts") && strcmp(cmd, "open");
+    static const char *const no_auth[] = {"login", "add-note", "add-media", "counts", "open", "notetype-find",
+                                          "notetype-get", "notetypes", "notetype-add", "notes", "media-status",
+                                          "media-sha1", "col-info", "reenter", NULL};
+    int needs_auth = 1;
+    for (const char *const *c = no_auth; *c; c++)
+        if (!strcmp(cmd, *c))
+            needs_auth = 0;
     if (needs_auth) {
         if (!g_endpoint) {
             fprintf(stderr, "rsl_driver: --endpoint is required\n");
             return 2;
         }
         if (load_hkey(hkey, sizeof hkey) != 0) {
-            printf("{\"op\":\"%s\",\"rc\":-3,\"error\":\"not signed in (no %s)\"}\n", cmd, g_hkey_file);
+            printf("{\"op\":\"%s\",\"rc\":-3,\"error\":\"not signed in (no host key file)\"}\n", cmd);
             return 5;
         }
     }
@@ -308,8 +441,10 @@ int run_driver(int argc, char **argv)
         if (rc)
             status = die_ctx(ctx, "sync", rc);
         else {
-            printf("{\"op\":\"sync\",\"rc\":0,\"required\":%d,\"upload_ok\":%d,\"download_ok\":%d,\"new_endpoint\":\"%s\"}\n",
-                   out.required, out.upload_ok, out.download_ok, out.new_endpoint);
+            printf("{\"op\":\"sync\",\"rc\":0,\"required\":%d,\"upload_ok\":%d,\"download_ok\":%d,\"new_endpoint\":\"",
+                   out.required, out.upload_ok, out.download_ok);
+            json_str(stdout, out.new_endpoint, strlen(out.new_endpoint));
+            printf("\",\"steps\":\"%s\"}\n", g_steps);
             if (out.required == RSL_SYNC_FULL_REQUIRED)
                 status = 3; /* as refclient.py: a full sync is needed */
         }
@@ -320,7 +455,8 @@ int run_driver(int argc, char **argv)
         if (rc)
             status = die_ctx(ctx, cmd, rc);
         else
-            printf("{\"op\":\"%s\",\"rc\":0,\"bytes\":%llu}\n", cmd, (unsigned long long)g_last.total);
+            printf("{\"op\":\"%s\",\"rc\":0,\"bytes\":%llu,\"steps\":\"%s\"}\n", cmd, (unsigned long long)g_last.total,
+                   g_steps);
     } else if (!strcmp(cmd, "media-sync")) {
         rc = rsl_media_sync(ctx, &auth, on_progress, NULL);
         if (rc)
@@ -330,12 +466,14 @@ int run_driver(int argc, char **argv)
                    g_last.media_downloaded, g_last.media_uploaded, g_last.media_removed);
     } else if (!strcmp(cmd, "add-note")) {
         if (argc - i < 3) {
-            fprintf(stderr, "rsl_driver: add-note NOTETYPE DECK GUID|- [--skip-dup] [--tags T] FIELD...\n");
+            fprintf(stderr, "rsl_driver: add-note NOTETYPE|- DECK GUID|- [--skip-dup] [--tags T] [--ntid ID] "
+                            "[--created SECS] FIELD...\n");
             return 2;
         }
         rsl_note n;
         memset(&n, 0, sizeof n);
-        n.notetype = argv[i++];
+        n.notetype = strcmp(argv[i], "-") ? argv[i] : NULL;
+        i++;
         n.deck = argv[i++];
         n.guid = strcmp(argv[i], "-") ? argv[i] : NULL;
         i++;
@@ -346,6 +484,10 @@ int run_driver(int argc, char **argv)
                 flags |= RSL_ADD_SKIP_FIRST_FIELD_DUPLICATE;
             else if (!strcmp(argv[i], "--tags") && i + 1 < argc)
                 n.tags = argv[++i];
+            else if (!strcmp(argv[i], "--ntid") && i + 1 < argc)
+                n.notetype_id = strtoll(argv[++i], NULL, 10);
+            else if (!strcmp(argv[i], "--created") && i + 1 < argc)
+                n.created = strtoll(argv[++i], NULL, 10);
             else if (n.field_count < MAX_FIELDS)
                 fields[n.field_count++] = argv[i];
         }
@@ -374,8 +516,11 @@ int run_driver(int argc, char **argv)
         free(data);
         if (rc)
             status = die_ctx(ctx, cmd, rc);
-        else
-            printf("{\"op\":\"add-media\",\"rc\":0,\"name\":\"%s\",\"bytes\":%zu}\n", final_name, len);
+        else {
+            printf("{\"op\":\"add-media\",\"rc\":0,\"name\":\"");
+            json_str(stdout, final_name, strlen(final_name));
+            printf("\",\"bytes\":%zu}\n", len);
+        }
     } else if (!strcmp(cmd, "counts") || !strcmp(cmd, "open")) {
         rsl_counts c;
         rc = rsl_get_counts(ctx, &c);
@@ -386,6 +531,139 @@ int run_driver(int argc, char **argv)
                    "\"decks\":%lld,\"notetypes\":%lld}\n",
                    (long long)c.notes, (long long)c.cards, (long long)c.revlog, (long long)c.graves,
                    (long long)c.decks, (long long)c.notetypes);
+    } else if (!strcmp(cmd, "notetype-find")) {
+        if (argc - i < 2) {
+            fprintf(stderr, "rsl_driver: notetype-find ID NAME|-\n");
+            return 2;
+        }
+        int64_t id = 0;
+        uint32_t count = 0;
+        char names[4096];
+        rc = rsl_notetype_find(ctx, strtoll(argv[i], NULL, 10), strcmp(argv[i + 1], "-") ? argv[i + 1] : NULL, &id,
+                               names, sizeof names, &count);
+        if (rc)
+            status = die_ctx(ctx, cmd, rc);
+        else {
+            printf("{\"op\":\"notetype-find\",\"rc\":0,\"id\":%lld,\"field_count\":%u,\"fields\":", (long long)id, count);
+            json_names(stdout, names);
+            printf("}\n");
+        }
+    } else if (!strcmp(cmd, "notetype-get")) {
+        if (i >= argc) {
+            fprintf(stderr, "rsl_driver: notetype-get ID\n");
+            return 2;
+        }
+        rsl_notetype_info nt;
+        memset(&nt, 0, sizeof nt);
+        rc = rsl_notetype_get(ctx, strtoll(argv[i], NULL, 10), &nt);
+        if (rc)
+            status = die_ctx(ctx, cmd, rc);
+        else
+            printf("{\"op\":\"notetype-get\",\"rc\":0,\"id\":%lld,\"kind\":%d,\"field_count\":%u,\"template_count\":%u,"
+                   "\"sort_field\":%u,\"mtime\":%lld,\"usn\":%d}\n",
+                   (long long)nt.id, nt.kind, nt.field_count, nt.template_count, nt.sort_field, (long long)nt.mtime_secs,
+                   nt.usn);
+    } else if (!strcmp(cmd, "notetypes")) {
+        struct nt_list l = {0};
+        printf("{\"op\":\"notetypes\",\"notetypes\":[");
+        rc = rsl_notetypes_foreach(ctx, on_notetype, &l);
+        printf("],\"rc\":%d,\"count\":%d}\n", rc, l.count);
+        if (rc)
+            status = exit_for(rc);
+    } else if (!strcmp(cmd, "notetype-add")) {
+        if (i >= argc) {
+            fprintf(stderr, "rsl_driver: notetype-add FILE.json\n");
+            return 2;
+        }
+        size_t len;
+        char *json = read_file(argv[i], &len);
+        if (!json) {
+            fprintf(stderr, "rsl_driver: cannot read %s\n", argv[i]);
+            return 2;
+        }
+        int64_t id = 0;
+        rc = rsl_notetype_add_schema11(ctx, json, len, &id);
+        free(json);
+        if (rc)
+            status = die_ctx(ctx, cmd, rc);
+        else
+            printf("{\"op\":\"notetype-add\",\"rc\":0,\"id\":%lld}\n", (long long)id);
+    } else if (!strcmp(cmd, "notes") || !strcmp(cmd, "reenter")) {
+        struct note_walk w = {0, 0xcbf29ce484222325ull, 0, NULL, NULL, 0};
+        int64_t ntid = i < argc ? strtoll(argv[i++], NULL, 10) : 0;
+        for (; i < argc; i++) {
+            if (!strcmp(argv[i], "--stop-after") && i + 1 < argc)
+                w.stop_after = atol(argv[++i]);
+            else if (!strcmp(argv[i], "--out") && i + 1 < argc) {
+                w.out = fopen(argv[++i], "wb");
+                if (!w.out) {
+                    fprintf(stderr, "rsl_driver: cannot write %s\n", argv[i]);
+                    return 2;
+                }
+            }
+        }
+        if (!strcmp(cmd, "reenter"))
+            w.ctx = ctx;
+        rc = rsl_notes_foreach(ctx, ntid, on_note, &w);
+        if (w.out)
+            fclose(w.out);
+        if (!strcmp(cmd, "reenter")) {
+            /* the walk stops at its first note (RSL_E_CANCELLED); the call made inside it got RSL_E_STATE */
+            printf("{\"op\":\"reenter\",\"rc\":%d,\"inner_rc\":%d,\"notes\":%llu}\n", rc, w.reenter_rc,
+                   (unsigned long long)w.count);
+            status = (rc == RSL_E_CANCELLED && w.reenter_rc == RSL_E_STATE) ? 0 : 1;
+        } else {
+            char msg[256] = "";
+            if (rc)
+                rsl_last_error(ctx, msg, sizeof msg);
+            printf("{\"op\":\"notes\",\"rc\":%d,\"count\":%llu,\"digest\":\"%016llx\",\"error\":\"", rc,
+                   (unsigned long long)w.count, (unsigned long long)w.hash);
+            json_str(stdout, msg, strlen(msg));
+            printf("\"}\n");
+            if (rc)
+                status = exit_for(rc);
+        }
+    } else if (!strcmp(cmd, "media-status")) {
+        if (argc - i < 2) {
+            fprintf(stderr, "rsl_driver: media-status NAME FILE\n");
+            return 2;
+        }
+        size_t len;
+        char *data = read_file(argv[i + 1], &len);
+        if (!data) {
+            fprintf(stderr, "rsl_driver: cannot read %s\n", argv[i + 1]);
+            return 2;
+        }
+        int32_t state = -1;
+        rc = rsl_media_status(ctx, argv[i], data, len, &state);
+        free(data);
+        if (rc)
+            status = die_ctx(ctx, cmd, rc);
+        else
+            printf("{\"op\":\"media-status\",\"rc\":0,\"state\":%d}\n", state);
+    } else if (!strcmp(cmd, "media-sha1")) {
+        if (i >= argc) {
+            fprintf(stderr, "rsl_driver: media-sha1 NAME\n");
+            return 2;
+        }
+        uint8_t sha1[20];
+        int32_t present = -1;
+        rc = rsl_media_sha1(ctx, argv[i], sha1, &present);
+        if (rc)
+            status = die_ctx(ctx, cmd, rc);
+        else {
+            printf("{\"op\":\"media-sha1\",\"rc\":0,\"present\":%d,\"sha1\":\"", present);
+            for (int k = 0; present == 1 && k < 20; k++)
+                printf("%02x", sha1[k]);
+            printf("\"}\n");
+        }
+    } else if (!strcmp(cmd, "col-info")) {
+        int64_t mod_ms = 0, usn = 0;
+        rc = rsl_collection_info(ctx, &mod_ms, &usn);
+        if (rc)
+            status = die_ctx(ctx, cmd, rc);
+        else
+            printf("{\"op\":\"col-info\",\"rc\":0,\"mod\":%lld,\"usn\":%lld}\n", (long long)mod_ms, (long long)usn);
     } else {
         fprintf(stderr, "rsl_driver: unknown command %s\n", cmd);
         status = 2;

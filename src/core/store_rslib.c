@@ -142,6 +142,14 @@ static int remove_media(void *ud, const char *name)
     return s->fs->remove(s->fs->ud, p) ? AFV_E_SYNC_LOCAL : 0;
 }
 
+static int media_registered(void *ud, const char *name)
+{
+    AfvStoreRslib *s = (AfvStoreRslib *)ud;
+    int32_t reg = 1;
+    int rc = rsl_media_registered(s->ctx, name, &reg);
+    return rc != RSL_OK ? map(rc) : reg != 0;
+}
+
 void afv_store_rslib(AfvStoreRslib *s, AfvStore *store, rsl_ctx *ctx, const AfvFs *fs, const char *media_dir)
 {
     s->ctx = ctx;
@@ -156,4 +164,5 @@ void afv_store_rslib(AfvStoreRslib *s, AfvStore *store, rsl_ctx *ctx, const AfvF
     store->media_status = media_status;
     store->add_media = add_media;
     store->remove_media = remove_media;
+    store->media_registered = media_registered;
 }

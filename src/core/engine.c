@@ -1,6 +1,7 @@
 #include "engine.h"
 
 #include <pthread.h>
+#include <stdlib.h>
 
 #include <string.h>
 
@@ -392,7 +393,7 @@ static const char *sentence(int rsl)
     case RSL_E_CLIENT_TOO_OLD: return "The server wants a newer client.";
     case RSL_E_CLOCK: return "The Vita's clock is too far off: set the date and time in Settings.";
     case RSL_E_SANITY: return "The Vita's and the server's collections disagree: the next sync must be a full one.";
-    case RSL_E_TOO_LARGE: return "The collection is over the server's size limit.";
+    case RSL_E_TOO_LARGE: return "Too large: the collection is over the server's limit, or a reply or a media file is over what the Vita can hold.";
     case RSL_E_CANCELLED: return "Stopped.";
     case RSL_E_DB: return "The Vita's collection could not be read (damaged?).";
     case RSL_E_IO: return "The memory card could not be read or written (full?).";
@@ -589,6 +590,20 @@ static int sign_in(AfvArena *a, const char *endpoint, const char *user, const ch
 
 /* ---------------- one sync ---------------- */
 
+/* The inbox step's progress, a note at a time (audit-afv-deep F8). */
+typedef struct {
+    const AfvSyncUi *ui;
+    int total;
+} InboxProg;
+
+static void inbox_progress(void *ud, int done)
+{
+    InboxProg *ip = (InboxProg *)ud;
+    if (ip->ui && ip->ui->progress)
+        ip->ui->progress(ip->ui->ud, AFV_SYNC_STAGE_INBOX, (uint64_t)done,
+                         (uint64_t)(done > ip->total ? done : ip->total));
+}
+
 /* The sentence for an inbox step that stopped on a problem that is not a note's (audit-afv-deep F4). */
 static void inbox_sentence(int rc, char *msg, size_t cap)
 {
@@ -634,6 +649,7 @@ static int sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r
     rsl_sync_out out;
     Prog pr = {ui, AFV_SYNC_STAGE_SYNC};
     int rc, rr = RSL_OK, synced = 0, opened = 0, pending = 0, uploaded = 0;
+    InboxProg iprog;
     int64_t mod_before = 0, usn_before = 0;
     int64_t last_sync, col_mod = 0, col_usn = 0;
     memset(r, 0, sizeof(*r));
@@ -650,6 +666,10 @@ static int sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r
     env.log = log_cb;
     env.stopped = stop_check;
     env.stop_ud = (void *)ui;
+    iprog.ui = ui;
+    iprog.total = 0;
+    env.progress = inbox_progress;
+    env.progress_ud = &iprog;
     if (afv_arena_free(a) < ARENA_BYTES) {
         afv_snprintf(r->message, sizeof(r->message), "Not enough memory to sync.");
         return r->rc = AFV_E_OOM;
@@ -700,23 +720,20 @@ static int sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r
     memset(&out, 0, sizeof(out));
     rsl_collection_info(ctx, &mod_before, &usn_before);
     rr = rsl_sync(ctx, &auth, mode == AFV_SYNC_NORMAL ? RSL_SYNC_MEDIA : 0, &out, on_progress, &pr);
-    if (rr == RSL_OK && out.new_endpoint[0] && afv_endpoint_lower(out.new_endpoint, out.new_endpoint, sizeof(out.new_endpoint))) {
-        out.new_endpoint[0] = '\0'; /* (not an address of the app's grammar: the old one stays) */
-        elog("account: the server's new address is not one the app takes: the old one stays");
-    }
-    if (rr == RSL_OK && out.new_endpoint[0]) { /* the server moved the account: kept */
-        char nh[AFV_ENDPOINT_MAX];
-        afv_endpoint_host(out.new_endpoint, nh, sizeof(nh));
-        if (acc.roots_sha256[0] && strcmp(nh, acc.roots_host)) { /* (the pin is for one host only) */
-            acc.roots_sha256[0] = acc.roots_host[0] = '\0';
-            elog("account: the account moved to another host: its extra certificate is no longer trusted");
+    if (rr == RSL_OK && out.new_endpoint[0]) { /* the server moved the account (account.c: the grammar, the pin) */
+        int had_pin = acc.roots_sha256[0] != '\0';
+        int moved = afv_account_follow(&acc, out.new_endpoint);
+        if (moved < 0) {
+            elog("account: the server's new address is not one the app takes: the old one stays");
+        } else if (moved) {
+            auth.endpoint = acc.endpoint;
+            if (had_pin && !acc.roots_sha256[0])
+                elog("account: the account moved to another host: its extra certificate is no longer trusted");
+            if (account_write(&acc))
+                elog("account: the new endpoint could not be saved");
+            else
+                elog("account: the server moved the account to a new endpoint");
         }
-        afv_snprintf(acc.endpoint, sizeof(acc.endpoint), "%s", out.new_endpoint);
-        auth.endpoint = acc.endpoint;
-        if (account_write(&acc))
-            elog("account: the new endpoint could not be saved");
-        else
-            elog("account: the server moved the account to a new endpoint");
     }
     if (rr != RSL_OK) {
         rc = map_rc(rr);
@@ -744,8 +761,9 @@ static int sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r
                  * first, and the upload sends it. upload_ok above is the server's answer for the
                  * collection as it was before the inbox, so the inbox never makes an upload possible
                  * that was not (an empty Vita over the server's collection stays refused). */
+                afv_inbox_pending(&env, a, &iprog.total, NULL);
                 if (ui && ui->progress)
-                    ui->progress(ui->ud, AFV_SYNC_STAGE_INBOX, 0, 0);
+                    ui->progress(ui->ud, AFV_SYNC_STAGE_INBOX, 0, (uint64_t)iprog.total);
                 if ((rc = afv_inbox_add(&env, a, &k))) {
                     inbox_sentence(rc, r->message, sizeof(r->message));
                     goto done;
@@ -784,8 +802,9 @@ static int sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r
      * normal sync sends what it changed (col.mod moved). */
     if (synced && !uploaded) { /* (a chosen upload took the inbox before it, and sent it) */
         int64_t mod1 = 0;
+        afv_inbox_pending(&env, a, &iprog.total, NULL);
         if (ui && ui->progress)
-            ui->progress(ui->ud, AFV_SYNC_STAGE_INBOX, 0, 0);
+            ui->progress(ui->ud, AFV_SYNC_STAGE_INBOX, 0, (uint64_t)iprog.total);
         if ((rr = rsl_collection_info(ctx, &col_mod, &col_usn)) != RSL_OK) {
             rc = map_rc(rr);
             goto bridge_error;
@@ -1041,6 +1060,73 @@ static int self_index(AfvArena *a, char *line, size_t cap)
     return 0;
 }
 
+/* TLS: the bridge's probe (a handshake and the certificate's checks, no request) of host[:port]. */
+static int self_tls(AfvArena *a, const char *tls_host, char *line, size_t cap)
+{
+    char host[AFV_ENDPOINT_MAX];
+    const char *colon;
+    long port = 443;
+    rsl_tls_probe_out out;
+    rsl_ctx *ctx;
+    int rr;
+    if (!tls_host || !tls_host[0])
+        tls_host = "sync.ankiweb.net";
+    colon = strrchr(tls_host, ':');
+    if (colon && !strchr(colon, ']')) {
+        port = strtol(colon + 1, NULL, 10);
+        afv_snprintf(host, sizeof(host), "%.*s", (int)(colon - tls_host), tls_host);
+    } else {
+        afv_snprintf(host, sizeof(host), "%s", tls_host);
+    }
+    {
+        AfvAccount acc;
+        char ep[AFV_ENDPOINT_MAX];
+        const char *pem = NULL;
+        size_t pem_len = 0;
+        ctx = NULL;
+        if (port >= 1 && port <= 65535 && afv_account_read(P.fs, P.root, &acc) == 0 && acc.roots_sha256[0] &&
+            afv_snprintf(ep, sizeof(ep), "https://%s:%ld/", host, port) > 0)
+            roots_for(a, ep, acc.roots_sha256, acc.roots_host, &pem, &pem_len); /* (the pin, for its host only) */
+        afv_account_wipe(&acc);
+        if (port >= 1 && port <= 65535)
+            ctx = bridge_new(pem, pem_len, host);
+    }
+    if (!ctx) {
+        afv_snprintf(line, cap, "TLS: the probe could not start.");
+        return AFV_E_TLS;
+    }
+    memset(&out, 0, sizeof(out));
+    rr = rsl_tls_probe(ctx, host, (uint16_t)port, &out);
+    rsl_free(ctx);
+    if (rr != RSL_OK) {
+        afv_snprintf(line, cap, "TLS: %s: %s", host, sentence(rr));
+        return map_rc(rr);
+    }
+    afv_snprintf(line, cap, "TLS: %s: TLS 1.%d, the certificate checks out (valid until %lld, the Vita's clock %lld).",
+                 host, out.tls_version == 0x0304 ? 3 : 2, (long long)out.not_after, (long long)out.now);
+    return 0;
+}
+
+/* ROOTS: the bundled roots' count and their pin (SHA-256), as the bridge compiled them in. */
+static int self_roots(char *line, size_t cap)
+{
+    uint32_t count = 0;
+    uint8_t sha[32];
+    char hex[17];
+    static const char digits[] = "0123456789abcdef";
+    if (rsl_builtin_roots(&count, sha) != RSL_OK) {
+        afv_snprintf(line, cap, "Roots: the bundled roots could not be read.");
+        return AFV_E_TLS;
+    }
+    for (int i = 0; i < 8; i++) {
+        hex[2 * i] = digits[sha[i] >> 4];
+        hex[2 * i + 1] = digits[sha[i] & 15];
+    }
+    hex[16] = '\0';
+    afv_snprintf(line, cap, "Roots: %u bundled roots, pin %s.", (unsigned)count, hex);
+    return 0;
+}
+
 int afv_sync_self_test(AfvArena *a, int step, const char *tls_host, const AfvSyncUi *ui, char *line, size_t cap)
 {
     int rc;
@@ -1056,11 +1142,8 @@ int afv_sync_self_test(AfvArena *a, int step, const char *tls_host, const AfvSyn
     case AFV_SELF_COLLECTION: rc = self_collection(line, cap); break;
     case AFV_SELF_INBOX: rc = self_inbox(a, line, cap); break;
     case AFV_SELF_INDEX: rc = self_index(a, line, cap); break;
-    case AFV_SELF_TLS:
-    case AFV_SELF_ROOTS:
-        afv_snprintf(line, cap, "%s: not in this build yet (the bridge's probe).", step == AFV_SELF_TLS ? "TLS" : "Roots");
-        rc = AFV_E_NO_ENGINE;
-        break;
+    case AFV_SELF_TLS: rc = self_tls(a, tls_host, line, cap); break;
+    case AFV_SELF_ROOTS: rc = self_roots(line, cap); break;
     default: rc = AFV_E_SYNC_LOCAL; break;
     }
     elog("self check: step %d %s", step, rc ? "failed" : "passed"); /* (no step names a user, a key or card text) */

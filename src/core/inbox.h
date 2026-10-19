@@ -47,6 +47,8 @@ typedef struct {
     void *log_ud;
     int (*stopped)(void *ud);
     void *stop_ud;
+    void (*progress)(void *ud, int done); /* after each note's result (may be NULL) */
+    void *progress_ud;
 } AfvInboxEnv;
 
 /* Every client's inbox into the collection, results to the outbox. 0, or < 0 (a store or file
@@ -76,8 +78,8 @@ int afv_inbox_dry_run(const AfvInboxEnv *env, AfvArena *a, AfvInboxDry *out);
  * bytes are of a later version of the interface (left in place) when they pass the malformed rules that
  * hold for every version (UTF-8, depth, a NUL, a key twice, a lone surrogate) and their top-level "v" is
  * 2 or more. 1 later, 0 not (pending, or rejected), AFV_E_OOM. The arena needs afv_inbox_later_arena(n)
- * bytes free: for n up to AFV_INBOX_JSON_MAX, 64 KiB, at most 3 * 64 KiB + 16 Ki key records
- * (24 B each on the host, 12 B on the Vita) + 1 KiB. */
+ * bytes free (for n up to AFV_INBOX_JSON_MAX, 64 KiB: under 1.6 MiB on the host, 1.4 MiB on the Vita,
+ * for a file of nothing but keys; a note of a few keys takes about 2 * n). */
 int afv_inbox_file_later(AfvArena *a, const char *json, size_t n);
 size_t afv_inbox_later_arena(size_t n);
 /* The interface's GUID of a note without one: base91 (Anki's alphabet), most significant digit

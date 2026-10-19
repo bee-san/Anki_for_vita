@@ -215,6 +215,33 @@ static void say(void (*log)(void *, const char *), void *ud, const char *fmt, ..
     log(ud, line);
 }
 
+/* An index already built from this collection state for this request (its header: magic, version,
+ * col.mod, the request's hash): left as it is (audit-afv-deep N6: no rebuild after a sync that changed
+ * nothing). */
+static uint64_t le64(const unsigned char *p)
+{
+    uint64_t v = 0;
+    for (int i = 7; i >= 0; i--)
+        v = (v << 8) | p[i];
+    return v;
+}
+
+static int index_current(const AfvFs *fs, const char *dir, const char *client, int64_t mod_ms, uint64_t req_hash)
+{
+    char p[AFV_PATH_MAX];
+    unsigned char h[AFV_INDEX_HEADER];
+    void *fh;
+    size_t got = 0;
+    int k = 0;
+    if (!mod_ms || snprintf(p, sizeof(p), "%s/%s.idx", dir, client) >= (int)sizeof(p) || fs->open(fs->ud, p, 'r', &fh))
+        return 0;
+    while (got < sizeof(h) && (k = fs->read(fs->ud, fh, h + got, sizeof(h) - got)) > 0)
+        got += (size_t)k;
+    fs->close(fs->ud, fh, 0);
+    return got == sizeof(h) && !memcmp(h + AFV_INDEX_H_MAGIC, "AFVINDEX", 8) && h[AFV_INDEX_H_VERSION] == AFV_INDEX_VERSION &&
+           le64(h + AFV_INDEX_H_SOURCE) == (uint64_t)mod_ms && le64(h + AFV_INDEX_H_REQUEST) == req_hash;
+}
+
 /* The Self-test page's dry run: a sink that keeps nothing. */
 static int null_write(void *ud, uint64_t off, const void *p, size_t n)
 {
@@ -271,6 +298,12 @@ static int index_all(rsl_ctx *ctx, const AfvFs *fs, const char *root, AfvArena *
             afv_fs_read_shared(fs, a, req_path, AFV_INDEX_REQUEST_MAX, &json, &len) ||
             afv_index_request_parse(json, len, &req)) {
             say(log, log_ud, "index: a request that is not valid is skipped");
+            afv_arena_release(a, m2);
+            continue;
+        }
+        if (!dry && index_current(fs, dir, cl.names[i], mod_ms, afv_index_request_hash(&req))) {
+            run->published++;
+            say(log, log_ud, "index: up to date, left as it is");
             afv_arena_release(a, m2);
             continue;
         }

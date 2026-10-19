@@ -125,10 +125,27 @@ inbox (step 2).
 | SceNet's pool | 256 KiB, static | `src/vita/vita_net.h`: the bridge's Vita driver's value [estimate: not measured on a console]. |
 | The index build | what one pass needs for the collection's notes (`afv_index_mem_for`), within the arena | A build that does not fit takes more passes (a range of keys a pass). |
 
-These figures add to about 20.3 MiB: the 12 MiB arena, the 8 MiB bridge heap and the 256 KiB SceNet pool.
-That is under AGENTS.md's 64 MiB for a sync of 50,000 notes and 20 MB of media [estimate: the sum of the
-figures above, not measured together on a console]. The app's own heap and stacks are the app's
-(`feat/app-ui`).
+**Media files grow the bridge's heap.** rslib holds a media file whole, in the server's zip and
+extracted, so the heap needs about 2.1 times the largest file on top of the figures above. The engine
+audit measured this on the host (8345f73, `heapcount.so`):
+
+| A media file | The bridge's Rust heap | All malloc'd bytes |
+| --- | --- | --- |
+| an inbox file at its 8 MiB cap (4 such notes) | 18.7 MB | 23.5 MB |
+| a 20 MiB desktop file, downloaded | 43.6 MB | 43.9 MB |
+| a 30 MiB desktop file, downloaded | 64.6 MB | 64.9 MB |
+
+- The inbox's 8 MiB cap (`AFV_INBOX_MEDIA_MAX`) keeps an inbox note's file under about 19 MB of heap,
+  with the arena: within AGENTS.md's 64 MiB.
+- A desktop file is the server's. Up to AGENTS.md's 20 MB of media it fits. A larger one, a video of
+  30 MiB for example, needs more than 64 MiB [measured on the host], and more than the 48 MiB newlib heap
+  `feat/app-ui` gives [inference, not run on a console].
+- Capping or streaming a media download is the bridge's (PR #4). Until it lands, the cap is rslib's own
+  100 MiB per file.
+
+The base figures add to about 20.3 MiB: the 12 MiB arena, the 8 MiB bridge heap and the 256 KiB SceNet
+pool. The largest media file's term comes on top [estimate: the sum, not measured together on a
+console]. The app's own heap and stacks are the app's (`feat/app-ui`).
 
 **Host-measured** (`tests/engine/measure.sh`, x86-64, loopback, CI's container, the 2026-10-19 run). The
 desktop had 50,000 notes and 20 MB of media in 340 files. The Vita took an inbox of 200 notes, 100 of them
@@ -217,4 +234,19 @@ against `tests/infra`'s local official sync server, with `refclient.py` as the d
 - `ci/jobs/engine-vita.sh` links the C layer and the bridge into a smoke SELF (`vita/build.sh`) and runs the
   bridge's Vita checks: the only network libraries imported are SceNet and SceNetCtl.
 
-Nothing here has run on a console. Vita3K is not evidence.
+## Not verified
+
+- Nothing here has run on a console, and Vita3K is not evidence. Not measured on a console:
+  - sceIo (`src/vita/vita_fs.c`) and SceNet's pool;
+  - the stacks, the speed, and the heap.
+- Every interface test ran on the host file system. `fs_posix.c` emulates `sceIoRename`'s refusal of an
+  existing name with a stat check.
+- The kill tests stop the C layer at each of its own file-system steps (`AFV_KILL_AT`). The bridge's
+  SQLite and media writes are not kill points of theirs; the bridge's suite has its own.
+- A filtered deck's refusal awaits the bridge's `RSL_E_ARG` from `rsl_add_note`. Until then it is tested
+  against the unit tests' fake store only.
+- NFC is tested with Python's Unicode 15.0 tables. These are a superset of rslib's, but they are not
+  compared with rslib's normaliser.
+- The bridge's heap for a large media file (above) waits on the bridge's media cap.
+- A redirect that moves the account to another host was tested at the C layer only
+  (`afv_account_follow`). The test infra has no redirecting server, and the bridge's suite runs a real 308.

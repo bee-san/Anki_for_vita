@@ -163,14 +163,21 @@ static uint64_t key_fnv(const char *s, size_t n)
 
 static int file_check(AfvArena *a, const char *json, size_t n, const char **why)
 {
-    size_t mark = afv_arena_mark(a), start[AFV_JP_DEPTH + 2], nk = 0, used = 0;
-    char *str = (char *)afv_arena_alloc(a, n + 64), *copy = (char *)afv_arena_alloc(a, n + 1);
-    KeyRec *keys = (KeyRec *)afv_arena_alloc(a, sizeof(KeyRec) * (n / 4 + 1));
+    /* the keys are counted first, then each one is looked up in a hash table of (object, key): linear
+     * in the file's size, not quadratic in an object's keys (audit-afv-deep N4) */
+    size_t mark = afv_arena_mark(a), nk = 0, used = 0, count = 0, cap = 16;
+    char *str = (char *)afv_arena_alloc(a, n + 64), *copy;
+    uint32_t oid_stack[AFV_JP_DEPTH + 2], next_oid = 0;
     int depth = 0, is_obj[AFV_JP_DEPTH + 2];
+    struct Slot {
+        uint64_t h;
+        uint32_t oid, idx; /* idx: keys[idx - 1]; 0: free */
+    } *slots;
+    KeyRec *keys;
     AfvJpTok t;
     AfvJp p;
     *why = NULL;
-    if (!str || !copy || !keys) {
+    if (!str) {
         afv_arena_release(a, mark);
         return AFV_E_OOM;
     }
@@ -178,6 +185,19 @@ static int file_check(AfvArena *a, const char *json, size_t n, const char **why)
         *why = "the file is not valid UTF-8";
         goto out;
     }
+    afv_jp_init_mem(&p, json, n, str, n + 64);
+    while ((t = afv_jp_next(&p)) != AFV_JP_EOF && t != AFV_JP_ERROR)
+        count += t == AFV_JP_KEY;
+    while (cap < 2 * count + 2)
+        cap *= 2;
+    copy = (char *)afv_arena_alloc(a, n + 1);
+    keys = (KeyRec *)afv_arena_alloc(a, sizeof(KeyRec) * (count + 1));
+    slots = (struct Slot *)afv_arena_alloc(a, sizeof(struct Slot) * cap);
+    if (!copy || !keys || !slots) {
+        afv_arena_release(a, mark);
+        return AFV_E_OOM;
+    }
+    memset(slots, 0, sizeof(struct Slot) * cap);
     afv_jp_init_mem(&p, json, n, str, n + 64);
     while ((t = afv_jp_next(&p)) != AFV_JP_EOF) {
         if (t == AFV_JP_ERROR) {
@@ -189,23 +209,29 @@ static int file_check(AfvArena *a, const char *json, size_t n, const char **why)
             break;
         }
         if ((t == AFV_JP_OBJ || t == AFV_JP_ARR) && depth <= AFV_JP_DEPTH) {
-            start[depth] = nk;
+            oid_stack[depth] = t == AFV_JP_OBJ ? ++next_oid : 0;
             is_obj[depth++] = t == AFV_JP_OBJ;
         } else if ((t == AFV_JP_OBJ_END || t == AFV_JP_ARR_END) && depth > 0) {
             depth--;
-            if (is_obj[depth])
-                nk = start[depth]; /* (the closed object's keys) */
-        } else if (t == AFV_JP_KEY && depth > 0 && nk < n / 4 + 1) {
+        } else if (t == AFV_JP_KEY && depth > 0 && is_obj[depth - 1] && nk < count) {
             uint64_t h = key_fnv(p.str, p.str_len);
-            for (size_t i = start[depth - 1]; i < nk; i++)
-                if (keys[i].h == h && keys[i].n == p.str_len && !memcmp(keys[i].s, p.str, p.str_len)) {
+            uint32_t oid = oid_stack[depth - 1];
+            size_t at = (size_t)((h ^ ((uint64_t)oid * 0x9E3779B97F4A7C15ULL)) & (cap - 1));
+            while (slots[at].idx) {
+                const KeyRec *k = &keys[slots[at].idx - 1];
+                if (slots[at].oid == oid && slots[at].h == h && k->n == p.str_len && !memcmp(k->s, p.str, p.str_len)) {
                     *why = "an object in the file has a key twice";
                     goto out;
                 }
+                at = (at + 1) & (cap - 1);
+            }
             memcpy(copy + used, p.str, p.str_len);
             keys[nk].s = copy + used;
             keys[nk].n = p.str_len;
-            keys[nk++].h = h;
+            keys[nk].h = h;
+            slots[at].h = h;
+            slots[at].oid = oid;
+            slots[at].idx = (uint32_t)++nk;
             used += p.str_len;
         }
     }
@@ -1150,9 +1176,10 @@ static int process(Batch *b)
                 rc = 0;
             } else if (!rc && !(rc = st->media_status(st->ud, nt->media[m], data, len, &status)) &&
                        status == AFV_MEDIA_DIFFERENT) {
-                if (nt->recovering) {
-                    /* the note of an add that stopped (its journal names it): the file is the half
-                     * copy that add left, not another program's, so it is replaced (B1) */
+                if (nt->recovering || (st->media_registered && st->media_registered(st->ud, nt->media[m]) == 0)) {
+                    /* the note of an add that stopped (its journal names it), or a file the media
+                     * database has no entry for (an earlier build's stopped add): the half copy that
+                     * add left, not another program's, so it is replaced (B1) */
                     nt->media_replace |= 1u << m;
                 } else {
                     nt->status = S_REJECTED;
@@ -1258,6 +1285,8 @@ static int process(Batch *b)
         case S_DUPLICATE: b->k->duplicate++; break;
         default: b->k->rejected++; break;
         }
+        if (b->env->progress) /* (audit-afv-deep F8: a page that moves while the inbox is taken) */
+            b->env->progress(b->env->progress_ud, b->k->added + b->k->exists + b->k->duplicate + b->k->rejected);
         if ((nt->status == S_DUPLICATE || nt->status == S_REJECTED) && !nt->report_failed) /* final, reported */
             remove_note(b->env, b->a, nt);
     }
@@ -1630,7 +1659,9 @@ int afv_inbox_file_later(AfvArena *a, const char *json, size_t n)
 
 size_t afv_inbox_later_arena(size_t n)
 {
-    /* file_check: the string buffer, the keys' copies, the key records; then top_v's buffer; and the
-     * arena's alignment (64 B an allocation, a few) */
-    return (n + 64) + (n + 1) + sizeof(KeyRec) * (n / 4 + 1) + (n + 64) + 4 * 64;
+    /* file_check at its worst (a key every 4 bytes): the string buffer, the keys' copies, the key
+     * records and the hash table (at most 4 slots a key, 16 B each), and the arena's alignment; top_v
+     * runs after it has released them */
+    size_t keys = n / 4 + 1;
+    return (n + 64) + (n + 1) + sizeof(KeyRec) * (keys + 1) + 16 * (4 * keys + 4) + 8 * 64;
 }

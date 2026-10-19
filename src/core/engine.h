@@ -28,7 +28,11 @@
 #include "fs.h"
 
 #define AFV_APP_NAME "Anki for Vita"
+/* The app's version (interface.json's app_version): a build may give its own, e.g. the test VPK's
+ * -DAFV_APP_VERSION="0.1.0-test.1". */
+#ifndef AFV_APP_VERSION
 #define AFV_APP_VERSION "0.1.0"
+#endif
 #define AFV_ANKIWEB "https://sync.ankiweb.net/"
 #define AFV_ENDPOINT_MAX 256
 #define AFV_USER_MAX 128
@@ -36,8 +40,12 @@
 #define AFV_MESSAGE_MAX 256
 /* The bridge's own heap at its peak, beside the arena [host-measured, anki-sync-rust's report on
  * Anki_for_vita #1: 7.06 MiB full download, 7.56 MiB normal sync, 5.59 MiB full upload at 50,000
- * notes; 6.05 MiB media, 20 MB in 340 files]. */
+ * notes; 6.05 MiB media, 20 MB in 340 files], before the largest media file's term: rslib holds a
+ * media file whole, about AFV_BRIDGE_HEAP_PER_MEDIA_X10 / 10 times its size on top [host-measured
+ * by audit-afv-engine at 8345f73: 43.6 MB for one 20 MiB file, 18.7 MB for an inbox file at its
+ * 8 MiB cap]. docs/engine.md, Memory. */
 #define AFV_BRIDGE_HEAP_ESTIMATE (8u * 1024u * 1024u)
+#define AFV_BRIDGE_HEAP_PER_MEDIA_X10 21u
 
 /* The app's files, under the platform's root (ux0:data/Anki_for_vita on the Vita). */
 #define AFV_PRIVATE "private"
@@ -131,7 +139,7 @@ int afv_sync_trust(AfvArena *a, const char *trust_sha256);
  *     collection, counts only, nothing changed;
  *   AFV_SELF_INDEX: every request read and its index built from the collection into nothing (no file
  *     written), keys counted.
- * TLS and ROOTS need the bridge's probe calls: until it has them they return AFV_E_NO_ENGINE. */
+ * tls_host may name a port ("localhost:58677"); NULL or "": sync.ankiweb.net. */
 enum { AFV_SELF_TLS, AFV_SELF_ROOTS, AFV_SELF_COLLECTION, AFV_SELF_INBOX, AFV_SELF_INDEX, AFV_SELF_STEPS };
 int afv_sync_self_test(AfvArena *a, int step, const char *tls_host, const AfvSyncUi *ui, char *line, size_t cap);
 

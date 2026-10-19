@@ -404,3 +404,20 @@ int afv_endpoint_lower(const char *e, char *out, size_t cap)
                 *p = (char)(*p + 32);
     return 0;
 }
+
+int afv_account_follow(AfvAccount *acc, const char *new_endpoint)
+{
+    char lower[AFV_ENDPOINT_MAX], old_host[AFV_ENDPOINT_MAX], new_host[AFV_ENDPOINT_MAX];
+    if (!new_endpoint || !new_endpoint[0])
+        return 0;
+    if (afv_endpoint_lower(new_endpoint, lower, sizeof(lower)))
+        return AFV_E_PARSE; /* (not of the grammar: the old endpoint stays) */
+    if (!strcmp(lower, acc->endpoint))
+        return 0;
+    afv_endpoint_host(acc->endpoint, old_host, sizeof(old_host));
+    afv_endpoint_host(lower, new_host, sizeof(new_host));
+    if (acc->roots_sha256[0] && strcmp(new_host, acc->roots_host)) /* (the pin is for one host only) */
+        acc->roots_sha256[0] = acc->roots_host[0] = '\0';
+    memcpy(acc->endpoint, lower, strlen(lower) + 1);
+    return strcmp(old_host, new_host) ? 2 : 1;
+}

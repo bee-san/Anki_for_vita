@@ -81,6 +81,9 @@ class Server:
     def tls(self, *opts):
         run(["bash", SERVER, "tls", NAME, "good"] + list(opts), timeout=120)
 
+    def tls_cert(self, cert, *opts):
+        run(["bash", SERVER, "tls", NAME, cert] + list(opts), timeout=120)
+
     def log(self):
         return run(["bash", SERVER, "log", NAME]).stdout.decode()
 
@@ -286,6 +289,23 @@ def scenario_accounts(srv, work):
     check(v.cli("trust", v.roots_sha())["rc"] == 0 and v.sync()["exit"] in (0, 3), "confirmed again: the sync connects")
     check(v.cli("trust", "off")["rc"] == 0 and v.sync()["rc"] == -122, "pin off: the server's CA is not trusted")
     check(v.cli("trust", v.roots_sha())["rc"] == 0, "pin on again")
+    # deep F3: a certificate whose dates the Vita's clock puts it outside is the clock's problem: the
+    # bridge says RSL_E_CLOCK, the engine -126 with the clock sentence (the test CA's expired certificate)
+    srv.tls_cert("expired")
+    r = v.sync()
+    srv.tls()
+    check(r["exit"] == 1 and r["rc"] == -126 and "clock" in r.get("message", "").lower(),
+          "an expired certificate is reported as the clock's (-126): %s" % r.get("message"))
+    # mutant M17: a trust change compares the file with the SHA-256 the user confirmed
+    before = v.account().get("roots_sha256")
+    check(v.cli("trust", "0" * 64)["rc"] == -122 and v.account().get("roots_sha256") == before,
+          "trust with another SHA-256 than the file's is refused, the pin unchanged")
+    # mutant M16: a pinned sign-in to AnkiWeb is refused before any network call (--no-net: the network
+    # never starts, so a regression shows as -121, not as a call to AnkiWeb)
+    r = v.cli("sign-in", "--server", "https://sync.ankiweb.net/", "--user", "u", "--trust-roots", v.roots_sha(), "--no-net",
+              password="x")
+    check(r["exit"] == 1 and r["rc"] == -122, "a pinned sign-in to AnkiWeb is refused before the network (%s)" % r)
+    check(v.account().get("roots_host") == "localhost", "the refused AnkiWeb sign-in left the account alone")
     check(srv.password not in json.dumps(acc), "the password is not stored")
     st = v.status()
     check(st.get("signed_in") is True and st.get("server") == "localhost", "status.json: signed in, the server by host only")
@@ -301,8 +321,11 @@ def scenario_accounts(srv, work):
     check(v.status().get("signed_in") is False, "status.json: signed out after a refused host key")
     check("sign in" in r.get("message", "").lower(), "the message asks to sign in again")
     check(v.sign_in()["exit"] == 0, "sign-in again")
+    with open(v.path("private", "account.json.tmp"), "w") as f:  # (mutant M03b: a leftover copy)
+        f.write("{")
     r = v.cli("sign-out")
     check(r["exit"] == 0 and not os.path.exists(v.path("private", "account.json")), "sign-out removes account.json")
+    check(not any(n.startswith("account.json") for n in os.listdir(v.path("private"))), "sign-out removes every account.json* copy")
     check(v.status().get("signed_in") is False and v.status().get("last_result") == "none", "status.json: signed out, last_result none")
     no_secrets(v, "accounts")
 
@@ -319,6 +342,10 @@ def scenario_main(srv, work):
     with open(os.path.join(mdir, "taken.jpg"), "wb") as f:
         f.write(b"DESKTOP-BYTES")
     srv.ref(desk, "add-media", os.path.join(mdir, "taken.jpg"))
+    # a filtered deck, made by Anki's own code (engine audit B1: a note for it is rejected)
+    py = os.environ.get("ANKI_PYTHON", "/opt/venv-anki/bin/python")
+    run([py, "-c", "import sys\nfrom anki.collection import Collection\ncol = Collection(sys.argv[1])\n"
+         "col.decks.new_filtered('Filt')\ncol.close()\n", desk], timeout=120)
     srv.ref(desk, "sync", "--full", "upload")
     v = Vita(srv, os.path.join(work, "vita"))
     check(v.sign_in()["exit"] == 0, "main: sign-in")
@@ -359,6 +386,8 @@ def scenario_main(srv, work):
                             "media": ["shared.jpg"]})
     v.media("rubi", "shared.jpg", shared)
     v.inbox("rubi", "UPPER", {"notetype": {"name": "Basic"}, "fields": {"Front": "大"}})  # a bad id: left alone
+    v.inbox("rubi", "r30", {"notetype": {"name": "Basic"}, "deck": "Filt", "fields": {"Front": "濾"}})
+    v.inbox("rubi", "r31", {"notetype": {"name": "Basic"}, "deck": "fILT", "fields": {"Front": "濾2"}})
     v.inbox("rubi", "r26", {"notetype": {"name": "Basic"}, "fields": {"Front": "", "Back": "空欄"}})  # Anki still makes a card
     v.inbox("rubi", "r27", {"notetype": {"name": "Basic"}, "fields": {"Front": "多"}, "tags": ["t%d" % i for i in range(33)]})
     v.inbox("rubi", "r28", {"notetype": {"name": "Basic"}, "fields": {"Front": "古"}, "created": 1000000000})
@@ -389,7 +418,7 @@ def scenario_main(srv, work):
     expect = {"r01": "added", "r02": "added", "r03": "added", "r04": "duplicate", "r05": "rejected", "r10": "rejected",
               "r11": "rejected", "r12": "rejected", "r13": "rejected", "r14": "rejected", "r15": "rejected", "r16": "rejected",
               "r17": "rejected", "r18": "rejected", "r19": "rejected", "r21": "added", "r26": "added", "r27": "rejected",
-              "r28": "rejected", "r29": "rejected"}
+              "r28": "rejected", "r29": "rejected", "r30": "rejected", "r31": "rejected"}
     del expect["r15"]  # (a later version of the interface: left in place, below)
     expect.update({k: "rejected" for k in hostile})
     for nid, want in sorted(expect.items()):
@@ -406,6 +435,7 @@ def scenario_main(srv, work):
         msg = (v.result("rubi", nid) or {}).get("message", "")
         check("media file name" in msg and hostile[nid] not in msg, "rubi/%s: the message names the rule, not the name" % nid)
     check("a-z" in (v.result("rubi", "r07") or {}).get("message", ""), "rubi/r07: the media name rule (a-z 0-9 . _ -)")
+    check("filtered deck" in (v.result("rubi", "r30") or {}).get("message", ""), "rubi/r30: a filtered deck rejects the note (the real bridge)")
     check((v.result("rubi", "r05") or {}).get("note_id") == 0, "a rejected note's note_id is 0")
     check(all((v.result("rubi", k) or {}).get("message") == "" for k in ("r01", "r02", "r04")), "messages are empty unless rejected")
     check(v.status().get("unknown") == 1, "status.json: unknown 1 (the v 2 note)")
@@ -420,6 +450,10 @@ def scenario_main(srv, work):
         check(json.loads(f.read()) == {"v": 1, "app": "Anki for Vita", "app_version": "0.1.0", "interfaces": [1]},
               "interface.json")
     check_index(srv, v, "main", [("猫", "ねこ", "pair"), ("犬", "いぬ", "pair"), ("山", "やま", "pair"), ("馬", "うま", "none")])
+    m0 = os.stat(v.path("index", "rubi.idx")).st_mtime_ns
+    r = v.sync()
+    check(r["exit"] == 0 and os.stat(v.path("index", "rubi.idx")).st_mtime_ns == m0,
+          "a sync that changed nothing leaves the index file as it is (N6; %s)" % r.get("message"))
     # 3. the desktop has exactly the right notes
     srv.ref(desk, "sync")
     d = json.loads(srv.ref(desk, "dump"))
@@ -428,7 +462,7 @@ def scenario_main(srv, work):
     for front in added:
         check(len(notes_by(d, "Front", front)) == 1, "desktop: one note %s" % front)
     check(len(notes_by(d, "Word", "魚")) == 1, "desktop: the note of the new note type")
-    for front in ["誤", "取", "無", "型", "名", "版", "長", "定", "大", "外", "多", "古", "重"] + ["敵" + k for k in hostile]:  # (版: r15, left in place)
+    for front in ["誤", "取", "無", "型", "名", "版", "長", "定", "大", "外", "多", "古", "重", "濾", "濾2"] + ["敵" + k for k in hostile]:  # (版: r15, left in place)
         check(not notes_by(d, "Front", front), "desktop: no rejected note %s" % front)
     check(len(notes_by(d, "Front", "<b>犬</b>")) == 1 and not notes_by(d, "Front", "犬"), "desktop: the duplicate was not added")
     check(len(d["notes"]) == 2 + len(added) + 1, "desktop: %d notes (2 + %d added + 1)" % (len(d["notes"]), len(added)))
@@ -502,8 +536,11 @@ def scenario_selftest(srv, v):
     check(r["rc"] == 0 and "nothing written" in r.get("line", ""), "self-test index: %s" % r.get("line"))
     after = tree_state(v.root)
     check(before == after, "self-test: the dry runs changed no file (%s)" % sorted(set(before.items()) ^ set(after.items()))[:4])
-    r = v.cli("self-test", "tls")
-    check(r["rc"] == -130, "self-test tls: not in this build yet (%s)" % r.get("line"))
+    port = srv.env["ANKI_SYNC_TLS_URL"].rstrip("/").rsplit(":", 1)[1]
+    r = v.cli("self-test", "tls", "--tls-host", "localhost:%s" % port)
+    check(r["rc"] == 0 and "certificate checks out" in r.get("line", ""), "self-test tls (the pinned local front): %s" % r.get("line"))
+    r = v.cli("self-test", "roots")
+    check(r["rc"] == 0 and re.search(r"\d+ bundled roots, pin [0-9a-f]{16}", r.get("line", "")), "self-test roots: %s" % r.get("line"))
     no_secrets(v, "self-test")
 
 
@@ -513,7 +550,10 @@ def scenario_concurrent(srv, v, desk):
     for i in range(60):
         v.inbox("rubi", "c%02d" % i, {"notetype": {"name": "Basic"}, "fields": {"Front": "並%d" % i, "Back": "x"}})
     env = dict(os.environ)
-    p = run([AFV_SYNC, "--root", v.root, "sync", "--hammer"], env=env, ok=(0, 1, 3))
+    p = run([AFV_SYNC, "--root", v.root, "sync", "--hammer", "--progress-log"], env=env, ok=(0, 1, 3))
+    prog = [l.split() for l in p.stderr.decode().splitlines() if l.startswith("progress 3 ")]  # (stage 3: INBOX)
+    check(len(prog) >= 60 and prog[-1][2] == "60" and prog[-1][3] == "60",
+          "concurrent: the inbox step reports each of its 60 notes (%s)" % (prog[-1] if prog else None))
     lines = p.stdout.decode().strip().splitlines()
     r = json.loads(lines[0]) if lines else {}
     h = json.loads(lines[1]).get("hammer", {}) if len(lines) > 1 else {}

@@ -1,0 +1,6 @@
+# CI job app-host (ci/jobs/app-host.sh): Ubuntu 24.04 as ci/Dockerfile pins it, with a C toolchain
+# (GCC 13 and its sanitizer runtimes), CMake, Ninja and Python.
+FROM ubuntu@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential cmake ninja-build python3 \
+    && rm -rf /var/lib/apt/lists/*

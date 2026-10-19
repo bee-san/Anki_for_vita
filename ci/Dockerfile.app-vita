@@ -1,0 +1,7 @@
+# CI job app-vita (ci/jobs/app-vita.sh): vitasdk/vitasdk:2026.08 by digest, the image Rubi_for_vita's
+# CI builds with (CMake, Python), with the app's pinned VitaSDK package, libvita2d, checked by its
+# SHA-256 and unpacked into /opt/afv-vita-deps (tools/setup_vita_deps.py): the job itself runs with
+# no network (tools/local_ci.sh).
+FROM docker.io/vitasdk/vitasdk@sha256:fd82d88ff456d118eef16533ebf9a3a6ae0e292684fb8a3a35f15f0707b4692d
+COPY tools/setup_vita_deps.py /tmp/setup_vita_deps.py
+RUN python3 /tmp/setup_vita_deps.py --prefix /opt/afv-vita-deps && chmod -R a+rX /opt/afv-vita-deps

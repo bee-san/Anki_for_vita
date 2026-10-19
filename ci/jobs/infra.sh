@@ -43,11 +43,19 @@ for p in $ANKI_SYNC_PORT $ANKI_SYNC_TLS_PORT; do
   addrs=$(listening $p | sort -u | tr '\n' ' ')
   [ "$addrs" = "0100007F " ] && ok "port $p listens on 127.0.0.1 only" || fail "port $p listens on: $addrs"
 done
+# (a name under .invalid never resolves, RFC 6761: if the guard broke, nothing could be reached)
 set +e; out=$(/opt/venv-anki/bin/python tests/infra/refclient.py --col "$W/x/collection.anki2" \
-  --server https://sync.ankiweb.net/ --user u --password p sync 2>&1); rc=$?; set -e
-[ $rc = 2 ] && echo "$out" | grep -q "refusing non-local server" && [ ! -e "$W/x" ] &&
-  ok "refclient refuses a server that is not on this machine (AnkiWeb's URL), before it opens anything" ||
-  fail "refclient's local-only guard: rc=$rc $out"
+  --server https://sync.example.invalid/ --user u --password p sync 2>&1); rc=$?; set -e
+guard=$(cd tests/infra && /opt/venv-anki/bin/python -c 'import refclient
+for url in ("https://sync.ankiweb.net/", "https://ankiweb.net/", "http://10.0.0.1:8080/"):
+    try:
+        refclient.check_local(url)
+        print("accepted", url)
+    except SystemExit:
+        pass' 2>/dev/null)
+[ $rc = 2 ] && echo "$out" | grep -q "refusing non-local server" && [ ! -e "$W/x" ] && [ -z "$guard" ] &&
+  ok "refclient refuses a server that is not on this machine (AnkiWeb's URL among them), before it opens anything" ||
+  fail "refclient's local-only guard: rc=$rc $out $guard"
 
 # 1. the server and the reference client
 A=$W/a/collection.anki2 B=$W/b/collection.anki2
@@ -68,6 +76,8 @@ key = lambda d: ([(n["guid"], n["fields"]) for n in d["notes"]], [(m["name"], m[
 sys.exit(0 if key(a) == key(b) and len(a["notes"]) == 1 and len(a["media"]) == 1 else 1)
 PY
 [ "$(bash $S ref ci --col "$B" integrity)" = ok ] && ok "the downloaded collection's integrity check, through Anki" || fail "integrity"
+bash $S ref ci --col "$A" sync > "$W/sync-a.json"  # A back in step with the server
+grep -q '"required": 0' "$W/sync-a.json" || fail "desktop a not in step: $(cat "$W/sync-a.json")"
 bash $S ref ci --col "$A" force-full > /dev/null
 set +e; bash $S ref ci --col "$A" sync > "$W/sync2.json"; rc=$?; set -e
 [ $rc = 3 ] && grep -q '"required": 2' "$W/sync2.json" && ok "after force-full the next sync is a full one" ||

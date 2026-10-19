@@ -551,11 +551,15 @@ unsafe fn opt_cstr<'a>(p: *const c_char, what: &str) -> R<Option<&'a str>> {
     }
 }
 
+/// Copies s into a C buffer, NUL-terminated, cut at a character boundary when it does not fit.
 fn copy_out(dst: &mut [c_char], s: &str) {
     if dst.is_empty() {
         return;
     }
-    let n = s.len().min(dst.len() - 1);
+    let mut n = s.len().min(dst.len() - 1);
+    while !s.is_char_boundary(n) {
+        n -= 1;
+    }
     for (d, b) in dst.iter_mut().zip(s.as_bytes()[..n].iter()) {
         *d = *b as c_char;
     }
@@ -900,7 +904,11 @@ impl RslCtx {
         out.upload_ok = up;
         out.download_ok = down;
         out.host_number = o.host_number;
-        copy_out(&mut out.new_endpoint, o.new_endpoint.as_deref().unwrap_or(""));
+        // a new endpoint is reported whole or not at all: a cut one would be stored and used (the
+        // old endpoint keeps redirecting, so an unreported one costs a redirect each sync)
+        let ep = o.new_endpoint.as_deref().unwrap_or("");
+        let room = out.new_endpoint.len();
+        copy_out(&mut out.new_endpoint, if ep.len() < room { ep } else { "" });
         copy_out(&mut out.server_message, &o.server_message);
         if flags & RSL_SYNC_MEDIA != 0 && required != 2 {
             let mut a = auth;
@@ -1487,6 +1495,9 @@ pub unsafe extern "C" fn rsl_add_media(h: *mut RslHandle, name: *const c_char, d
             return fail(RSL_E_ARG, "data: NULL");
         }
         let n = cstr(name, "name")?;
+        if normalize_filename(n).is_empty() {
+            return fail(RSL_E_ARG, "media name: empty in Anki's normal form");
+        }
         let bytes = if len == 0 { &[][..] } else { std::slice::from_raw_parts(data as *const u8, len) };
         let col = ctx.col()?;
         let mgr = col.media()?;

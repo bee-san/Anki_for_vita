@@ -113,8 +113,7 @@ static char *read_file(const char *path, size_t *len)
 typedef struct {
     int64_t id;
     char *name;
-    char **fields;
-    int n_fields;
+    char *fields; /* the field names joined by 0x1F */
 } Type;
 
 typedef struct {
@@ -226,12 +225,24 @@ static int stream_next(void *ud, AfvIndexNote *note)
             t = &s->types[s->n_types++];
             t->id = id;
             t->name = name;
-            t->n_fields = (int)n;
-            if (!(t->fields = calloc(n ? n : 1, sizeof(char *))))
+            if (!(t->fields = calloc(1, 1)))
                 return -1;
-            for (uint32_t i = 0; i < n; i++)
-                if (!(t->fields[i] = get_str(s->f)))
+            for (uint32_t i = 0; i < n; i++) { /* joined by 0x1F */
+                char *f = get_str(s->f), *joined;
+                size_t have = strlen(t->fields), add;
+                if (!f)
                     return -1;
+                add = strlen(f);
+                if (!(joined = realloc(t->fields, have + add + 2))) {
+                    free(f);
+                    return -1;
+                }
+                t->fields = joined;
+                if (i)
+                    t->fields[have++] = 0x1F;
+                memcpy(t->fields + have, f, add + 1);
+                free(f);
+            }
             continue;
         }
         if (tag != 'N' || get_i64(s->f, &id) || get_u32(s->f, &n) || !(t = type_by_id(s, id)))
@@ -245,7 +256,7 @@ static int stream_next(void *ud, AfvIndexNote *note)
         }
         if (n && get_bytes(s->f, s->flds, n))
             return -1;
-        *note = (AfvIndexNote){t->id, t->name, (const char *const *)t->fields, t->n_fields, s->flds, n};
+        *note = (AfvIndexNote){t->id, t->name, t->fields, s->flds, n};
         return 1;
     }
 }
@@ -259,8 +270,6 @@ static int stream_rewind(void *ud)
 static void stream_close(Stream *s)
 {
     for (int i = 0; i < s->n_types; i++) {
-        for (int k = 0; k < s->types[i].n_fields; k++)
-            free(s->types[i].fields[k]);
         free(s->types[i].fields);
         free(s->types[i].name);
     }

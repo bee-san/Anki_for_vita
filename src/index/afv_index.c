@@ -17,7 +17,6 @@
 #define DIR_CHUNK 1024u /* directory words a write: 4 KiB */
 #define CELLS 256u      /* a multi-pass build's ranges: the keys' top 8 bits */
 #define GROW 1024u      /* keys the key array grows by */
-#define TYPES 16u       /* note types whose fields the builder remembers */
 #define JSON_DEPTH 64   /* containers a request may nest */
 
 static void put32(uint8_t *p, uint32_t v)
@@ -714,43 +713,26 @@ size_t afv_index_normalize(char *s, size_t n, int reading)
 
 typedef struct {
     int64_t id;
-    int key, reading; /* field positions, -1 none; key -1 also when the type is not indexed */
-    int used;
+    int key, reading; /* the key and reading fields' positions (reading -1: none) */
 } TypeSlot;
 
-typedef struct {
-    const AfvIndexRequest *req;
-    char *form, *read;  /* AFV_INDEX_FIELD_MAX + 1 bytes each */
-    TypeSlot *types;    /* TYPES */
-    unsigned next_slot;
-    uint32_t notes, keyed, too_long;
-} Keyer;
-
-static int find_field(const char *const *names, int n, const char *want)
+/* The position of the name want among names (joined by 0x1F), ASCII case ignored, or -1. */
+static int find_field(const char *names, const char *want)
 {
-    if (!want || !*want || !names)
+    size_t wn = want ? strlen(want) : 0;
+    if (!wn || !names)
         return -1;
-    for (int i = 0; i < n; i++)
-        if (names[i] && ieq(names[i], want))
+    for (int i = 0;; i++) {
+        const char *end = strchr(names, 0x1F);
+        size_t n = end ? (size_t)(end - names) : strlen(names), k = 0;
+        while (k < n && k < wn && lower((unsigned char)names[k]) == lower((unsigned char)want[k]))
+            k++;
+        if (k == n && n == wn)
             return i;
-    return -1;
-}
-
-static const TypeSlot *type_of(Keyer *k, const AfvIndexNote *note)
-{
-    TypeSlot *t;
-    int in = !k->req->n_notetypes;
-    for (unsigned i = 0; i < TYPES; i++)
-        if (k->types[i].used && k->types[i].id == note->notetype_id)
-            return &k->types[i];
-    for (int i = 0; i < k->req->n_notetypes && !in; i++)
-        in = note->notetype && ieq(note->notetype, k->req->notetypes[i]);
-    t = &k->types[k->next_slot++ % TYPES];
-    t->id = note->notetype_id;
-    t->used = 1;
-    t->key = in ? find_field(note->fields, note->n_fields, k->req->key) : -1;
-    t->reading = t->key >= 0 ? find_field(note->fields, note->n_fields, k->req->reading) : -1;
-    return t;
+        if (!end)
+            return -1;
+        names = end + 1;
+    }
 }
 
 /* Field i of flds (0x1F between them): its start and length, or NULL when the note has fewer fields. */
@@ -765,38 +747,6 @@ static const char *nth_field(const char *flds, size_t len, int i, size_t *out)
     sep = memchr(p, 0x1F, (size_t)(end - p));
     *out = (size_t)((sep ? sep : end) - p);
     return p;
-}
-
-/* 1 with *key; 0 for a note without one (not an indexed type, no such field, an empty form, a field
- * over AFV_INDEX_FIELD_MAX: counted in too_long). */
-static int note_key(Keyer *k, const AfvIndexNote *note, uint64_t *key)
-{
-    const TypeSlot *t = type_of(k, note);
-    const char *f, *r;
-    size_t fl, rl = 0;
-    if (t->key < 0 || !(f = nth_field(note->flds, note->flds_len, t->key, &fl)))
-        return 0;
-    if (fl > AFV_INDEX_FIELD_MAX) {
-        k->too_long++;
-        return 0;
-    }
-    memcpy(k->form, f, fl);
-    if (!(fl = afv_index_normalize(k->form, fl, 0)))
-        return 0;
-    if (t->reading >= 0 && (r = nth_field(note->flds, note->flds_len, t->reading, &rl)) != NULL) {
-        if (rl > AFV_INDEX_FIELD_MAX) {
-            k->too_long++;
-            return 0;
-        }
-        memcpy(k->read, r, rl);
-        rl = afv_index_normalize(k->read, rl, 1);
-    } else {
-        rl = 0;
-    }
-    *key = sha_key(1, k->form, fl, NULL, 0);
-    if (rl)
-        *key = (*key & 0xFFFFFFFF00000000ull) | sha_key(2, k->form, fl, k->read, rl) >> 32;
-    return 1;
 }
 
 /* ---------------- memory ---------------- */
@@ -947,37 +897,6 @@ static void hold(Held *h, uint64_t key)
         h->keys[h->held++] = key;
 }
 
-/* One pass over the notes: every key counted (and in hist, when given), the ones whose top 8 bits are
- * in [lo, hi) held. */
-static int read_pass(Keyer *k, const AfvIndexSource *src, Held *h, uint32_t *hist, uint32_t lo, uint32_t hi,
-                     uint32_t *in_range)
-{
-    AfvIndexNote note;
-    uint64_t key;
-    int rc;
-    k->notes = k->keyed = k->too_long = 0;
-    *in_range = 0;
-    while ((rc = src->next(src->ud, &note)) > 0) {
-        uint32_t cell;
-        k->notes++;
-        if (!note.flds) {
-            note.flds = "";
-            note.flds_len = 0;
-        }
-        if (!note_key(k, &note, &key))
-            continue;
-        k->keyed++;
-        cell = (uint32_t)(key >> 56);
-        if (hist)
-            hist[cell]++;
-        if (cell >= lo && cell < hi) {
-            (*in_range)++;
-            hold(h, key);
-        }
-    }
-    return rc < 0 ? rc : 0;
-}
-
 static void name_into(uint8_t *dst, const char *name)
 {
     size_t n = name ? strlen(name) : 0;
@@ -999,10 +918,41 @@ static uint32_t bits_for(uint32_t keyed)
     return b;
 }
 
+/* ---------------- a build ---------------- */
+
+enum { PHASE_FIRST = 1, PHASE_RANGE, PHASE_DONE, PHASE_FAILED };
+#define LIVE 0x49564641u /* "AFVI" */
+#define PATH_CAP 256u
+
+struct AfvIndexBuild {
+    uint32_t live;
+    int phase;
+    AfvIndexParams p;           /* its request is the caller's */
+    Mem m;
+    size_t skew;                /* the bytes before mem's first 8-byte boundary */
+    char *form, *read;          /* AFV_INDEX_FIELD_MAX + 1 bytes each */
+    uint32_t *hist;             /* the first pass's keys by their top 8 bits */
+    TypeSlot types[AFV_INDEX_TYPES_MAX];
+    int n_types, last;          /* last: the slot found last */
+    uint32_t notes, keyed, too_long, in_range; /* this pass */
+    uint32_t notes1, keyed1, too_long1;        /* the first pass's */
+    uint32_t c0, c1, range_sum; /* the cells this pass holds, [c0, c1), and their keys */
+    uint32_t lost, passes;
+    int exact;
+    Held h;
+    Emit e;
+    AfvIndexSink out;
+    /* a publication (fs NULL: none) */
+    const AfvIndexFs *fs;
+    int handle;                 /* the .tmp's, -1 once closed */
+    char path[PATH_CAP], tmp[PATH_CAP], old[PATH_CAP];
+};
+
 #define ALIGN8(n) (((n) + 7u) & ~(size_t)7u)
-/* the scratch a build takes first, each part 8-byte aligned */
-#define SCRATCH (2u * ALIGN8(AFV_INDEX_FIELD_MAX + 1u) + 4u * DIR_CHUNK + 8u * KEY_CHUNK + 4u * CELLS + \
-                 ALIGN8(TYPES * sizeof(TypeSlot)))
+/* what a build takes first, each part 8-byte aligned: its state, two fields' copies, the output's two
+ * pieces, the pass plan */
+#define SCRATCH (ALIGN8(sizeof(struct AfvIndexBuild)) + 2u * ALIGN8(AFV_INDEX_FIELD_MAX + 1u) + 4u * DIR_CHUNK + \
+                 8u * KEY_CHUNK + 4u * CELLS)
 
 size_t afv_index_min_mem(void)
 {
@@ -1015,120 +965,340 @@ size_t afv_index_mem_for(uint32_t keyed)
     return SCRATCH + 8u * (held > AFV_INDEX_MIN_HELD ? held : AFV_INDEX_MIN_HELD);
 }
 
-int afv_index_build(void *mem, size_t mem_size, const AfvIndexParams *p, const AfvIndexSource *src,
-                    const AfvIndexSink *out, AfvIndexStats *stats)
+static int live(const AfvIndexBuild *b)
+{
+    return b && b->live == LIVE && (b->phase == PHASE_FIRST || b->phase == PHASE_RANGE);
+}
+
+static void peak(const AfvIndexBuild *b, AfvIndexStats *st)
+{
+    if (st)
+        st->mem_peak = b->m.peak + b->skew;
+}
+
+/* The build is over, failed: a publication's .tmp closed and removed. -1. */
+static int fail(AfvIndexBuild *b)
+{
+    if (b->phase == PHASE_FIRST || b->phase == PHASE_RANGE) {
+        b->phase = PHASE_FAILED;
+        if (b->fs && b->handle >= 0) {
+            b->fs->close(b->fs->ud, b->handle);
+            b->handle = -1;
+            b->fs->remove(b->fs->ud, b->tmp);
+            b->fs->sync(b->fs->ud);
+        }
+    }
+    return -1;
+}
+
+static AfvIndexBuild *start(void *mem, size_t mem_size, const AfvIndexParams *p)
+{
+    size_t skew = (size_t)(-(uintptr_t)mem & 7u);
+    AfvIndexBuild *b;
+    Mem m;
+    if (!mem || !p || !p->request || mem_size < skew || mem_size - skew < afv_index_min_mem())
+        return NULL;
+    m = (Mem){(uint8_t *)mem + skew, mem_size - skew, 0, 0};
+    b = take(&m, sizeof(*b));
+    memset(b, 0, sizeof(*b));
+    b->m = m;
+    b->live = LIVE;
+    b->phase = PHASE_FIRST;
+    b->p = *p;
+    b->skew = skew;
+    b->form = take(&b->m, AFV_INDEX_FIELD_MAX + 1);
+    b->read = take(&b->m, AFV_INDEX_FIELD_MAX + 1);
+    b->e.dbuf = take(&b->m, 4u * DIR_CHUNK);
+    b->e.kbuf = take(&b->m, 8u * KEY_CHUNK);
+    b->hist = take(&b->m, 4u * CELLS);
+    b->h.m = &b->m;
+    b->h.cap = AFV_INDEX_MIN_HELD;
+    b->h.keys = take(&b->m, 8u * b->h.cap);
+    memset(b->hist, 0, 4u * CELLS);
+    b->e.out = &b->out;
+    b->c1 = CELLS;
+    b->last = -1;
+    b->handle = -1;
+    b->exact = 1;
+    b->passes = 1;
+    return b;
+}
+
+AfvIndexBuild *afv_index_begin(void *mem, size_t mem_size, const AfvIndexParams *p, const AfvIndexSink *out)
+{
+    AfvIndexBuild *b = out ? start(mem, mem_size, p) : NULL;
+    if (b)
+        b->out = *out;
+    return b;
+}
+
+int afv_index_notetype(AfvIndexBuild *b, int64_t id, const char *name, const char *field_names)
+{
+    const AfvIndexRequest *r;
+    int in, key;
+    if (!live(b))
+        return -1;
+    for (int i = 0; i < b->n_types; i++)
+        if (b->types[i].id == id)
+            return 1;
+    r = b->p.request;
+    in = !r->n_notetypes;
+    for (int i = 0; i < r->n_notetypes && !in; i++)
+        in = name && ieq(name, r->notetypes[i]);
+    if (!in || (key = find_field(field_names, r->key)) < 0)
+        return 0;
+    /* a note type of the index that the first pass did not have (the collection changed), or too many */
+    if (b->phase != PHASE_FIRST || b->n_types == AFV_INDEX_TYPES_MAX)
+        return fail(b);
+    b->types[b->n_types++] = (TypeSlot){id, key, find_field(field_names, r->reading)};
+    return 1;
+}
+
+int afv_index_indexed(const AfvIndexBuild *b, int i, int64_t *id)
+{
+    if (!b || b->live != LIVE || i < 0 || i >= b->n_types)
+        return 0;
+    *id = b->types[i].id;
+    return 1;
+}
+
+int afv_index_note(AfvIndexBuild *b, int64_t notetype_id, const char *flds, size_t flds_len)
+{
+    const TypeSlot *t = NULL;
+    const char *f, *r;
+    size_t fl, rl = 0;
+    uint64_t key;
+    uint32_t cell;
+    if (!live(b))
+        return -1;
+    if (b->last >= 0 && b->types[b->last].id == notetype_id)
+        t = &b->types[b->last];
+    for (int i = 0; i < b->n_types && !t; i++)
+        if (b->types[i].id == notetype_id) {
+            t = &b->types[i];
+            b->last = i;
+        }
+    if (!t)
+        return 0; /* not a note type of the index: not counted */
+    if (!flds) {
+        flds = "";
+        flds_len = 0;
+    }
+    b->notes++;
+    if (!(f = nth_field(flds, flds_len, t->key, &fl)))
+        return 0;
+    if (fl > AFV_INDEX_FIELD_MAX) {
+        b->too_long++;
+        return 0;
+    }
+    memcpy(b->form, f, fl);
+    if (!(fl = afv_index_normalize(b->form, fl, 0)))
+        return 0;
+    if (t->reading >= 0 && (r = nth_field(flds, flds_len, t->reading, &rl)) != NULL) {
+        if (rl > AFV_INDEX_FIELD_MAX) {
+            b->too_long++;
+            return 0;
+        }
+        memcpy(b->read, r, rl);
+        rl = afv_index_normalize(b->read, rl, 1);
+    } else {
+        rl = 0;
+    }
+    key = sha_key(1, b->form, fl, NULL, 0);
+    if (rl)
+        key = (key & 0xFFFFFFFF00000000ull) | sha_key(2, b->form, fl, b->read, rl) >> 32;
+    b->keyed++;
+    cell = (uint32_t)(key >> 56);
+    if (b->phase == PHASE_FIRST)
+        b->hist[cell]++;
+    if (cell >= b->c0 && cell < b->c1) {
+        b->in_range++;
+        hold(&b->h, key);
+    }
+    return 0;
+}
+
+/* The next run of cells from cell `from` that the key array holds (a cell alone over it keeps what
+ * fits): 1, or 0 when no cell from `from` on has a key. */
+static int next_range(AfvIndexBuild *b, uint32_t from)
+{
+    uint32_t c0 = from, c1;
+    uint64_t sum;
+    while (c0 < CELLS && !b->hist[c0])
+        c0++;
+    if (c0 >= CELLS)
+        return 0;
+    sum = b->hist[c0];
+    for (c1 = c0 + 1; c1 < CELLS && sum + b->hist[c1] <= b->h.cap; c1++)
+        sum += b->hist[c1];
+    b->c0 = c0;
+    b->c1 = c1;
+    b->range_sum = (uint32_t)sum;
+    return 1;
+}
+
+static int publish_finish(AfvIndexBuild *b, const AfvIndexStats *st);
+
+/* The directory's rest, the keys' and the header: the file is written (and, for a publication,
+ * published). */
+static int finish(AfvIndexBuild *b, AfvIndexStats *st)
 {
     uint8_t hdr[AFV_INDEX_HEADER];
-    uint32_t *hist, in_range = 0, lost = 0, passes = 1, keyed, notes, too_long;
-    size_t skew = (size_t)(-(uintptr_t)mem & 7u);
-    Mem m = {(uint8_t *)mem + skew, mem_size > skew ? mem_size - skew : 0, 0, 0};
-    Keyer k;
-    Emit e;
-    Held h;
-    int rc = -1, exact = 1;
-    memset(&k, 0, sizeof(k));
-    memset(&e, 0, sizeof(e));
-    memset(&h, 0, sizeof(h));
-    memset(stats, 0, sizeof(*stats));
-    k.req = p->request;
-    k.form = take(&m, AFV_INDEX_FIELD_MAX + 1);
-    k.read = take(&m, AFV_INDEX_FIELD_MAX + 1);
-    e.dbuf = take(&m, 4u * DIR_CHUNK);
-    e.kbuf = take(&m, 8u * KEY_CHUNK);
-    hist = take(&m, 4u * CELLS);
-    k.types = take(&m, TYPES * sizeof(TypeSlot));
-    h.m = &m;
-    h.cap = AFV_INDEX_MIN_HELD;
-    if (!p->request || !k.form || !k.read || !e.dbuf || !e.kbuf || !hist || !k.types ||
-        !(h.keys = take(&m, 8u * h.cap)))
-        goto done;
-    memset(hist, 0, 4u * CELLS);
-    memset(k.types, 0, TYPES * sizeof(TypeSlot));
-
-    /* Pass 1: every note's key counted by its top 8 bits, and held while the memory has room. */
-    if ((rc = read_pass(&k, src, &h, hist, 0, CELLS, &in_range)) < 0)
-        goto done;
-    notes = k.notes;
-    keyed = k.keyed;
-    too_long = k.too_long;
-    e.out = out;
-    e.bits = bits_for(keyed);
-    e.max_keys = p->max_keys && p->max_keys < AFV_INDEX_MAX_KEYS ? p->max_keys : AFV_INDEX_MAX_KEYS;
-    e.keys_at = AFV_INDEX_HEADER + 4ull * ((1ull << e.bits) + 1);
-    e.cur = UINT32_MAX;
-    if (h.held == keyed) {
-        emit_sorted(&e, h.keys, h.held);
-    } else if (src->rewind) {
-        /* A pass per range of consecutive cells that the array holds; a cell alone over it keeps what
-         * fits (not exact). */
-        for (uint32_t c0 = 0, c1; c0 < CELLS && !e.err; c0 = c1) {
-            uint64_t sum = hist[c0];
-            for (c1 = c0 + 1; c1 < CELLS && sum + hist[c1] <= h.cap; c1++)
-                sum += hist[c1];
-            if (!sum)
-                continue;
-            h.held = 0;
-            if ((rc = src->rewind(src->ud)) < 0 || (rc = read_pass(&k, src, &h, NULL, c0, c1, &in_range)) < 0)
-                goto done;
-            rc = -1;
-            if (k.notes != notes || k.keyed != keyed || in_range != sum)
-                goto done; /* the notes changed between passes */
-            passes++;
-            if (h.held < sum) {
-                exact = 0;
-                lost += (uint32_t)(sum - h.held);
-            }
-            emit_sorted(&e, h.keys, h.held);
-        }
-    } else {
-        exact = 0;
-        lost = keyed - (uint32_t)h.held;
-        emit_sorted(&e, h.keys, h.held);
+    AfvIndexStats tmp;
+    if (!st)
+        st = &tmp;
+    dir_to(&b->e, 1u << b->e.bits);
+    dir_flush(&b->e);
+    key_flush(&b->e);
+    if (b->e.err) {
+        peak(b, st);
+        return fail(b);
     }
-    dir_to(&e, 1u << e.bits);
-    dir_flush(&e);
-    key_flush(&e);
-    rc = -1;
-    if (e.err)
-        goto done;
-
     memset(hdr, 0, sizeof(hdr));
     memcpy(hdr, "AFVINDEX", 8);
     put32(hdr + AFV_INDEX_H_VERSION, AFV_INDEX_VERSION);
     put32(hdr + AFV_INDEX_H_SIZE, AFV_INDEX_HEADER);
-    put32(hdr + AFV_INDEX_H_KEYS, e.kept);
-    put32(hdr + AFV_INDEX_H_BITS, e.bits);
-    put32(hdr + AFV_INDEX_H_LARGEST, e.largest);
-    put32(hdr + AFV_INDEX_H_FLAGS, exact ? AFV_INDEX_F_EXACT : 0);
-    put64(hdr + AFV_INDEX_H_SOURCE, p->source_mod_ms);
-    put64(hdr + AFV_INDEX_H_BUILT, p->built_ms);
-    put32(hdr + AFV_INDEX_H_NOTES, notes);
-    put32(hdr + AFV_INDEX_H_KEYED, keyed);
-    put32(hdr + AFV_INDEX_H_OVER_CAP, e.over_cap);
-    put32(hdr + AFV_INDEX_H_OVER_BUCKET, e.over_bucket);
-    put64(hdr + AFV_INDEX_H_REQUEST, afv_index_request_hash(p->request));
-    name_into(hdr + AFV_INDEX_H_KEY_NAME, p->request->key);
-    name_into(hdr + AFV_INDEX_H_READING_NAME, p->request->reading);
-    put32(hdr + AFV_INDEX_H_LOST, lost);
+    put32(hdr + AFV_INDEX_H_KEYS, b->e.kept);
+    put32(hdr + AFV_INDEX_H_BITS, b->e.bits);
+    put32(hdr + AFV_INDEX_H_LARGEST, b->e.largest);
+    put32(hdr + AFV_INDEX_H_FLAGS, b->exact ? AFV_INDEX_F_EXACT : 0);
+    put64(hdr + AFV_INDEX_H_SOURCE, b->p.source_mod_ms);
+    put64(hdr + AFV_INDEX_H_BUILT, b->p.built_ms);
+    put32(hdr + AFV_INDEX_H_NOTES, b->notes1);
+    put32(hdr + AFV_INDEX_H_KEYED, b->keyed1);
+    put32(hdr + AFV_INDEX_H_OVER_CAP, b->e.over_cap);
+    put32(hdr + AFV_INDEX_H_OVER_BUCKET, b->e.over_bucket);
+    put64(hdr + AFV_INDEX_H_REQUEST, afv_index_request_hash(b->p.request));
+    name_into(hdr + AFV_INDEX_H_KEY_NAME, b->p.request->key);
+    name_into(hdr + AFV_INDEX_H_READING_NAME, b->p.request->reading);
+    put32(hdr + AFV_INDEX_H_LOST, b->lost);
     put32(hdr + AFV_INDEX_H_CHECK, (uint32_t)(sha_key(0, hdr, AFV_INDEX_H_CHECK, NULL, 0) >> 32));
-    if (out->write(out->ud, 0, hdr, sizeof(hdr)) < 0)
-        goto done;
-    rc = 0;
-    stats->notes = notes;
-    stats->keyed = keyed;
-    stats->too_long = too_long;
-    stats->keys = e.kept;
-    stats->over_cap = e.over_cap;
-    stats->over_bucket = e.over_bucket;
-    stats->lost = lost;
-    stats->bits = e.bits;
-    stats->largest = e.largest;
-    stats->passes = passes;
-    stats->exact = exact;
-    stats->bytes = e.keys_at + 8ull * e.kept;
-done:
-    stats->mem_peak = m.peak ? m.peak + skew : 0;
-    return rc;
+    if (b->out.write(b->out.ud, 0, hdr, sizeof(hdr)) < 0) {
+        peak(b, st);
+        return fail(b);
+    }
+    memset(st, 0, sizeof(*st));
+    st->notes = b->notes1;
+    st->keyed = b->keyed1;
+    st->too_long = b->too_long1;
+    st->keys = b->e.kept;
+    st->over_cap = b->e.over_cap;
+    st->over_bucket = b->e.over_bucket;
+    st->lost = b->lost;
+    st->bits = b->e.bits;
+    st->largest = b->e.largest;
+    st->passes = b->passes;
+    st->exact = b->exact;
+    st->bytes = b->e.keys_at + 8ull * b->e.kept;
+    peak(b, st);
+    if (b->fs && publish_finish(b, st) < 0) {
+        b->phase = PHASE_FAILED;
+        return -1;
+    }
+    b->phase = PHASE_DONE;
+    return 0;
+}
+
+int afv_index_end_pass(AfvIndexBuild *b, int last, AfvIndexStats *stats)
+{
+    if (stats)
+        memset(stats, 0, sizeof(*stats));
+    if (!live(b)) {
+        if (b && b->live == LIVE)
+            peak(b, stats);
+        return -1;
+    }
+    if (b->phase == PHASE_FIRST) {
+        b->notes1 = b->notes;
+        b->keyed1 = b->keyed;
+        b->too_long1 = b->too_long;
+        b->e.bits = bits_for(b->keyed);
+        b->e.max_keys = b->p.max_keys && b->p.max_keys < AFV_INDEX_MAX_KEYS ? b->p.max_keys : AFV_INDEX_MAX_KEYS;
+        b->e.keys_at = AFV_INDEX_HEADER + 4ull * ((1ull << b->e.bits) + 1);
+        b->e.cur = UINT32_MAX;
+        if (b->h.held == b->keyed || last) {
+            if (b->h.held < b->keyed) { /* the keys that fitted, and the count of those that did not */
+                b->exact = 0;
+                b->lost = b->keyed - (uint32_t)b->h.held;
+            }
+            emit_sorted(&b->e, b->h.keys, b->h.held);
+            return finish(b, stats);
+        }
+        next_range(b, 0);
+    } else {
+        b->passes++;
+        if (b->notes != b->notes1 || b->keyed != b->keyed1 || b->in_range != b->range_sum) {
+            peak(b, stats);
+            return fail(b); /* the notes changed between two passes */
+        }
+        if (b->h.held < b->range_sum) { /* one cell alone over the array: what fitted */
+            b->exact = 0;
+            b->lost += b->range_sum - (uint32_t)b->h.held;
+        }
+        emit_sorted(&b->e, b->h.keys, b->h.held);
+        if (!next_range(b, b->c1))
+            return finish(b, stats);
+        if (last) { /* the cells left: lost */
+            b->exact = 0;
+            for (uint32_t c = b->c0; c < CELLS; c++)
+                b->lost += b->hist[c];
+            return finish(b, stats);
+        }
+    }
+    b->phase = PHASE_RANGE;
+    b->notes = b->keyed = b->too_long = b->in_range = 0;
+    b->h.held = 0;
+    peak(b, stats);
+    return AFV_INDEX_AGAIN;
+}
+
+void afv_index_abort(AfvIndexBuild *b)
+{
+    if (live(b))
+        fail(b);
+}
+
+/* A source's notes into a build, pass after pass: the pull wrappers' loop. */
+static int drive(AfvIndexBuild *b, const AfvIndexSource *src, AfvIndexStats *stats)
+{
+    for (;;) {
+        AfvIndexNote n;
+        int64_t type = 0;
+        int rc, have = 0;
+        while ((rc = src->next(src->ud, &n)) > 0) {
+            if ((!have || n.notetype_id != type) && afv_index_notetype(b, n.notetype_id, n.notetype, n.field_names) < 0) {
+                rc = -1;
+                break;
+            }
+            type = n.notetype_id;
+            have = 1;
+            if (afv_index_note(b, n.notetype_id, n.flds, n.flds_len) < 0) {
+                rc = -1;
+                break;
+            }
+        }
+        if (rc < 0) {
+            afv_index_abort(b);
+            peak(b, stats);
+            return rc;
+        }
+        rc = afv_index_end_pass(b, !src->rewind, stats);
+        if (rc != AFV_INDEX_AGAIN)
+            return rc;
+        if ((rc = src->rewind(src->ud)) < 0) {
+            afv_index_abort(b);
+            peak(b, stats);
+            return rc;
+        }
+    }
+}
+
+int afv_index_build(void *mem, size_t mem_size, const AfvIndexParams *p, const AfvIndexSource *src,
+                    const AfvIndexSink *out, AfvIndexStats *stats)
+{
+    AfvIndexBuild *b = afv_index_begin(mem, mem_size, p, out);
+    memset(stats, 0, sizeof(*stats));
+    return b ? drive(b, src, stats) : -1;
 }
 
 /* ---------------- the whole-file check ---------------- */
@@ -1232,15 +1402,10 @@ int afv_index_check(const AfvIndexFile *f, void *scratch, size_t cap, AfvIndexIn
 
 /* ---------------- publishing ---------------- */
 
-typedef struct {
-    const AfvIndexFs *fs;
-    int h;
-} FsSink;
-
 static int fs_sink_write(void *ud, uint64_t off, const void *p, size_t n)
 {
-    FsSink *s = ud;
-    return s->fs->write(s->fs->ud, s->h, off, p, n);
+    AfvIndexBuild *b = ud;
+    return b->fs->write(b->fs->ud, b->handle, off, p, n);
 }
 
 /* dir "/" client suffix, into out (cap bytes): 0, or -1 when it does not fit. */
@@ -1256,67 +1421,91 @@ static int path_of(char *out, size_t cap, const char *dir, const char *client, c
     return 0;
 }
 
-int afv_index_publish(const AfvIndexFs *fs, const char *dir, const char *client, void *mem, size_t mem_size,
-                      const AfvIndexParams *p, const AfvIndexSource *src, AfvIndexStats *stats)
+AfvIndexBuild *afv_index_publish_begin(void *mem, size_t mem_size, const AfvIndexParams *p, const AfvIndexFs *fs,
+                                       const char *dir, const char *client)
 {
-    char path[256], tmp[256], old[256];
-    AfvIndexFile f;
-    AfvIndexInfo info;
-    FsSink sink;
-    AfvIndexSink out = {&sink, fs_sink_write};
-    int rc, h, had, moved = 0;
-    memset(stats, 0, sizeof(*stats));
-    if (!afv_index_client_ok(client) || !p->request || path_of(path, sizeof(path), dir, client, ".idx") ||
-        path_of(tmp, sizeof(tmp), dir, client, ".idx.tmp") || path_of(old, sizeof(old), dir, client, ".idx.old") ||
-        mem_size < afv_index_min_mem())
-        return -1;
-    /* an earlier publish stopped between its renames: finished (the .old goes) or undone (it comes back) */
+    char path[PATH_CAP], tmp[PATH_CAP], old[PATH_CAP];
+    size_t skew = (size_t)(-(uintptr_t)mem & 7u);
+    AfvIndexBuild *b;
+    int had, h;
+    if (!fs || !dir || !afv_index_client_ok(client) || !p || !p->request || !mem || mem_size < skew ||
+        mem_size - skew < afv_index_min_mem() || path_of(path, sizeof(path), dir, client, ".idx") ||
+        path_of(tmp, sizeof(tmp), dir, client, ".idx.tmp") || path_of(old, sizeof(old), dir, client, ".idx.old"))
+        return NULL;
+    /* an earlier publication stopped between its renames: finished (the .old goes) or undone (it comes back) */
     if ((had = fs->exists(fs->ud, old)) < 0)
-        return -1;
+        return NULL;
     if (had) {
         if ((had = fs->exists(fs->ud, path)) < 0)
-            return -1;
+            return NULL;
         if (had ? fs->remove(fs->ud, old) < 0 : fs->rename(fs->ud, old, path) < 0)
-            return -1;
+            return NULL;
         if (fs->sync(fs->ud) < 0)
-            return -1;
+            return NULL;
     }
     fs->remove(fs->ud, tmp); /* an interrupted write's (readers ignore it) */
     if ((h = fs->create(fs->ud, tmp)) < 0)
-        return -1;
-    sink = (FsSink){fs, h};
-    rc = afv_index_build(mem, mem_size, p, src, &out, stats);
-    if (!rc && fs->flush(fs->ud, h) < 0)
+        return NULL;
+    if (!(b = start(mem, mem_size, p))) {
+        fs->close(fs->ud, h);
+        fs->remove(fs->ud, tmp);
+        return NULL;
+    }
+    b->fs = fs;
+    b->handle = h;
+    memcpy(b->path, path, sizeof(path));
+    memcpy(b->tmp, tmp, sizeof(tmp));
+    memcpy(b->old, old, sizeof(old));
+    b->out = (AfvIndexSink){b, fs_sink_write};
+    return b;
+}
+
+/* The written .tmp flushed, closed, read back whole, then in the index's place (docs/interface.md's
+ * replace: the old one renamed to .old first, removed after). 0, or -1 with the .tmp removed. */
+static int publish_finish(AfvIndexBuild *b, const AfvIndexStats *st)
+{
+    const AfvIndexFs *fs = b->fs;
+    AfvIndexFile f;
+    AfvIndexInfo info;
+    int rc = 0, had, moved = 0;
+    if (fs->flush(fs->ud, b->handle) < 0)
         rc = -1;
-    if (fs->close(fs->ud, h) < 0)
+    if (fs->close(fs->ud, b->handle) < 0)
         rc = -1;
-    /* read back whole, as a client would find it */
+    b->handle = -1;
     if (!rc) {
-        if (fs->open_read(fs->ud, tmp, &f) < 0) {
+        if (fs->open_read(fs->ud, b->tmp, &f) < 0) {
             rc = -1;
-        } else {
-            rc = afv_index_check(&f, mem, 4096, &info) || f.size != stats->bytes || info.keys != stats->keys ||
-                         info.request_hash != afv_index_request_hash(p->request) ? -1 : 0;
+        } else { /* the check reads through the key array, free now (at least 8 KiB) */
+            rc = afv_index_check(&f, b->h.keys, 8u * AFV_INDEX_MIN_HELD, &info) || f.size != st->bytes ||
+                         info.keys != st->keys || info.request_hash != afv_index_request_hash(b->p.request) ? -1 : 0;
             fs->close_read(fs->ud, &f);
         }
     }
-    /* the old one aside, the new one in its place */
-    if (!rc && (had = fs->exists(fs->ud, path)) != 0) {
-        if (had < 0 || fs->rename(fs->ud, path, old) < 0)
+    if (!rc && (had = fs->exists(fs->ud, b->path)) != 0) {
+        if (had < 0 || fs->rename(fs->ud, b->path, b->old) < 0)
             rc = -1;
         else
             moved = 1;
     }
-    if (!rc && fs->rename(fs->ud, tmp, path) < 0) {
+    if (!rc && fs->rename(fs->ud, b->tmp, b->path) < 0) {
         rc = -1;
-        if (moved && fs->rename(fs->ud, old, path) == 0) /* back; else a reader still finds the .old */
+        if (moved && fs->rename(fs->ud, b->old, b->path) == 0) /* back; else a reader still finds the .old */
             moved = 0;
     }
     if (rc)
-        fs->remove(fs->ud, tmp);
+        fs->remove(fs->ud, b->tmp);
     if (fs->sync(fs->ud) < 0)
         rc = -1;
-    if (!rc && moved && (fs->remove(fs->ud, old) < 0 || fs->sync(fs->ud) < 0))
-        rc = -1; /* the new index is in place; the next publish removes the .old */
+    if (!rc && moved && (fs->remove(fs->ud, b->old) < 0 || fs->sync(fs->ud) < 0))
+        rc = -1; /* the new index is in place; the next publication removes the .old */
     return rc;
+}
+
+int afv_index_publish(const AfvIndexFs *fs, const char *dir, const char *client, void *mem, size_t mem_size,
+                      const AfvIndexParams *p, const AfvIndexSource *src, AfvIndexStats *stats)
+{
+    AfvIndexBuild *b = afv_index_publish_begin(mem, mem_size, p, fs, dir, client);
+    memset(stats, 0, sizeof(*stats));
+    return b ? drive(b, src, stats) : -1;
 }

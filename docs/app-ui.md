@@ -195,10 +195,10 @@ The Vita build's engine is a choice (`vita/CMakeLists.txt` `AFV_ENGINE`):
   app is AGPL-3.0-or-later then. `tools/check_app_imports.py` checks the eboot: no network library
   without the engine; SceNet and SceNetCtl, never SceHttp or SceSsl, with it.
 
-**The rslib link, measured** (the vitasdk 2026.08 container, 2026-10-19, head `542d487`): with the
-bridge CI's rslib-vita job built reproducibly from exp/engine-rslib `d198ef8` (ABI 2, vita-z,
-`libafv_rslib.a` 14,696,816 B, sha256 `772d0293…ef58`), `eboot.bin` is 2,963,277 B (sha256
-`c4f53dce…ecf5`), the VPK 2,946,268 B; the ELF's text 4,164,940 B, data 13,020 B, bss 735,860 B
+**The rslib link, measured** (the vitasdk 2026.08 container, 2026-10-19, at `8662e32`): with the
+bridge CI's rslib-vita job built reproducibly from exp/engine-rslib `7d5715c` (afv_rslib 0.2.1, ABI 2,
+vita-z, `libafv_rslib.a` 14,715,356 B, sha256 `ad4c335c…2071`), `eboot.bin` is 2,969,356 B (sha256
+`45ee68dd…145c`), the VPK 2,951,346 B; the ELF's text 4,170,736 B, data 13,020 B, bss 735,860 B
 (SceNet's 256 KiB pool and the Inbox count's 128 KiB of note buffers included); 23 import libraries,
 the network's SceNet and SceNetCtl only. CI's `app-vita-rslib` job (`ci/jobs/app-vita-rslib.sh`, with
 no network: `ci/Dockerfile.app-vita-rslib` is engine-vita's image with libvita2d) builds the bridge

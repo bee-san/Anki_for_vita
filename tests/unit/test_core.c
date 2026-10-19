@@ -439,7 +439,31 @@ static void test_inbox(void)
     note_file("rubi", "a4", "{\"v\":1,\"id\":\"a4\",\"notetype\":{\"name\":\"Mining\",\"definition\":\"mining.json\"},"
                             "\"deck\":\"Mining\",\"fields\":{\"Word\":\"猫\",\"Picture\":\"<img src=\\\"p1.jpg\\\">\"},"
                             "\"media\":[\"p1.jpg\"],\"created\":1792399210}");
-    client_file("rubi", "notetypes", "mining.json", "{\"name\":\"Mining\",\"flds\":[{\"name\":\"Word\"}]}");
+    client_file("rubi", "notetypes", "mining.json",
+                "{\"name\":\"Mining\",\"flds\":[{\"name\":\"Word\"},{\"name\":\"Reading\"},{\"name\":\"Picture\"}],"
+                "\"tmpls\":[{\"name\":\"Card 1\",\"qfmt\":\"{{Word}}\",\"afmt\":\"{{Reading}}\"}]}");
+    /* definitions the app refuses before rslib sees them: no templates, a field twice, 65 fields */
+    client_file("rubi", "notetypes", "notmpl.json", "{\"name\":\"N1\",\"flds\":[{\"name\":\"A\"}],\"tmpls\":[]}");
+    client_file("rubi", "notetypes", "twice.json",
+                "{\"name\":\"N2\",\"flds\":[{\"name\":\"A\"},{\"name\":\"A\"}],\"tmpls\":[{}]}");
+    {
+        char big[4096];
+        size_t at = (size_t)snprintf(big, sizeof(big), "{\"name\":\"N3\",\"tmpls\":[{}],\"flds\":[");
+        for (int i = 0; i < 65; i++)
+            at += (size_t)snprintf(big + at, sizeof(big) - at, "%s{\"name\":\"f%d\"}", i ? "," : "", i);
+        snprintf(big + at, sizeof(big) - at, "]}");
+        client_file("rubi", "notetypes", "many.json", big);
+    }
+    note_file("rubi", "d1", "{\"v\":1,\"id\":\"d1\",\"notetype\":{\"name\":\"N1\",\"definition\":\"notmpl.json\"},"
+                            "\"deck\":\"D\",\"fields\":{\"A\":\"x\"},\"created\":1792399220}");
+    note_file("rubi", "d2", "{\"v\":1,\"id\":\"d2\",\"notetype\":{\"name\":\"N2\",\"definition\":\"twice.json\"},"
+                            "\"deck\":\"D\",\"fields\":{\"A\":\"x\"},\"created\":1792399221}");
+    note_file("rubi", "d3", "{\"v\":1,\"id\":\"d3\",\"notetype\":{\"name\":\"N3\",\"definition\":\"many.json\"},"
+                            "\"deck\":\"D\",\"fields\":{\"f0\":\"x\"},\"created\":1792399222}");
+    /* a later version of the interface: left in place, whatever its shape */
+    note_file("rubi", "v2", "{\"v\":2,\"id\":\"v2\",\"whatever\":[1,2,3]}");
+    note_file("rubi", "t1", "{\"v\":1,\"id\":\"t1\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                            "\"fields\":{\"Front\":\"a\"},\"tags\":[\"a\\\"b\"],\"created\":1792399223}");
     client_file("rubi", "media", "p1.jpg", "JPEGBYTES");
     note_file("rubi", "a5", "{\"v\":1,\"id\":\"a5\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
                             "\"fields\":{\"Front\":\"y\"},\"media\":[\"../evil.jpg\"],\"created\":1792399211}");
@@ -510,7 +534,11 @@ static void test_inbox(void)
     CHECK(inbox_has("rubi", "a1.json") && inbox_has("rubi", "a4.json") && inbox_has("rubi", "media/p1.jpg"));
     CHECK(!inbox_has("rubi", "a2.json") && !inbox_has("rubi", "a3.json") && !inbox_has("rubi", "a6.json"));
     CHECK(inbox_has("rubi", "Upper.json"));
-    CHECK(!inbox_has("rubi", "media/taken.jpg")); /* (only the rejected a6 named it) */
+    CHECK(inbox_has("rubi", "media/taken.jpg")); /* (the client's: the app never removes inbox media) */
+    CHECK(result_is("rubi", "d1", "rejected", 0) && result_is("rubi", "d2", "rejected", 0) && result_is("rubi", "d3", "rejected", 0));
+    CHECK(f.n_nts == 3); /* (only Mining was added: no stray note type) */
+    CHECK(!result_is("rubi", "v2", "rejected", 0) && !result_is("rubi", "v2", "added", 0) && inbox_has("rubi", "v2.json"));
+    CHECK(result_is("rubi", "t1", "rejected", 0));
     /* a second run before any sync: the same notes, the store says they exist: still "added" */
     f.adds = 0;
     CHECK(afv_inbox_add(&env, &a, &k) == 0);
@@ -520,7 +548,7 @@ static void test_inbox(void)
     CHECK(afv_inbox_finalize(&env, &a, &k) == 0);
     CHECK(k.final_now == 3 && k.pending == 0);
     CHECK(result_is("rubi", "a1", "added", 1) && result_is("rubi", "a4", "added", 1) && result_is("other", "b1", "added", 1));
-    CHECK(!inbox_has("rubi", "a1.json") && !inbox_has("rubi", "a4.json") && !inbox_has("rubi", "media/p1.jpg"));
+    CHECK(!inbox_has("rubi", "a1.json") && !inbox_has("rubi", "a4.json") && inbox_has("rubi", "media/p1.jpg"));
     /* a client hands the same GUID in again under a new id: exists (the GUID decides) */
     note_file("other", "b3", "{\"v\":1,\"id\":\"b3\",\"guid\":\"SAMEGUID\",\"notetype\":{\"name\":\"Basic\"},"
                              "\"deck\":\"Default\",\"fields\":{\"Front\":\"q\"},\"created\":1792399214}");

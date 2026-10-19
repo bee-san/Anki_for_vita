@@ -469,7 +469,7 @@ int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
     rsl_auth auth;
     rsl_sync_out out;
     Prog pr = {ui, AFV_SYNC_STAGE_SYNC};
-    int rc, rr = RSL_OK, synced = 0, opened = 0, pending = 0, deferred = 0, replaced = 0;
+    int rc, rr = RSL_OK, synced = 0, opened = 0, pending = 0;
     int64_t last_sync, col_mod = 0, col_usn = 0;
     memset(r, 0, sizeof(*r));
     r->index_keys = -1;
@@ -518,28 +518,7 @@ int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
     env.store = &store;
     auth.endpoint = acc.endpoint;
     auth.hkey = acc.hkey;
-    /* 1. the inbox's notes into the collection. Not into one that is empty or has never synced
-     * (a new Vita, a new account): its notes would make it non-empty, and rslib would then offer
-     * to upload it over the server's collection (meta.rs: upload_ok = !local.empty || remote.empty).
-     * They wait until the collection is the server's (step 3). */
-    {
-        rsl_counts c0;
-        memset(&c0, 0, sizeof(c0));
-        if ((rr = rsl_collection_info(ctx, &col_mod, &col_usn)) != RSL_OK || (rr = rsl_get_counts(ctx, &c0)) != RSL_OK) {
-            rc = map_rc(rr);
-            goto bridge_error;
-        }
-        deferred = col_usn == 0 || c0.notes == 0;
-    }
-    if (deferred) {
-        elog("inbox: the collection is empty or has never synced: the inbox waits for the sync");
-    } else {
-        if (ui && ui->progress)
-            ui->progress(ui->ud, AFV_SYNC_STAGE_INBOX, 0, 0);
-        if ((rc = afv_inbox_add(&env, a, &k)))
-            goto done;
-    }
-    /* 2. the sync (AnkiDroid's Sync.kt: normal sync first; a full one only on the user's answer) */
+    /* 1. the sync that brings the collection up to date (AnkiDroid's Sync.kt: normal sync first; a full one only on the user's answer) */
     if (ui && ui->progress)
         ui->progress(ui->ud, AFV_SYNC_STAGE_CHECK, 0, 0);
     memset(&out, 0, sizeof(out));
@@ -578,7 +557,6 @@ int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
                 rc = map_rc(rr);
                 goto bridge_error;
             }
-            replaced = !upload; /* the collection is the server's now */
             synced = 1;
             r->outcome = AFV_SYNC_SYNCED;
         }
@@ -592,19 +570,27 @@ int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
     }
     if (out.server_message[0]) /* the server's own note to the user, as given */
         afv_snprintf(r->message, sizeof(r->message), "%s", out.server_message);
-    /* 3. the inbox into a collection that is the server's now: the one that waited (step 1), or
-     * again after a download replaced the collection (its notes the server did not have are
-     * added back from the inbox, whose files stay until final: no backup needed). A normal sync
-     * sends what it added. */
-    if (synced && (deferred || replaced)) {
-        AfvInboxCounts again;
-        memset(&again, 0, sizeof(again));
+    /* 2. the inbox, into the collection the server has just given: GUIDs and duplicate_check are
+     * checked against that fresh copy (docs/interface.md). Never before a sync succeeded: a new or
+     * stale collection is never changed, so it is never offered as an upload over the server's
+     * (rslib meta.rs: upload_ok = !local.empty || remote.empty). After a full download its notes
+     * that the server did not have come back from the inbox, whose files stay until final. A second
+     * normal sync sends what it changed (col.mod moved). */
+    if (synced) {
+        int64_t mod1 = 0;
         if (ui && ui->progress)
             ui->progress(ui->ud, AFV_SYNC_STAGE_INBOX, 0, 0);
-        if ((rc = afv_inbox_add(&env, a, &again)))
+        if ((rr = rsl_collection_info(ctx, &col_mod, &col_usn)) != RSL_OK) {
+            rc = map_rc(rr);
+            goto bridge_error;
+        }
+        if ((rc = afv_inbox_add(&env, a, &k)))
             goto done;
-        k = again; /* (the results that hold for this collection) */
-        if (again.inserted > 0) {
+        if ((rr = rsl_collection_info(ctx, &mod1, &col_usn)) != RSL_OK) {
+            rc = map_rc(rr);
+            goto bridge_error;
+        }
+        if (mod1 != col_mod || k.inserted > 0) {
             pr.stage = AFV_SYNC_STAGE_SYNC;
             memset(&out, 0, sizeof(out));
             if ((rr = rsl_sync(ctx, &auth, RSL_SYNC_MEDIA, &out, on_progress, &pr)) != RSL_OK) {
@@ -616,10 +602,12 @@ int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
                 r->upload_ok = out.upload_ok;
                 r->download_ok = out.download_ok;
                 synced = 0;
+            } else {
+                r->outcome = AFV_SYNC_SYNCED;
             }
         }
     }
-    /* 4. the inbox's notes the server has now are final (decided by the sync's own success, never
+    /* 3. the inbox's notes the server has now are final (decided by the sync's own success, never
      * by usn: rslib clears the pending usns before a full upload is accepted) */
     if (synced && !(rc = afv_inbox_finalize(&env, a, &fin)))
         r->notes_done = fin.final_now;

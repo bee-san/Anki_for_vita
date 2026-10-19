@@ -91,7 +91,7 @@ enum { Q_NONE, Q_SERVER, Q_SIGN_OUT, Q_FULL, Q_UPLOAD, Q_SIGN_IN_AGAIN };
 enum { A_CANCEL, A_ANKIWEB, A_OWN_SERVER, A_SIGN_OUT, A_DOWNLOAD, A_UPLOAD, A_REPLACE, A_SIGN_IN };
 typedef struct {
     int id;
-    char title[64], text[480];
+    char title[64], text[640];
     int n, focus;
     int action[3];
     char label[3][40];

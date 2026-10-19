@@ -105,20 +105,21 @@ workspace entries, the tokio `signal` lines and the two `pub` changes.
 
 Peak heap of a sync call on the host, every malloc'd byte counted (Rust, SQLite, zstd, rustls and
 ring: `heapcount.so`), with the Vita's SQLite settings (`sqlite_cache_kib` 2048,
-`sqlite_soft_heap_kib` 4096). "Work" is the peak minus the 1.7 MiB an open collection holds.
-Measured on the host, 2026-10-19 (`tests/ram.sh`, the Vita-VFS host build), with collections made by
-the pinned anki package (Basic notes shaped like mined ones, a third of the cards with four
-reviews; the 10k one with 20 MB of media in 340 files). MiB:
+`sqlite_soft_heap_kib` 4096). "Work" is the peak minus the 1.6 MiB an open collection holds.
+Measured on the host, 2026-10-19 (`tests/ram.sh`, the Vita-VFS host build of the bridge at
+7d5715c, in CI's container), with collections made by the pinned anki package (Basic notes shaped
+like mined ones, a third of the cards with four reviews; the 10k one with 20 MB of media in 340
+files). MiB:
 
 | Call | 1,000 notes | 10,000 notes | 50,000 notes (a 34 MB file) |
 | --- | ---: | ---: | ---: |
-| full download | 5.23 (work 3.57) | 7.06 (5.40) | 7.06 (5.40) |
-| normal sync (20 notes, 20 reviews from the desktop) | 5.80 (4.10) | 6.82 (5.12) | 7.56 (5.86) |
-| full upload | 5.38 (3.68) | 5.59 (3.89) | 5.59 (3.89) |
-| `rsl_notes_foreach`, every note | 2.17 (0.47) | 3.73 (2.03) | 3.73 (2.03) |
-| media sync, 340 files / 20 MB down | | 6.05 (4.35) | |
+| full download | 5.13 (work 3.57) | 6.88 (5.32) | 6.88 (5.32) |
+| normal sync (20 notes, 20 reviews from the desktop) | 5.71 (4.10) | 6.75 (5.15) | 7.43 (5.82) |
+| full upload | 5.29 (3.68) | 5.49 (3.89) | 5.49 (3.89) |
+| `rsl_notes_foreach`, every note | 2.07 (0.47) | 3.63 (2.03) | 3.63 (2.03) |
+| media sync, 340 files / 20 MB down | | 5.95 (4.35) | |
 
-The process's whole peak RSS, code included, was 11.2-24.1 MiB. What grows from 1,000 to 10,000
+The process's whole peak RSS, code included, was 11.4-24.0 MiB. What grows from 1,000 to 10,000
 notes is SQLite's page cache filling to its 2 MiB cap; from 10,000 to 50,000 the peaks are flat
 (the normal sync's +0.7 MiB is the same cache). As released, without the streaming patch and these
 two settings, a 50,000-note full upload peaked at 72.3 MiB and a full download at 38.5 MiB
@@ -138,9 +139,9 @@ The buffers, by name:
   time; `rsl_notes_foreach` holds one note's fields.
 
 **On the Vita** [estimate]: everything comes from newlib's malloc, so the engine needs a newlib heap
-of at least the measured peak (7.6 MiB at 50,000 notes) plus the allocator's overhead and
+of at least the measured peak (7.4 MiB at 50,000 notes) plus the allocator's overhead and
 fragmentation; 16 MiB is a reasonable start, out of the game budget's 256 MiB. Pointer sizes and the
-allocator differ from the host's; to measure on a console. The test SELF's code segment is 4.06 MB
+allocator differ from the host's; to measure on a console. The test SELF's code segment is 4.07 MB
 (text, below), which the process loads and keeps.
 
 ## The Vita build
@@ -148,14 +149,14 @@ allocator differ from the host's; to measure on a console. The test SELF's code 
 `armv7-sony-vita-newlibeabihf` (a Tier-3 target: Rust nightly-2026-10-11 with `-Z build-std`), profile
 `vita-z` (`opt-level = "z"`, fat LTO, one codegen unit, `panic = "abort"`), every build path remapped
 (`--remap-path-prefix`, `-ffile-prefix-map`). Linked with the C test driver into a normal
-application's SELF, in CI's image (VitaSDK 2026.08 by digest), measured:
+application's SELF, in CI's image (VitaSDK 2026.08 by digest), measured at 7d5715c:
 
 | | bytes |
 | --- | ---: |
-| `libafv_rslib.a` | 14,696,816 |
-| test driver ELF: text (code, rodata, exidx) / data / bss | 4,063,500 / 11,020 / 296,388 |
-| `.text` / `.rodata` | 2,683,200 / 1,306,976 |
-| SELF (`vita-make-fself -c`) | 2,876,616 |
+| `libafv_rslib.a` | 14,715,356 |
+| test driver ELF: text (code, rodata, exidx) / data / bss | 4,067,504 / 11,020 / 296,396 |
+| `.text` / `.rodata` | 2,685,892 / 1,308,064 |
+| SELF (`vita-make-fself -c`) | 2,879,904 |
 
 The checks (`ci/check_vita.py`, in the CI job): the only network libraries the ELF imports are
 SceNet and SceNetCtl (all imports: SceIofilemgr, SceLibKernel, SceLibRng, SceNet, SceNetCtl,

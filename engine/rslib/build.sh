@@ -31,6 +31,7 @@
 #   ram        tests/ram.sh (host memory for 1k/10k/50k-note collections, the host-vfs build)
 #   lock       after a change of the bridge's dependencies: lets cargo update the lock for the
 #              bridge alone (no other crate changes) and copies it back to engine/rslib/Cargo.lock
+#   licences   engine/rslib/licences-vita.tsv: every crate the Vita build links, its licence and pin
 #
 # Environment: WORK (default <repo>/build/rslib), AFV_TOOLCHAIN (where ci/install-toolchain.sh put
 # rustup, the proxies and protoc; default WORK), CARGO_HOME (the crate cache; default WORK/cargo),
@@ -178,11 +179,24 @@ step_vita_link() {
 }
 
 step_check_vita() {
+    vita_env
     local p
     for p in $PROFILES; do
         python3 "$HERE/ci/check_vita.py" --elf "$WORK/vita/$p/rsl_driver.elf" --lib "$WORK/vita/$p/libafv_rslib.a" \
             --self "$WORK/vita/$p/eboot.bin" --forbid "$ROOT" --forbid "$WORK" --forbid "$CARGO_HOME" --forbid "$RUSTUP_HOME"
     done
+    # the insecure-http feature (http:// endpoints, host tests only) does not even compile for the Vita
+    p=${PROFILES%% *}
+    if (cd "$ANKI" && CARGO_TARGET_DIR=$WORK/target-vita cargo +"$VITA_TOOLCHAIN" build --locked -p afv_rslib \
+        --target "$VITA_TARGET" -Z build-std=std,panic_abort --profile "$p" --features insecure-http -j"$JOBS" \
+        < /dev/null > "$WORK/vita/insecure-http.log" 2>&1); then
+        echo "FAIL: the insecure-http feature built for the Vita"; exit 1
+    fi
+    if grep -q "for host test builds only" "$WORK/vita/insecure-http.log"; then
+        echo "PASS: a Vita build with the insecure-http feature stops at the bridge's compile_error"
+    else
+        echo "FAIL: the insecure-http build failed for another reason ($WORK/vita/insecure-http.log)"; tail -20 "$WORK/vita/insecure-http.log"; exit 1
+    fi
 }
 
 step_test() {
@@ -206,7 +220,13 @@ step_lock() {
     cat "$HERE/patches/anki-$ANKI_TAG.patch" "$HERE/Cargo.lock" | sha256sum | cut -c1-64 > "$ANKI/.afv-patch"
 }
 
-[ $# -gt 0 ] || { sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+step_licences() {
+    (cd "$ANKI" && cargo +"$HOST_TOOLCHAIN" tree --locked --offline -p afv_rslib --target "$VITA_TARGET" \
+        -e normal,no-proc-macro --prefix none --format '{p}|{l}' < /dev/null) |
+        python3 "$HERE/ci/crate_licences.py" "$HERE/Cargo.lock" > "$HERE/licences-vita.tsv"
+}
+
+[ $# -gt 0 ] || { sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 for s in "$@"; do
     case $s in
         setup) step_setup ;;
@@ -218,6 +238,7 @@ for s in "$@"; do
         test) step_test ;;
         ram) step_ram ;;
         lock) step_lock ;;
+        licences) step_licences ;;
         *) log "unknown step $s"; exit 2 ;;
     esac
 done

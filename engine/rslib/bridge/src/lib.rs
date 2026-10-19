@@ -241,11 +241,27 @@ impl From<AnkiError> for Fail {
                 SyncErrorKind::ResyncRequired
                 | SyncErrorKind::DatabaseCheckRequired
                 | SyncErrorKind::SanityCheckFailed { .. } => RSL_E_SANITY,
+                // rslib reports a connection lost in the middle of a transfer's body as a sync error
+                // ("HttpError { code: 303, context: \"reading stream\" ... ConnectionAborted ...}"):
+                // to the app that is the network, not the server
+                SyncErrorKind::Other
+                    if source.info.contains("ConnectionAborted")
+                        || source.info.contains("ConnectionReset")
+                        || source.info.contains("stream failure") =>
+                {
+                    RSL_E_NETWORK
+                }
                 _ => RSL_E_SERVER,
             },
             AnkiError::NetworkError { source } => {
+                // a refused certificate or a failed handshake (rustls's causes, kept by the patch);
+                // not a connection that just closed (rustls names "TLS close_notify" then)
                 let info = source.info.to_ascii_lowercase();
-                if info.contains("certificate") || info.contains("tls") || info.contains("handshake") {
+                if info.contains("certificate")
+                    || info.contains("handshake")
+                    || info.contains("fatal alert")
+                    || info.contains("peer is incompatible")
+                {
                     RSL_E_TLS
                 } else {
                     match source.kind {

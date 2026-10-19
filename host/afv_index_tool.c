@@ -1,5 +1,5 @@
 /* afv-index: the duplicate index's C code on the host (src/index/afv_index.h), for its tests
- * (tests/test_afv_index.py) and measurements (docs/duplicate-index.md).
+ * (tests/index/test_afv_index.py) and measurements (docs/duplicate-index.md).
  *
  *   afv-index build NOTES OUT [--mem BYTES] [--built-ms MS] [--max-keys N] [--no-rewind]
  *       the index of a notes stream (tools/afv_index.py notes COLLECTION REQUEST NOTES) with the

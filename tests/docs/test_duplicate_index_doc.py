@@ -56,7 +56,7 @@ class DuplicateIndexDoc(unittest.TestCase):
         largest = ref.HEADER + 4 * ((1 << ref.MAX_BITS) + 1) + 8 * ref.MAX_KEYS
         self.assertIn(f"The largest file is {largest:,} bytes", DOC)
         self.assertIn(f"at most {ref.HEADER + 8 + 8 * ref.MAX_BUCKET} bytes", DOC)
-        self.assertIn(f"keeps the\n{ref.MAX_KEYS:,} smallest", DOC)
+        self.assertIn(f"the file at most {ref.MAX_KEYS:,} keys", DOC)
 
 
 if __name__ == "__main__":

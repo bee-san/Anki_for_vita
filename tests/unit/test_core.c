@@ -564,6 +564,12 @@ static void test_inbox(void)
                             "\"fields\":{\"Front\":\"a\"},\"tags\":[\"a\\u3000b\"],\"created\":1792399223}");
     note_file("rubi", "t2", "{\"v\":1,\"id\":\"t2\",\"notetype\":{\"name\":\"Basic\",\"name\":\"Basic\"},\"deck\":\"Default\","
                             "\"fields\":{\"Front\":\"a\"},\"created\":1792399224}");
+    note_file("rubi", "t5", "{\"v\":1,\"id\":\"t5\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                            "\"fields\":{\"Front\":\"a\"},\"tags\":[\"x\\u00a0y\"],\"created\":1792399226}");
+    note_file("rubi", "t6", "{\"v\":1,\"id\":\"t6\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                            "\"fields\":{\"Front\":\"a\"},\"tags\":[\"a b\"],\"created\":1792399227}");
+    /* F6: a later version's file that holds a key twice (or a NUL) is malformed, not left in place */
+    note_file("rubi", "v3", "{\"v\":2,\"id\":\"v3\",\"id\":\"v3\"}");
     note_file("rubi", "t3", "{\"v\":1,\"id\":\"t3\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
                             "\"fields\":{\"Front\":\"a\"},\"created\":1000000000}");
     note_file("rubi", "t4", "{\"v\":1,\"id\":\"t4\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
@@ -645,6 +651,7 @@ static void test_inbox(void)
     CHECK(result_is("rubi", "e4", "rejected", 0) && result_is("rubi", "e5", "rejected", 0));
     CHECK(result_is("rubi", "f1", "rejected", 0) && result_is("rubi", "g1", "rejected", 0));
     CHECK(!result_is("rubi", "v2", "rejected", 0) && !result_is("rubi", "v2", "added", 0) && inbox_has("rubi", "v2.json"));
+    CHECK(result_is("rubi", "t5", "rejected", 0) && result_is("rubi", "t6", "rejected", 0) && result_is("rubi", "v3", "rejected", 0));
     CHECK(result_is("rubi", "t1", "rejected", 0) && result_is("rubi", "t2", "rejected", 0) &&
           result_is("rubi", "t3", "rejected", 0) && result_is("rubi", "t4", "rejected", 0));
     /* a second run before any sync: the same notes, the store says they exist: still "added" */
@@ -702,6 +709,25 @@ static void test_inbox(void)
         snprintf(p, sizeof(p), "%s/outbox/rubi/j1.json", root);
         remove(p);
         CHECK(afv_inbox_finalize(&env, &a, &k) == 0 && result_is("rubi", "j1", "added", 1) && !inbox_has("rubi", "j1.json"));
+    }
+    /* F5: a file where outbox/<client>/ goes (any app can make one) stops only that client's reports,
+     * never the sync: the notes are added, their records written, their inbox files kept until the
+     * reports can be written; then the next sync writes them */
+    {
+        char p[600];
+        snprintf(p, sizeof(p), "%s/outbox/evil", root);
+        put(p, "not a folder");
+        note_file("evil", "e1", "{\"v\":1,\"id\":\"e1\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                                "\"fields\":{\"Front\":\"evil\"},\"created\":1792399700}");
+        note_file("evil", "e2", "{\"v\":1,\"id\":\"e2\",\"notetype\":{\"name\":\"NoSuch\"},\"deck\":\"Default\","
+                                "\"fields\":{\"Front\":\"x\"},\"created\":1792399701}");
+        note_file("good", "g1", "{\"v\":1,\"id\":\"g1\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                                "\"fields\":{\"Front\":\"good\"},\"created\":1792399702}");
+        CHECK(afv_inbox_add(&env, &a, &k) == 0 && result_is("good", "g1", "added", 0));
+        CHECK(inbox_has("evil", "e1.json") && inbox_has("evil", "e2.json")); /* (kept: their reports are not written) */
+        remove(p);
+        CHECK(afv_inbox_add(&env, &a, &k) == 0 && result_is("evil", "e1", "added", 0) && result_is("evil", "e2", "rejected", 0));
+        CHECK(!inbox_has("evil", "e2.json")); /* (final and reported now) */
     }
     /* E1: a first duplicate_check field that is empty once normalised compares nothing: no duplicate */
     f.notes[f.n_notes].nid = 1792399600000LL;
@@ -1178,6 +1204,47 @@ static void test_account(void)
         fi_fail_sync = 1;
         CHECK(afv_account_remove(&afs, aroot) == AFV_E_SYNC_LOCAL && aholds(NULL) == 0);
         fi_fail_sync = 0;
+    }
+    /* the endpoint's one grammar (audit-afv-app F1: h6/url_probes.txt's cases and more) */
+    {
+        static const char *const refused[] = {
+            "https://alice:s3cret@anki.example.net/", "https://u:p@ss@anki.example.net/",
+            "https://sync.ankiweb.net\\@evil.example/", "https://evil.example\\@sync.ankiweb.net/",
+            "https://sync.ankiweb%2Enet/", "https://anki.example.net/?a=b", "https://anki.example.net:notaport/",
+            "Https://anki.example.net/", "https://anki.example.net\\users\\alice", "http://anki.example.net/",
+            "https://anki.example.net/#x", "https://", "https://.a/", "https://a./", "https://a..b/", "https://-a/",
+            "https://a:0/", "https://a:65536/", "https://a:/", "https://[]/", "https://[::1/", "https://a b/",
+            "https://a/b c", "https://a/%41", "ftp://a/", "anki.example.net", ""};
+        static const char *const taken[][2] = {
+            {"https://[::1]:27701/", "https://[::1]:27701/"},
+            {"https://anki.example.net/sync-prefix", "https://anki.example.net/sync-prefix"},
+            {"https://ANKI.Example.NET:27701/", "https://anki.example.net:27701/"},
+            {"https://sync.ankiweb.net/", "https://sync.ankiweb.net/"}, {"https://192.168.1.10:8080/", "https://192.168.1.10:8080/"},
+            {"https://localhost:58677/", "https://localhost:58677/"}, {"https://[2001:DB8::1]/", "https://[2001:db8::1]/"},
+            {"https://a.b/c_d/~e-f/", "https://a.b/c_d/~e-f/"}};
+        char out[AFV_ENDPOINT_MAX];
+        for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++)
+            if (afv_endpoint_ok(refused[i])) {
+                fprintf(stderr, "FAIL endpoint taken: %s\n", refused[i]);
+                failures++;
+            }
+        checks++;
+        for (size_t i = 0; i < sizeof(taken) / sizeof(taken[0]); i++)
+            CHECK(afv_endpoint_ok(taken[i][0]) && !afv_endpoint_lower(taken[i][0], out, sizeof(out)) && !strcmp(out, taken[i][1]));
+        /* a stored account whose endpoint breaks the grammar, or has capitals in its host, is unreadable */
+        areset();
+        {
+            const char *t = "{\"v\":1,\"endpoint\":\"https://evil.example\\\\@sync.ankiweb.net/\",\"user\":\"" USER "\",\"hkey\":\"" HKEY "\"}";
+            aput("account.json", t, strlen(t));
+            CHECK(aholds(USER) == -1);
+        }
+        {
+            const char *t = "{\"v\":1,\"endpoint\":\"https://ANKI.example.net/\",\"user\":\"" USER "\",\"hkey\":\"" HKEY "\"}";
+            aput("account.json", t, strlen(t));
+            CHECK(aholds(USER) == -1);
+        }
+        acc_set(&a, "https://evil.example\\@sync.ankiweb.net/", USER, HKEY);
+        CHECK(afv_account_write(&afs, aroot, &a) == AFV_E_PARSE);
     }
     /* the host name: never a path, a port, a user name or a password */
     {

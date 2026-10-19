@@ -33,5 +33,7 @@ int afv_utf8_valid(const char *s, size_t n);
 const char *afv_name_field_why(const char *s, size_t n);
 const char *afv_name_notetype_why(const char *s, size_t n);
 int afv_name_fold_eq(const char *a, const char *b);
+/* 1 when the n bytes hold Unicode white space (White_Space, as Rust's char::is_whitespace), or are not UTF-8. */
+int afv_name_has_space(const char *s, size_t n);
 
 #endif

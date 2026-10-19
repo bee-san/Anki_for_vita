@@ -57,4 +57,13 @@ void afv_account_wipe(AfvAccount *a);
  * http:// or https://. */
 void afv_endpoint_host(const char *endpoint, char *out, size_t cap);
 
+/* The endpoint's one grammar (sign-in, the stored account, a server's new endpoint, the AnkiWeb test,
+ * the extra-roots scope; the app's address field uses it too): "https://" HOST [":" PORT] [PATH], HOST
+ * [A-Za-z0-9.-] or a bracketed IPv6 literal, PORT 1-65535, PATH "/" then [A-Za-z0-9._~/-]; no userinfo,
+ * backslash, percent sign, query, fragment or space. 1 when e is one. */
+int afv_endpoint_ok(const char *e);
+/* e with its host lower-cased into out (the form the account stores): 0, or AFV_E_PARSE when e is not
+ * an endpoint or out too small. */
+int afv_endpoint_lower(const char *e, char *out, size_t cap);
+
 #endif

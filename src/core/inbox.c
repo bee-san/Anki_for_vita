@@ -15,6 +15,7 @@
 #define HEADROOM (AFV_INBOX_MEDIA_MAX + AFV_INBOX_NOTETYPE_MAX + 1024u * 1024u)
 #define DUP_GROUPS 8
 #define AFV_PRIVATE_INBOX "private/inbox" /* the app's own record of each inbox note */
+#define REPORT_FAILED 1 /* write_result: the record is written, its outbox report is not */
 
 /* A note handed in. */
 typedef struct {
@@ -48,6 +49,7 @@ typedef struct {
     int recovering;        /* in the journal of a run that stopped while adding it, without a record */
     const char *nt_why;    /* the rule its note type definition breaks, or NULL */
     uint32_t media_replace; /* media[m]: the leftover of an add of this app that stopped (replaced) */
+    int report_failed;     /* its record is written but not its report: its inbox file stays */
 } Note;
 
 enum { S_NONE, S_ADDED, S_EXISTS, S_DUPLICATE, S_REJECTED };
@@ -111,22 +113,20 @@ static int has_nul(const AfvJp *p)
 }
 
 /* The current string, copied (NULL: out of memory, or a NUL inside it). */
-/* A tag as docs/interface.md has it: 1-100 bytes, no space, no U+3000 (Anki's other tag separator),
- * no control character. */
+/* A tag as docs/interface.md has it: 1-100 bytes, no white space (U+0020, U+3000 and every other
+ * Unicode White_Space), no control character. */
 static int tag_ok(const char *s, size_t n)
 {
     if (n < 1 || n > AFV_INBOX_TAG_MAX)
         return 0;
     for (size_t i = 0; i < n; i++) {
         unsigned char c = (unsigned char)s[i];
-        if (c < 0x20 || c == 0x7F || c == ' ')
+        if (c < 0x20 || c == 0x7F)
             return 0;
         if (c == 0xC2 && i + 1 < n && (unsigned char)s[i + 1] >= 0x80 && (unsigned char)s[i + 1] <= 0x9F)
             return 0; /* C1 controls */
-        if (c == 0xE3 && i + 2 < n && (unsigned char)s[i + 1] == 0x80 && (unsigned char)s[i + 2] == 0x80)
-            return 0; /* U+3000 */
     }
-    return 1;
+    return !afv_name_has_space(s, n); /* (no Unicode white space: the bridge splits tags on any, audit F7) */
 }
 
 static char *dup_str(AfvArena *a, const AfvJp *p)
@@ -212,29 +212,6 @@ out:
     return *why ? 1 : 0;
 }
 
-/* The file's nesting is at most AFV_JP_DEPTH (checked before "v", for every version). */
-static int depth_ok(const char *s, size_t n)
-{
-    int depth = 0, in_str = 0;
-    for (size_t i = 0; i < n; i++) {
-        char c = s[i];
-        if (in_str) {
-            if (c == '\\')
-                i++;
-            else if (c == '"')
-                in_str = 0;
-        } else if (c == '"') {
-            in_str = 1;
-        } else if (c == '[' || c == '{') {
-            if (++depth > AFV_JP_DEPTH)
-                return 0;
-        } else if (c == ']' || c == '}') {
-            depth--;
-        }
-    }
-    return 1;
-}
-
 /* The file's top-level "v", read before anything else (a later version may look different): 0
  * when there is none or the file is not a JSON object. */
 static int64_t top_v(const char *json, size_t n, char *str, size_t cap)
@@ -265,11 +242,9 @@ static int parse(AfvArena *a, Note *nt, const char *json, size_t n)
     int v = 0, seen_id = 0, seen_created = 0, rc = 0, n_tags = 0, seen_dup = 0;
     if (!str)
         return AFV_E_OOM;
-    if (afv_utf8_valid(json, n) && depth_ok(json, n) && top_v(json, n, str, n + 64) >= 2) {
-        nt->unknown_v = 1; /* (size, UTF-8 and depth checked first, for every version) */
-        return 0;
-    }
     {
+        /* the malformed rules hold for every version (docs/interface.md), so they come before "v":
+         * size, UTF-8, depth, a NUL, a key twice, a lone surrogate (audit F6) */
         const char *why;
         int fc = file_check(a, json, n, &why);
         if (fc < 0)
@@ -279,6 +254,10 @@ static int parse(AfvArena *a, Note *nt, const char *json, size_t n)
             nt->message = why;
             return 0;
         }
+    }
+    if (top_v(json, n, str, n + 64) >= 2) {
+        nt->unknown_v = 1;
+        return 0;
     }
     afv_jp_init_mem(&p, json, n, str, n + 64);
     if (!afv_utf8_valid(json, n) || afv_jp_next(&p) != AFV_JP_OBJ)
@@ -531,7 +510,13 @@ static int write_result(const AfvInboxEnv *env, const char *client, const char *
         return f.sink.err;
     if ((rc = write_one(env, AFV_PRIVATE_INBOX, client, id, buf, f.len)))
         return rc;
-    return write_one(env, "outbox", client, id, buf, f.len);
+    /* the report: a failure there (any app can put a file where outbox/<client>/ goes) is only this
+     * note's, never the sync's (audit F5): REPORT_FAILED, and the next sync writes it from the record */
+    if (write_one(env, "outbox", client, id, buf, f.len)) {
+        say(env, "inbox: a note's report could not be written to the outbox: the next sync writes it again");
+        return REPORT_FAILED;
+    }
+    return 0;
 }
 
 /* The outbox report rewritten from the app's record, byte for byte: for a note whose record is final
@@ -1195,8 +1180,10 @@ static int process(Batch *b)
             b->k->inserted++;
         /* its result at once, so that an interruption between an add and its result is one note
          * wide (that note is then reported "exists" by the next run: docs/engine.md) */
-        if ((rc = write_result(b->env, nt->client, nt->id, nt->status, 0, nt->nid, nt->message)))
+        if ((rc = write_result(b->env, nt->client, nt->id, nt->status, 0, nt->nid, nt->message)) < 0)
             break;
+        nt->report_failed = rc == REPORT_FAILED;
+        rc = 0;
         nt->written = 1;
     }
     /* 4. the results */
@@ -1206,9 +1193,12 @@ static int process(Batch *b)
         if (!nt->status)
             continue;
         if (!nt->written && (wrc = write_result(b->env, nt->client, nt->id, nt->status, 0, nt->nid, nt->message))) {
-            if (!rc)
-                rc = wrc;
-            continue;
+            if (wrc < 0) {
+                if (!rc)
+                    rc = wrc;
+                continue;
+            }
+            nt->report_failed = 1;
         }
         switch (nt->status) {
         case S_ADDED: b->k->added++; b->k->pending++; break;
@@ -1216,7 +1206,7 @@ static int process(Batch *b)
         case S_DUPLICATE: b->k->duplicate++; break;
         default: b->k->rejected++; break;
         }
-        if (nt->status == S_DUPLICATE || nt->status == S_REJECTED) /* final */
+        if ((nt->status == S_DUPLICATE || nt->status == S_REJECTED) && !nt->report_failed) /* final, reported */
             remove_note(b->env, b->a, nt);
     }
     if (!rc)
@@ -1396,7 +1386,10 @@ static int final_note(void *ctx, const char *name, int is_dir)
             if (!path(p, sizeof(p), "%s/inbox/%s/%s", f->env->root, nt.client, name) &&
                 !afv_fs_read(f->env->fs, f->a, p, AFV_INBOX_JSON_MAX, 0, &json, &n) &&
                 (str = (char *)afv_arena_alloc(f->a, n + 64)) != NULL)
-                later = afv_utf8_valid(json, n) && depth_ok(json, n) && top_v(json, n, str, n + 64) >= 2;
+                {
+                    const char *why;
+                    later = !file_check(f->a, json, n, &why) && top_v(json, n, str, n + 64) >= 2;
+                }
             f->pending += !later;
             f->unknown += later;
         }
@@ -1408,7 +1401,7 @@ static int final_note(void *ctx, const char *name, int is_dir)
         afv_arena_release(f->a, mark);
         return 0;
     }
-    if (!write_result(f->env, nt.client, nt.id, status, 1, nid, "")) {
+    if (!write_result(f->env, nt.client, nt.id, status, 1, nid, "")) { /* (a report that failed: the file stays, the next sync writes it) */
         if (!path(p, sizeof(p), "%s/inbox/%s/%s", f->env->root, nt.client, name) &&
             !afv_fs_read(f->env->fs, f->a, p, AFV_INBOX_JSON_MAX, 0, &json, &n))
             parse(f->a, &nt, json, n);
@@ -1465,4 +1458,101 @@ int afv_inbox_finalize(const AfvInboxEnv *env, AfvArena *a, AfvInboxCounts *k)
 int afv_inbox_pending(const AfvInboxEnv *env, AfvArena *a, int *pending, int *unknown)
 {
     return walk_final(env, a, NULL, 0, pending, unknown);
+}
+
+/* ---------------- the Self-test page's dry run ---------------- */
+
+typedef struct {
+    const AfvInboxEnv *env;
+    AfvArena *a;
+    AfvInboxDry *out;
+    const char *client;
+} Dry;
+
+static int dry_note(void *ctx, const char *name, int is_dir)
+{
+    Dry *d = (Dry *)ctx;
+    size_t len = strlen(name), mark = afv_arena_mark(d->a), n;
+    char p[AFV_PATH_MAX], *json;
+    Note *nt;
+    int rc;
+    if (is_dir || len < 6 || strcmp(name + len - 5, ".json"))
+        return 0;
+    if (!afv_name_id(name, len - 5)) {
+        d->out->left++;
+        return 0;
+    }
+    d->out->notes++;
+    if (!(nt = (Note *)afv_arena_alloc(d->a, sizeof(*nt))))
+        return AFV_E_OOM;
+    memset(nt, 0, sizeof(*nt));
+    memcpy(nt->client, d->client, strlen(d->client) + 1);
+    memcpy(nt->id, name, len - 5);
+    nt->id[len - 5] = '\0';
+    if (path(p, sizeof(p), "%s/inbox/%s/%s", d->env->root, d->client, name)) {
+        afv_arena_release(d->a, mark);
+        return 0;
+    }
+    rc = afv_fs_read(d->env->fs, d->a, p, AFV_INBOX_JSON_MAX, 0, &json, &n);
+    if (rc == AFV_E_TOO_LARGE) {
+        d->out->rejected++;
+    } else if (!rc && !(rc = parse(d->a, nt, json, n))) {
+        if (nt->unknown_v) {
+            d->out->unknown++;
+        } else if (nt->status) {
+            d->out->rejected++;
+        } else {
+            int bad = 0;
+            for (int m = 0; m < nt->n_media && !bad; m++) { /* (the media files there, at most 8 MiB, not empty) */
+                uint64_t size = 0;
+                bad = path(p, sizeof(p), "%s/inbox/%s/media/%s", d->env->root, d->client, nt->media[m]) ||
+                      d->env->fs->size(d->env->fs->ud, p, &size) || !size || size > AFV_INBOX_MEDIA_MAX;
+            }
+            if (!bad && nt->definition) {
+                char *def;
+                size_t dl;
+                const char *why = NULL;
+                bad = path(p, sizeof(p), "%s/inbox/%s/notetypes/%s", d->env->root, d->client, nt->definition) ||
+                      afv_fs_read(d->env->fs, d->a, p, AFV_INBOX_NOTETYPE_MAX, 0, &def, &dl) ||
+                      check_definition(d->a, def, dl, nt, &why) != 0;
+            }
+            if (bad)
+                d->out->rejected++;
+            else
+                d->out->ok++;
+        }
+    }
+    afv_arena_release(d->a, mark);
+    return rc < 0 && rc != AFV_E_TOO_LARGE && rc != AFV_FS_ABSENT ? rc : 0;
+}
+
+static int dry_client(void *ctx, const char *name, int is_dir)
+{
+    Dry *d = (Dry *)ctx;
+    char dir[AFV_PATH_MAX];
+    if (!is_dir)
+        return 0;
+    if (!afv_name_client(name)) {
+        d->out->left++;
+        return 0;
+    }
+    d->out->clients++;
+    d->client = name;
+    if (path(dir, sizeof(dir), "%s/inbox/%s", d->env->root, name))
+        return 0;
+    return d->env->fs->list(d->env->fs->ud, dir, dry_note, d);
+}
+
+int afv_inbox_dry_run(const AfvInboxEnv *env, AfvArena *a, AfvInboxDry *out)
+{
+    char dir[AFV_PATH_MAX];
+    Dry d;
+    memset(out, 0, sizeof(*out));
+    d.env = env;
+    d.a = a;
+    d.out = out;
+    d.client = NULL;
+    if (path(dir, sizeof(dir), "%s/inbox", env->root))
+        return AFV_E_SYNC_LOCAL;
+    return env->fs->list(env->fs->ud, dir, dry_client, &d);
 }

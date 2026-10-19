@@ -475,7 +475,7 @@ int afv_sync_sign_in(AfvArena *a, const char *endpoint, const char *user, const 
 static int sign_in(AfvArena *a, const char *endpoint, const char *user, const char *password, const char *trust_sha256,
                    const AfvSyncUi *ui, char *msg, size_t cap)
 {
-    char host[AFV_ENDPOINT_MAX];
+    char host[AFV_ENDPOINT_MAX], ep[AFV_ENDPOINT_MAX];
     const char *use = NULL;
     size_t use_len = 0, mark = afv_arena_mark(a);
     AfvAccount acc;
@@ -492,10 +492,12 @@ static int sign_in(AfvArena *a, const char *endpoint, const char *user, const ch
     }
     if (!endpoint || !*endpoint)
         endpoint = AFV_ANKIWEB;
-    if (strlen(endpoint) >= AFV_ENDPOINT_MAX) {
-        afv_snprintf(msg, cap, "The server's address is too long.");
+    /* one grammar before any use (audit-afv-app F1): what the pages show is the host that is used */
+    if (afv_endpoint_lower(endpoint, ep, sizeof(ep))) {
+        afv_snprintf(msg, cap, "Type the server's address as https://name/ (or https://name:port/path/).");
         return AFV_E_SYNC_SERVER;
     }
+    endpoint = ep;
     afv_endpoint_host(endpoint, host, sizeof(host));
     if (trust_sha256) { /* (checked before any network call) */
         if (!host[0] || afv_host_is_ankiweb(host)) {
@@ -647,6 +649,10 @@ static int sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r
         ui->progress(ui->ud, AFV_SYNC_STAGE_CHECK, 0, 0);
     memset(&out, 0, sizeof(out));
     rr = rsl_sync(ctx, &auth, mode == AFV_SYNC_NORMAL ? RSL_SYNC_MEDIA : 0, &out, on_progress, &pr);
+    if (rr == RSL_OK && out.new_endpoint[0] && afv_endpoint_lower(out.new_endpoint, out.new_endpoint, sizeof(out.new_endpoint))) {
+        out.new_endpoint[0] = '\0'; /* (not an address of the app's grammar: the old one stays) */
+        elog("account: the server's new address is not one the app takes: the old one stays");
+    }
     if (rr == RSL_OK && out.new_endpoint[0]) { /* the server moved the account: kept */
         char nh[AFV_ENDPOINT_MAX];
         afv_endpoint_host(out.new_endpoint, nh, sizeof(nh));
@@ -857,6 +863,146 @@ int afv_sync_sign_out(void)
     if (pthread_mutex_trylock(&busy_mu))
         return AFV_E_BUSY;
     rc = sign_out();
+    pthread_mutex_unlock(&busy_mu);
+    return rc;
+}
+
+/* ---------------- the Self-test page (a debug build) ---------------- */
+
+static void scratch_remove(const char *dir)
+{
+    static const char *const files[] = {"collection.anki2", "collection.anki2-wal", "collection.anki2-shm",
+                                        "collection.anki2-journal", "collection.media.db", "collection.media.db-wal",
+                                        "collection.media.db-shm", "collection.media.db-journal"};
+    char p[AFV_PATH_MAX];
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++)
+        if (afv_snprintf(p, sizeof(p), "%s/%s", dir, files[i]) > 0)
+            P.fs->remove(P.fs->ud, p);
+    if (afv_snprintf(p, sizeof(p), "%s/collection.media", dir) > 0 && P.fs->rmdir)
+        P.fs->rmdir(P.fs->ud, p);
+    if (P.fs->rmdir)
+        P.fs->rmdir(P.fs->ud, dir);
+}
+
+static int self_collection(char *line, size_t cap)
+{
+    char dir[AFV_PATH_MAX], col[AFV_PATH_MAX], media[AFV_PATH_MAX], mdb[AFV_PATH_MAX];
+    rsl_counts c;
+    rsl_ctx *ctx;
+    int rr;
+    if (path(dir, sizeof(dir), AFV_PRIVATE "/selftest") || afv_snprintf(col, sizeof(col), "%s/collection.anki2", dir) <= 0 ||
+        afv_snprintf(media, sizeof(media), "%s/collection.media", dir) <= 0 ||
+        afv_snprintf(mdb, sizeof(mdb), "%s/collection.media.db", dir) <= 0)
+        return AFV_E_SYNC_LOCAL;
+    scratch_remove(dir); /* (a leftover of an earlier run) */
+    P.fs->mkdir(P.fs->ud, dir);
+    P.fs->mkdir(P.fs->ud, media);
+    if (!(ctx = bridge_new(NULL, 0, NULL))) {
+        afv_snprintf(line, cap, "Collection: the sync engine did not start.");
+        return AFV_E_SYNC_LOCAL;
+    }
+    memset(&c, 0, sizeof(c));
+    rr = rsl_open(ctx, col, media, mdb);
+    if (rr == RSL_OK) {
+        rr = rsl_get_counts(ctx, &c);
+        rsl_close(ctx);
+    }
+    rsl_free(ctx);
+    scratch_remove(dir);
+    if (rr != RSL_OK) {
+        afv_snprintf(line, cap, "Collection: a scratch collection could not be made (%d).", rr);
+        return map_rc(rr);
+    }
+    afv_snprintf(line, cap, "Collection: a scratch collection was made, opened, closed and removed (%lld note types).",
+                 (long long)c.notetypes);
+    return 0;
+}
+
+static int self_inbox(AfvArena *a, char *line, size_t cap)
+{
+    AfvInboxEnv env;
+    AfvInboxDry d;
+    size_t mark = afv_arena_mark(a);
+    int rc;
+    memset(&env, 0, sizeof(env));
+    env.fs = P.fs;
+    env.root = P.root;
+    env.now = now_s();
+    rc = afv_inbox_dry_run(&env, a, &d);
+    afv_arena_release(a, mark);
+    if (rc) {
+        afv_snprintf(line, cap, "Inbox: the inbox could not be read (%d).", rc);
+        return rc;
+    }
+    afv_snprintf(line, cap,
+                 "Inbox: %d notes of %d clients checked, nothing changed: %d would be taken, %d rejected, %d of a "
+                 "later version and %d names left alone.",
+                 d.notes, d.clients, d.ok, d.rejected, d.unknown, d.left);
+    return 0;
+}
+
+static int self_index(AfvArena *a, char *line, size_t cap)
+{
+    char col[AFV_PATH_MAX], media[AFV_PATH_MAX], mdb[AFV_PATH_MAX];
+    uint64_t size;
+    AfvIndexRun ir;
+    rsl_counts c;
+    rsl_ctx *ctx;
+    int rr, rc;
+    memset(&ir, 0, sizeof(ir));
+    if (path(col, sizeof(col), AFV_COLLECTION) || path(media, sizeof(media), AFV_MEDIA_DIR) ||
+        path(mdb, sizeof(mdb), AFV_MEDIA_DB))
+        return AFV_E_SYNC_LOCAL;
+    if (P.fs->size(P.fs->ud, col, &size)) { /* (never made here: the first sync makes it) */
+        afv_snprintf(line, cap, "Index: no collection yet (it comes with the first sync).");
+        return 0;
+    }
+    if (!(ctx = bridge_new(NULL, 0, NULL))) {
+        afv_snprintf(line, cap, "Index: the sync engine did not start.");
+        return AFV_E_SYNC_LOCAL;
+    }
+    memset(&c, 0, sizeof(c));
+    if ((rr = rsl_open(ctx, col, media, mdb)) != RSL_OK) {
+        rsl_free(ctx);
+        afv_snprintf(line, cap, "Index: the collection could not be opened (%d).", rr);
+        return map_rc(rr);
+    }
+    rsl_get_counts(ctx, &c);
+    rc = afv_index_rslib_dry(ctx, P.fs, P.root, a, c.notes, &ir);
+    rsl_close(ctx);
+    rsl_free(ctx);
+    if (rc) {
+        afv_snprintf(line, cap, "Index: an index could not be built (%d).", rc);
+        return rc;
+    }
+    afv_snprintf(line, cap, "Index: %d requests, %lld keys from %lld notes (built in memory, nothing written).",
+                 ir.requests, (long long)ir.keys, (long long)c.notes);
+    return 0;
+}
+
+int afv_sync_self_test(AfvArena *a, int step, const char *tls_host, const AfvSyncUi *ui, char *line, size_t cap)
+{
+    int rc;
+    (void)tls_host, (void)ui;
+    line[0] = '\0';
+    if (!started)
+        return AFV_E_SYNC_LOCAL;
+    if (pthread_mutex_trylock(&busy_mu)) {
+        afv_snprintf(line, cap, "The sync engine is busy: the self-test waits for the sync to end.");
+        return AFV_E_BUSY;
+    }
+    switch (step) {
+    case AFV_SELF_COLLECTION: rc = self_collection(line, cap); break;
+    case AFV_SELF_INBOX: rc = self_inbox(a, line, cap); break;
+    case AFV_SELF_INDEX: rc = self_index(a, line, cap); break;
+    case AFV_SELF_TLS:
+    case AFV_SELF_ROOTS:
+        afv_snprintf(line, cap, "%s: not in this build yet (the bridge's probe).", step == AFV_SELF_TLS ? "TLS" : "Roots");
+        rc = AFV_E_NO_ENGINE;
+        break;
+    default: rc = AFV_E_SYNC_LOCAL; break;
+    }
+    elog("self check: step %d %s", step, rc ? "failed" : "passed"); /* (no step names a user, a key or card text) */
     pthread_mutex_unlock(&busy_mu);
     return rc;
 }

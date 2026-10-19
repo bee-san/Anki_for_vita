@@ -476,6 +476,37 @@ def check_index(srv, v, what, words):
         shutil.rmtree(d, ignore_errors=True)
 
 
+def tree_state(root):
+    """Every file under root with its size and mtime: what a dry run must leave as it was."""
+    out = {}
+    for d, _, files in os.walk(root):
+        for f in files:
+            p = os.path.join(d, f)
+            if f == "log.txt" or f.startswith("interface.json"):  # (the log; interface.json is written at every start)
+                continue
+            st = os.stat(p)
+            out[os.path.relpath(p, root)] = (st.st_size, st.st_mtime_ns)
+    return out
+
+
+def scenario_selftest(srv, v):
+    """The Self-test page's steps that need no network: a scratch collection, the inbox and index dry
+    runs (nothing changed by them)."""
+    before = tree_state(v.root)
+    r = v.cli("self-test", "collection")
+    check(r["rc"] == 0 and "made, opened, closed and removed" in r.get("line", ""), "self-test collection: %s" % r.get("line"))
+    check(not os.path.exists(v.path("private", "selftest")), "self-test collection: the scratch folder is gone")
+    r = v.cli("self-test", "inbox")
+    check(r["rc"] == 0 and "nothing changed" in r.get("line", ""), "self-test inbox: %s" % r.get("line"))
+    r = v.cli("self-test", "index")
+    check(r["rc"] == 0 and "nothing written" in r.get("line", ""), "self-test index: %s" % r.get("line"))
+    after = tree_state(v.root)
+    check(before == after, "self-test: the dry runs changed no file (%s)" % sorted(set(before.items()) ^ set(after.items()))[:4])
+    r = v.cli("self-test", "tls")
+    check(r["rc"] == -130, "self-test tls: not in this build yet (%s)" % r.get("line"))
+    no_secrets(v, "self-test")
+
+
 def scenario_concurrent(srv, v, desk):
     """Audit F1: the app's pages read the account and the roots, and may ask for a sign-out, while a
     sync runs on the worker: the reads work, the sign-out is refused busy, the sync is unharmed."""
@@ -652,6 +683,7 @@ def main():
         srv.tls()
         scenario_accounts(srv, work)
         v, desk = scenario_main(srv, work)
+        scenario_selftest(srv, v)
         scenario_concurrent(srv, v, desk)
         scenario_redownload(srv, v, desk)
         scenario_upload(srv, v, desk)

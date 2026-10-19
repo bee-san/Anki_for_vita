@@ -198,7 +198,7 @@ The keys:
   - A field that is not given is empty.
   - The app stores text as Anki does: normalised to NFC (Anki's default).
 - `tags` (optional): at most 32 Anki tags, each 1-100 bytes, with no space, no U+3000 (Anki's other
-  tag separator) and no control character.
+  tag separator), no other white space (Unicode White_Space) and no control character.
 - `media` (optional): at most 32 names of files in `inbox/<client>/media/` that the fields use.
 - `created`: seconds UTC, from 1136073600 (2006-01-01) to 4102444800 (2100-01-01): the note's
   creation and modification time.

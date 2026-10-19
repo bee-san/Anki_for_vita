@@ -76,10 +76,13 @@ static int sha_ok(const char *s)
 
 static int check(const AfvAccount *a)
 {
+    char lower[AFV_ENDPOINT_MAX];
     int rc;
     if ((rc = printable(a->endpoint, sizeof(a->endpoint))) || (rc = user_ok(a->user, sizeof(a->user))) ||
         (rc = printable(a->hkey, sizeof(a->hkey))))
         return rc;
+    if (afv_endpoint_lower(a->endpoint, lower, sizeof(lower)) || strcmp(lower, a->endpoint))
+        return AFV_E_PARSE; /* (one grammar, its host lower-cased: what the pages show is what is used) */
     if (!a->roots_sha256[0] && !a->roots_host[0])
         return 0;
     if (!sha_ok(a->roots_sha256))
@@ -329,4 +332,75 @@ void afv_endpoint_host(const char *endpoint, char *out, size_t cap)
         n = cap - 1;
     memcpy(out, p, n);
     out[n] = '\0';
+}
+
+/* ---------------- the endpoint's grammar (audit-afv-app F1) ---------------- */
+
+/* "https://" HOST [":" PORT] [PATH]: HOST is [A-Za-z0-9.-] (not starting or ending with "." or "-",
+ * no ".."), or a bracketed IPv6 literal of [0-9A-Fa-f:.]; PORT 1-65535; PATH "/" then [A-Za-z0-9._~/-].
+ * Nothing else: no userinfo, no backslash, no percent-escape, no query, no fragment, no white space,
+ * so the host the pages show is the host the bridge connects to. */
+int afv_endpoint_ok(const char *e)
+{
+    const char *p, *h;
+    size_t n, hl;
+    if (!e || (n = strlen(e)) >= AFV_ENDPOINT_MAX || strncmp(e, "https://", 8))
+        return 0;
+    p = h = e + 8;
+    if (*p == '[') {
+        p++;
+        while ((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f') || (*p >= 'A' && *p <= 'F') || *p == ':' ||
+               *p == '.')
+            p++;
+        if (*p != ']' || p == h + 1)
+            return 0;
+        p++;
+    } else {
+        while ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '.' ||
+               *p == '-')
+            p++;
+        hl = (size_t)(p - h);
+        if (!hl || h[0] == '.' || h[0] == '-' || h[hl - 1] == '.' || h[hl - 1] == '-')
+            return 0;
+        for (size_t i = 0; i + 1 < hl; i++)
+            if (h[i] == '.' && h[i + 1] == '.')
+                return 0;
+    }
+    if (*p == ':') {
+        long port = 0;
+        int digits = 0;
+        p++;
+        while (*p >= '0' && *p <= '9' && digits < 6) {
+            port = port * 10 + (*p++ - '0');
+            digits++;
+        }
+        if (!digits || port < 1 || port > 65535)
+            return 0;
+    }
+    if (*p == '\0')
+        return 1;
+    if (*p != '/')
+        return 0;
+    for (; *p; p++)
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '.' ||
+              *p == '_' || *p == '~' || *p == '/' || *p == '-'))
+            return 0;
+    return 1;
+}
+
+int afv_endpoint_lower(const char *e, char *out, size_t cap)
+{
+    size_t n;
+    char *p;
+    if (!afv_endpoint_ok(e) || (n = strlen(e)) >= cap)
+        return AFV_E_PARSE;
+    memcpy(out, e, n + 1);
+    for (p = out + 8; *p && *p != '/' && *p != ':' && *p != ']'; p++) /* (the host; an IPv6 literal's hex too) */
+        if (*p >= 'A' && *p <= 'Z')
+            *p = (char)(*p + 32);
+    if (out[8] == '[')
+        for (p = out + 9; *p && *p != ']'; p++)
+            if (*p >= 'A' && *p <= 'F')
+                *p = (char)(*p + 32);
+    return 0;
 }

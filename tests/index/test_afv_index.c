@@ -555,6 +555,44 @@ static void test_requests(void)
             free(s);
         }
     }
+    /* the parser keeps each open object's own keys apart (it has no recursion: an explicit stack):
+     * a key again in an outer object after an inner one closed, a key of an inner object equal to an
+     * outer one's (allowed), and deep mixed nesting */
+    {
+        static const char *const nested_ok[] = {
+            "{\"v\": 1, \"key\": \"x\", \"a\": {\"x\": {\"y\": 1, \"z\": 2}, \"w\": [1, {\"y\": 1}], \"y\": 3}}",
+            "{\"v\": 1, \"key\": \"x\", \"a\": [{\"k\": [{\"k\": [{\"k\": []}]}]}], \"b\": {\"k\": {}}}",
+            "{\"v\": 1, \"key\": \"x\", \"a\": [[], {}, [{}], {\"q\": []}, \"s\", 1, true, null]}",
+        };
+        static const char *const nested_bad[] = {
+            "{\"v\": 1, \"key\": \"x\", \"a\": {\"x\": {\"y\": 1}, \"x\": 2}}",
+            "{\"v\": 1, \"key\": \"x\", \"a\": [{\"p\": [1, {\"q\": 1, \"r\": [2], \"q\": 3}]}]}",
+            "{\"v\": 1, \"key\": \"x\", \"a\": {\"b\": [{}]}, \"key\": \"y\"}",
+            "{\"v\": 1, \"key\": \"x\", \"a\": [{\"b\": 1}, {\"b\": 2, \"c\": 3, \"b\": 4}]}",
+            "{\"v\": 1, \"key\": \"x\", \"a\": {\"b\": 1,}}",
+            "{\"v\": 1, \"key\": \"x\", \"a\": [1, 2,]}",
+            "{\"v\": 1, \"key\": \"x\", \"a\": {\"b\" 1}}",
+            "{\"v\": 1, \"key\": \"x\", \"a\": [{\"b\": 1]}",
+        };
+        char deep[2048];
+        int n;
+        for (size_t i = 0; i < sizeof(nested_ok) / sizeof(nested_ok[0]); i++)
+            CHECK(parse(nested_ok[i], &a) == 0, "%s", nested_ok[i]);
+        for (size_t i = 0; i < sizeof(nested_bad) / sizeof(nested_bad[0]); i++)
+            CHECK(parse(nested_bad[i], &a) < 0, "%s", nested_bad[i]);
+        /* 62 containers inside the request, alternating objects and arrays, around an object (the 63rd,
+         * the deepest a request may have) with a key given twice, then with it once */
+        for (int twice = 1; twice >= 0; twice--) {
+            n = snprintf(deep, sizeof(deep), "{\"v\": 1, \"key\": \"x\", \"y\": ");
+            for (int i = 0; i < 62; i++)
+                n += snprintf(deep + n, sizeof(deep) - (size_t)n, i % 2 ? "[" : "{\"k\": ");
+            n += snprintf(deep + n, sizeof(deep) - (size_t)n, twice ? "{\"m\": 1, \"m\": 2}" : "{\"m\": 1}");
+            for (int i = 61; i >= 0; i--)
+                n += snprintf(deep + n, sizeof(deep) - (size_t)n, i % 2 ? "]" : "}");
+            snprintf(deep + n, sizeof(deep) - (size_t)n, "}");
+            CHECK((parse(deep, &a) == 0) == !twice, "%s", twice ? "a key twice 63 levels down" : "63 levels, alternating");
+        }
+    }
     /* the hash: the order and ASCII case of the note types and the names' ASCII case do not count;
      * a repeated note type neither; anything else does */
     REQUIRE(parse("{\"v\":1,\"notetypes\":[\"Lapis\",\"Kiku\"],\"key\":\"Expression\",\"reading\":\"ExpressionReading\"}", &a) == 0);

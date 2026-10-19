@@ -183,6 +183,8 @@ def main(argv):
     sub.add_parser("full-upload"); sub.add_parser("full-download"); sub.add_parser("media-sync")
     sub.add_parser("dump"); sub.add_parser("integrity")
     args = ap.parse_args(argv)
+    if args.server:
+        check_local(args.server)  # before anything is opened or written
 
     if args.cmd == "integrity":
         # Through Anki's own backend, whose SQLite has its "unicase" collation (plain sqlite3 has not),

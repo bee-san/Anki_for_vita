@@ -166,8 +166,13 @@ async def client_to_server(reader, writer, chaos, close_both):
     except (ConnectionError, ssl.SSLError, ValueError):
         pass
     finally:
+        # the client is done sending: half-close the backend's side, as a pipe would, so a
+        # response still on its way reaches the client
         try:
-            writer.close()  # the backend's side, as a plain pipe closes it
+            if writer.can_write_eof():
+                writer.write_eof()
+            else:
+                writer.close()
         except Exception:
             pass
 
@@ -231,6 +236,8 @@ def main(argv):
     if lhost not in ("127.0.0.1", "localhost", "::1"):
         sys.exit("tlsproxy: loopback only")
     bhost, bport = a.backend.rsplit(":", 1)
+    if bhost not in ("127.0.0.1", "localhost", "::1"):
+        sys.exit("tlsproxy: the backend must be on loopback")
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     if a.tls12_only:

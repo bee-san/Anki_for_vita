@@ -1,9 +1,10 @@
 name: CI
-# CI is tools/local_ci.sh: each job of ci/run.sh in its pinned container (ci/Dockerfile.<job>, else
-# ci/Dockerfile), on a clean export of the commit. Actions runs that same script, so its runs and a
-# local run are the same steps in the same images. Actions may not run on this private repository,
-# and it does not run on draft pull requests, which every pull request here is (the owner's rule): a
-# pull request's body then carries a local run's summary instead (AGENTS.md).
+# CI is tools/local_ci.sh: every job of ci/run.sh (the commit's ci/jobs/*.sh), each in its pinned
+# container (ci/Dockerfile.<job>, else ci/Dockerfile), on a clean export of the commit. Actions runs
+# that same script, so its runs and a local run are the same steps in the same images. Actions may
+# not run on this private repository, and it does not run on draft pull requests, which every pull
+# request here is (the owner's rule): a pull request's body then carries a local run's summary
+# instead (AGENTS.md). The actions are pinned by commit.
 on:
   push:
     branches: [main]
@@ -19,17 +20,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  docs:
-    name: docs (the file interface)
+  ci:
+    name: ci (every job of ci/jobs/)
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
-      - run: bash tools/local_ci.sh --out ci-logs docs
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: bash tools/local_ci.sh --out ci-logs
       - if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: ci-logs-docs
+          name: ci-logs
           path: ci-logs/
           retention-days: 7

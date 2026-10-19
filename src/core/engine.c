@@ -535,7 +535,7 @@ int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
         elog("inbox: the collection is empty or has never synced: the inbox waits for the sync");
     } else {
         if (ui && ui->progress)
-            ui->progress(ui->ud, AFV_SYNC_STAGE_CARDS, 0, 0);
+            ui->progress(ui->ud, AFV_SYNC_STAGE_INBOX, 0, 0);
         if ((rc = afv_inbox_add(&env, a, &k)))
             goto done;
     }
@@ -600,7 +600,7 @@ int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
         AfvInboxCounts again;
         memset(&again, 0, sizeof(again));
         if (ui && ui->progress)
-            ui->progress(ui->ud, AFV_SYNC_STAGE_CARDS, 0, 0);
+            ui->progress(ui->ud, AFV_SYNC_STAGE_INBOX, 0, 0);
         if ((rc = afv_inbox_add(&env, a, &again)))
             goto done;
         k = again; /* (the results that hold for this collection) */

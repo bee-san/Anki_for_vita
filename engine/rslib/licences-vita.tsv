@@ -1,0 +1,287 @@
+# The crates the bridge's Vita build links (engine/rslib/build.sh licences: cargo tree -p afv_rslib
+# --target armv7-sony-vita-newlibeabihf -e normal,no-proc-macro). Columns: crate, version, licence
+# (its Cargo.toml), what pins it.
+adler2	2.0.1	0BSD OR MIT OR Apache-2.0	crates.io, Cargo.lock sha256 320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa
+afv_rslib	0.2.1	AGPL-3.0-or-later	this repository: engine/rslib/bridge
+aho-corasick	1.1.3	Unlicense OR MIT	crates.io, Cargo.lock sha256 8e60d3430d3a69478ad0993f19238d2df97c507009a52b3c10addcd7f6bcb916
+ammonia	4.1.4	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 dc6d763210e2eb7670d1a5183a08bebefa3f97db2a738a684f2ce00bd49f681d
+anki	0.0.0	AGPL-3.0-or-later	Anki 26.09.3 (commit 29bb700b951e3f0c0cb69b77c0180fc1fe33e6ba): rslib
+anki_i18n	0.0.0	AGPL-3.0-or-later	Anki 26.09.3 (commit 29bb700b951e3f0c0cb69b77c0180fc1fe33e6ba): rslib/i18n
+anki_io	0.0.0	AGPL-3.0-or-later	Anki 26.09.3 (commit 29bb700b951e3f0c0cb69b77c0180fc1fe33e6ba): rslib/io
+anki_proto	0.0.0	AGPL-3.0-or-later	Anki 26.09.3 (commit 29bb700b951e3f0c0cb69b77c0180fc1fe33e6ba): rslib/proto
+arrayref	0.3.9	BSD-2-Clause	crates.io, Cargo.lock sha256 76a2e8124351fda1ef8aaaa3bbd7ebbcb486bbcd4225aca0aa0d84bb2db8fecb
+arrayvec	0.7.6	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 7c02d123df017efcdfbd739ef81735b36c5ba83ec3c59c80a9d7ecc718f92e50
+async-compression	0.4.30	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 977eb15ea9efd848bb8a4a1a2500347ed7f0bf794edf0dc3ddcf439f43d36b23
+atomic-waker	1.1.2	Apache-2.0 OR MIT	crates.io, Cargo.lock sha256 1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0
+axum	0.8.4	MIT	crates.io, Cargo.lock sha256 021e862c184ae977658b36c4500f7feac3221ca5da43e3f25bd04ab6c79a29b5
+axum-client-ip	1.1.3	MIT	crates.io, Cargo.lock sha256 3f08a543641554404b42acd0d2494df12ca2be034d7b8ee4dbbf7446f940a2ef
+axum-core	0.5.2	MIT	crates.io, Cargo.lock sha256 68464cd0412f486726fb3373129ef5d2993f90c34bc2bc1c1e9943b2f4fc7ca6
+axum-extra	0.10.1	MIT	crates.io, Cargo.lock sha256 45bf463831f5131b7d3c756525b305d40f1185b688565648a92e1392ca35713d
+base64	0.22.1	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6
+base64ct	1.8.0	Apache-2.0 OR MIT	crates.io, Cargo.lock sha256 55248b47b0caf0546f7988906588779981c43bb1bc9d0c44087278f80cdb44ba
+bitflags	2.9.3	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 34efbcccd345379ca2868b2b2c9d3782e9cc58ba87bc7d79d5b53d9c9ae6f25d
+blake3	1.8.2	CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception	crates.io, Cargo.lock sha256 3888aaa89e4b2a40fca9848e400f6a658a5a3978de7be858e209cafa8be9a4a0
+block-buffer	0.10.4	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71
+block-buffer	0.12.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 cdd35008169921d80bc60d3d0ab416eecb028c4cd653352907921d95084790be
+bumpalo	3.19.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 46c5e41b57b8bba42a04676d81cb89e9ee8e859a1a66f80a5a72e1cb76b34d43
+bytes	1.11.1	MIT	crates.io, Cargo.lock sha256 1e748733b7cbc798e1434b6ac524f0c1ff2ab456fe201501e6497c8417a4fc33
+camino	1.1.12	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 dd0b03af37dad7a14518b7691d81acb0f8222604ad3d1b02f6b4bed5188c0cd5
+cfg-if	1.0.3	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 2fd1289c04a9ea8cb22300a459a72a385d7c73d3259e2ed7dcb2af674838cfa9
+chacha20	0.10.2	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06
+chrono	0.4.41	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 c469d952047f47f91b68d1cba3f10d63c11d73e4636f24f08daf0278abf01c4d
+client-ip	0.1.1	MIT	crates.io, Cargo.lock sha256 31211fc26899744f5b22521fdc971e5f3875991d8880537537470685a0e9552d
+coarsetime	0.1.36	ISC	crates.io, Cargo.lock sha256 91849686042de1b41cd81490edc83afbcb0abe5a9b6f2c4114f23ce8cca1bcf4
+compression-codecs	0.4.30	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 485abf41ac0c8047c07c87c72c8fb3eb5197f6e9d7ded615dfd1a00ae00a0f64
+compression-core	0.4.29	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 e47641d3deaf41fb1538ac1f54735925e275eaf3bf4d55c81b137fba797e5cbb
+const-oid	0.10.2	Apache-2.0 OR MIT	crates.io, Cargo.lock sha256 a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c
+constant_time_eq	0.3.1	CC0-1.0 OR MIT-0 OR Apache-2.0	crates.io, Cargo.lock sha256 7c74b8349d32d297c9134b8c88677813a227df8f779daa29bfc29c183fe3dca6
+convert_case	0.8.0	MIT	crates.io, Cargo.lock sha256 baaaa0ecca5b51987b9423ccdc971514dd8b0bb7b4060b983d3664dad3f1f89f
+crc32fast	1.5.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 9481c1c90cbf2ac953f07c8d4a58aa3945c425b7185c9154d67a65e4230da511
+crossbeam-channel	0.5.15	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 82b8f8f868b36967f9606790d1903570de9ceaf870a7bf9fbbd3016d636a2cb2
+crossbeam-deque	0.8.6	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 9dd111b7b7f7d55b72c0a6ae361660ee5853c9af73f70c3c2ef6858b950e2e51
+crossbeam-epoch	0.9.20	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 2d6914041f254d6e9176c01941b21115dcfb7089e55135a35411081bd106ef3f
+crossbeam-utils	0.8.21	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 d0a5c400df2834b80a4c3327b3aad3a4c4cd4de0629063962b03235697506a28
+crypto-common	0.1.6	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 1bfb12502f3fc46cca1bb51ac28df9d618d813cdc3d2f25b9fe775a34af26bb3
+crypto-common	0.2.1	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 77727bb15fa921304124b128af125e7e3b968275d1b108b379190264f4423710
+cssparser	0.37.0	MPL-2.0	crates.io, Cargo.lock sha256 8c9cdaae01d5ed7882b04d795e7f752f46ff52d2fa3b50a20d28c464510bba98
+csv	1.3.1	Unlicense/MIT	crates.io, Cargo.lock sha256 acdc4883a9c96732e4733212c01447ebd805833b7275a73ca3ee080fd77afdaf
+csv-core	0.1.12	Unlicense/MIT	crates.io, Cargo.lock sha256 7d02f3b0da4c6504f86e9cd789d8dbafab48c2321be74e9987593de5a894d93d
+data-encoding	2.9.0	MIT	crates.io, Cargo.lock sha256 2a2330da5de22e8a3cb63252ce2abb30116bf5265e89c0e01bc17015ce30a476
+deranged	0.5.2	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 75d7cc94194b4dd0fa12845ef8c911101b7f37633cda14997a6e82099aa0b693
+difflib	0.4.0	MIT	crates.io, Cargo.lock sha256 6184e33543162437515c2e2b48714794e37845ec9851711914eec9d308f6ebe8
+digest	0.10.7	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292
+digest	0.11.2	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 4850db49bf08e663084f7fb5c87d202ef91a3907271aff24a94eb97ff039153c
+dirs	6.0.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 c3e8aa94d75141228480295a7d0e7feb620b1a5ad9f12bc40be62411e38cce4e
+dirs-sys	0.5.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 e01a3366d27ee9890022452ee61b2b63a67e6f13f58900b651ff5665f0bb1fab
+dtoa	1.0.10	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 d6add3b8cff394282be81f3fc1a0605db594ed69890078ca6e2cab1c408bcf04
+dtoa-short	0.3.5	MPL-2.0	crates.io, Cargo.lock sha256 cd1511a7b6a56299bd043a9c167a6d2bfb37bf84a6dfceaba651168adfb43c87
+either	1.15.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 48c757948c5ede0e46177b7add2e67155f70e33c07fea8284df6576da70b3719
+encoding_rs	0.8.35	(Apache-2.0 OR MIT) AND BSD-3-Clause	crates.io, Cargo.lock sha256 75030f3c4f45dafd7586dd6780965a8c7e8e285a5ecb86713e63a79c5b2766f3
+envy	0.4.2	MIT	crates.io, Cargo.lock sha256 3f47e0157f2cb54f5ae1bd371b30a2ae4311e1c028f575cd4e81de7353215965
+equivalent	1.0.2	Apache-2.0 OR MIT	crates.io, Cargo.lock sha256 877a4ace8713b0bcf2a4e7eec82529c029f1d0619886d18145fea96c3ffe5c0f
+errno	0.3.13	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 778e2ac28f6c47af28e4907f13ffd1e1ddbd400980a9abd7c8df189bf578a5ad
+fallible-iterator	0.3.0	MIT/Apache-2.0	crates.io, Cargo.lock sha256 2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649
+fallible-streaming-iterator	0.1.9	MIT/Apache-2.0	crates.io, Cargo.lock sha256 7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a
+fastrand	2.3.0	Apache-2.0 OR MIT	crates.io, Cargo.lock sha256 37909eebbb50d72f9059c3b6d82c0463f2ff062c9e95845c43a6c9c0355411be
+flate2	1.1.2	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 4a3d7db9596fecd151c5f638c0ee5d5bd487b6e0ea232e5dc96d5250f6f94b1d
+fluent	0.17.0	Apache-2.0 OR MIT	crates.io, Cargo.lock sha256 8137a6d5a2c50d6b0ebfcb9aaa91a28154e0a70605f112d30cb0cd4a78670477
+fluent-bundle	0.16.0	Apache-2.0 OR MIT	crates.io, Cargo.lock sha256 01203cb8918f5711e73891b347816d932046f95f54207710bda99beaeb423bf4
+fluent-langneg	0.13.0	Apache-2.0	crates.io, Cargo.lock sha256 2c4ad0989667548f06ccd0e306ed56b61bd4d35458d54df5ec7587c0e8ed5e94
+fluent-syntax	0.12.0	Apache-2.0 OR MIT	crates.io, Cargo.lock sha256 54f0d287c53ffd184d04d8677f590f4ac5379785529e5e08b1c8083acdd5c198
+fnv	1.0.7	Apache-2.0 / MIT	crates.io, Cargo.lock sha256 3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1
+foldhash	0.1.5	Zlib	crates.io, Cargo.lock sha256 d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2
+form_urlencoded	1.2.2	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf
+fsrs	6.6.2	BSD-3-Clause	crates.io, Cargo.lock sha256 89836c0a26b347b585b23824034600b69bfc7f0b0112d0cd656791799eb3a717
+futures	0.3.31	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 65bc07b1a8bc7c85c5f2e110c476c7389b4554ba72af57d8445ea63a576b0876
+futures-channel	0.3.31	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 2dff15bf788c671c1934e366d07e30c1814a8ef514e1af724a602e8a2fbe1b10
+futures-core	0.3.31	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 05f29059c0c2090612e8d742178b0580d2dc940c837851ad723096f87af6663e
+futures-executor	0.3.31	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 1e28d1d997f585e54aebc3f97d39e72338912123a67330d723fdbb564d646c9f
+futures-io	0.3.31	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 9e5c1b78ca4aae1ac06c48a526a655760685149f0d465d21f37abfe57ce075c6
+futures-sink	0.3.31	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 e575fab7d1e0dcb8d0c7bcf9a63ee213816ab51902e6d244a95819acacf1d4f7
+futures-task	0.3.31	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 f90f7dce0722e95104fcb095585910c0977252f286e354b5e3bd38902cd99988
+futures-util	0.3.31	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 9fa08315bb612088cc391249efdc3bc77536f16c91f6cf495e6fbe85b20a4a81
+generic-array	0.14.7	MIT	crates.io, Cargo.lock sha256 85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a
+getopts	0.2.24	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 cfe4fbac503b8d1f88e6676011885f34b7174f46e59956bba534ba83abded4df
+getrandom	0.2.16	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 335ff9f135e4384c8150d6f27c6daed433577f86b4750418338c01a1a2528592
+getrandom	0.3.3	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 26145e563e54f2cadc477553f1ec5ee650b00862f0a58bcd12cbdc5f0ea2d2f4
+getrandom	0.4.2	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 0de51e6874e94e7bf76d726fc5d13ba782deca734ff60d5bb2fb2607c7406555
+hashbrown	0.15.5	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1
+hashlink	0.10.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 7382cf6263419f2d8df38c55d7da83da5c18aef87fc7a7fc1fb1e344edfe14c1
+headers	0.4.1	MIT	crates.io, Cargo.lock sha256 b3314d5adb5d94bcdf56771f2e50dbbc80bb4bdf88967526706205ac9eff24eb
+headers-core	0.3.0	MIT	crates.io, Cargo.lock sha256 54b4a22553d4242c49fddb9ba998a99962b5cc6f22cb5a3482bec22522403ce4
+hex	0.4.3	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70
+hmac	0.12.1	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e
+html5ever	0.39.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 46a1761807faccc9a19e86944bbf40610014066306f96edcdedc2fb714bcb7b8
+htmlescape	0.3.1	Apache-2.0 / MIT / MPL-2.0	crates.io, Cargo.lock sha256 e9025058dae765dee5070ec375f591e2ba14638c63feff74f13805a72e523163
+http	1.3.1	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 f4a85d31aea989eead29a3aaf9e1115a180df8282431156e533de47660892565
+http-body	1.0.1	MIT	crates.io, Cargo.lock sha256 1efedce1fb8e6913f23e0c92de8e62cd5b772a67e7b3946df930a62566c93184
+http-body-util	0.1.3	MIT	crates.io, Cargo.lock sha256 b021d93e26becf5dc7e1b75b1bed1fd93124b374ceb73f43d4d4eafec896a64a
+httparse	1.10.1	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87
+httpdate	1.0.3	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9
+hybrid-array	0.4.11	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 08d46837a0ed51fe95bd3b05de33cd64a1ee88fc797477ca48446872504507c5
+hyper	1.7.0	MIT	crates.io, Cargo.lock sha256 eb3aa54a13a0dfe7fbe3a59e0c76093041720fdc77b110cc0fc260fafb4dc51e
+hyper-rustls	0.27.7	Apache-2.0 OR ISC OR MIT	crates.io, Cargo.lock sha256 e3c93eb611681b207e1fe55d5a71ecf91572ec8a6705cdb6857f7d8d5242cf58
+hyper-util	0.1.16	MIT	crates.io, Cargo.lock sha256 8d9b05277c7e8da2c93a568989bb6207bef0112e8d17df7a6eda4a3cf143bc5e
+iana-time-zone	0.1.63	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 b0c919e5debc312ad217002b8048a17b7d83f80703865bbfcfebb0458b0b27d8
+icu_collections	2.0.0	Unicode-3.0	crates.io, Cargo.lock sha256 200072f5d0e3614556f94a9930d5dc3e0662a652823904c3a75dc3b0af7fee47
+icu_locale_core	2.0.0	Unicode-3.0	crates.io, Cargo.lock sha256 0cde2700ccaed3872079a65fb1a78f6c0a36c91570f28755dda67bc8f7d9f00a
+icu_normalizer	2.0.0	Unicode-3.0	crates.io, Cargo.lock sha256 436880e8e18df4d7bbc06d58432329d6458cc84531f7ac5f024e93deadb37979
+icu_normalizer_data	2.0.0	Unicode-3.0	crates.io, Cargo.lock sha256 00210d6893afc98edb752b664b8890f0ef174c8adbb8d0be9710fa66fbbf72d3
+icu_properties	2.0.1	Unicode-3.0	crates.io, Cargo.lock sha256 016c619c1eeb94efb86809b015c58f479963de65bdb6253345c1a1276f22e32b
+icu_properties_data	2.0.1	Unicode-3.0	crates.io, Cargo.lock sha256 298459143998310acd25ffe6810ed544932242d3f07083eee1084d83a71bd632
+icu_provider	2.0.0	Unicode-3.0	crates.io, Cargo.lock sha256 03c80da27b5f4187909049ee2d72f276f0d9f99a42c306bd0131ecfe04d8e5af
+id_tree	1.8.0	MIT	crates.io, Cargo.lock sha256 bcd9db8dd5be8bde5a2624ed4b2dfb74368fe7999eb9c4940fd3ca344b61071a
+idna	1.1.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 3b0875f23caa03898994f6ddc501886a45c7d3d62d04d2d90788d47be1b1e4de
+idna_adapter	1.2.1	Apache-2.0 OR MIT	crates.io, Cargo.lock sha256 3acae9609540aa318d1bc588455225fb2085b9ed0c4f6bd0d9d5bcd86f1a0344
+indexmap	2.11.0	Apache-2.0 OR MIT	crates.io, Cargo.lock sha256 f2481980430f9f78649238835720ddccc57e52df14ffce1c6f37391d61b563e9
+intl-memoizer	0.5.3	Apache-2.0 OR MIT	crates.io, Cargo.lock sha256 310da2e345f5eb861e7a07ee182262e94975051db9e4223e909ba90f392f163f
+intl_pluralrules	7.0.2	Apache-2.0/MIT	crates.io, Cargo.lock sha256 078ea7b7c29a2b4df841a7f6ac8775ff6074020c6776d48491ce2268e068f972
+ipnet	2.11.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 469fb0b9cefa57e3ef31275ee7cacb78f2fdca44e4765491884a2b119d4eb130
+iri-string	0.7.8	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 dbc5ebe9c3a1a7a5127f920a418f7585e9e758e911d0466ed004f393b0e380b2
+itertools	0.14.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 2b192c782037fadd9cfa75548310488aabdbf3d2da73885b31bd0abd03351285
+itertools	0.15.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc
+itoa	1.0.15	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 4a5f13b858c8d314ee3e8f639011f7ccefe71f97f96e50151fb991f267928e2c
+lazy_static	1.5.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe
+libc	0.2.175	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 6a82ae493e598baaea5209805c49bbf2ea7de956d50d7da0da1164f9c6d28543
+libsqlite3-sys	0.34.0	MIT	crates.io, Cargo.lock sha256 91632f3b4fb6bd1d72aa3d78f41ffecfcf2b1a6648d8c241dbe7dbfaf4875e15
+libz-rs-sys	0.5.1	Zlib	crates.io, Cargo.lock sha256 172a788537a2221661b480fee8dc5f96c580eb34fa88764d3205dc356c7e4221
+litemap	0.8.0	Unicode-3.0	crates.io, Cargo.lock sha256 241eaef5fd12c88705a01fc1066c48c4b36e0dd4377dcdc7ec3942cea7a69956
+lock_api	0.4.13	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 96936507f153605bddfcda068dd804796c84324ed2510809e5b2a624c81da765
+log	0.4.27	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 13dc2df351e3202783a1fe0d44375f7295ffb4049267b0f3018346dc122a1d94
+maplit	1.0.2	MIT/Apache-2.0	crates.io, Cargo.lock sha256 3e2e65a1a2e43cfcb47a895c4c8b10d1f4a61097f9f254f183aee60cad9c651d
+markup5ever	0.39.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 7122d987ec5f704ee56f6e5b41a7d93722e9aae27ae07cafa4036c4d3f9757de
+matchers	0.2.0	MIT	crates.io, Cargo.lock sha256 d1525a2a28c7f4fa0fc98bb91ae755d1e2d1505079e05539e35bc876b5d65ae9
+matches	0.1.10	MIT	crates.io, Cargo.lock sha256 2532096657941c2fea9c289d370a250971c689d4f143798ff67113ec042024a5
+matchit	0.8.4	MIT AND BSD-3-Clause	crates.io, Cargo.lock sha256 47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3
+matrixmultiply	0.3.10	MIT/Apache-2.0	crates.io, Cargo.lock sha256 a06de3016e9fae57a36fd14dba131fccf49f74b40b7fbdb472f96e361ec71a08
+memchr	2.7.5	Unlicense OR MIT	crates.io, Cargo.lock sha256 32a282da65faaf38286cf3be983213fcf1d2e2a58700e808f83f4ea9a4804bc0
+mime	0.3.17	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 6877bb514081ee2a7ff5ef9de3281f14a4dd4bceac4c09388074a6b5df8a139a
+mime_guess	2.0.5	MIT	crates.io, Cargo.lock sha256 f7c44f8e672c00fe5308fa235f821cb4198414e1c77935c1ab6948d3fd78550e
+miniz_oxide	0.8.9	MIT OR Zlib OR Apache-2.0	crates.io, Cargo.lock sha256 1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316
+mio	1.0.4	MIT	crates.io, Cargo.lock sha256 78bed444cc8a2160f01cbcf811ef18cac863ad68ae8ca62092e8db51d51c761c
+multer	3.1.0	MIT	crates.io, Cargo.lock sha256 83e87776546dc87511aa5ee218730c92b666d7264ab6ed41f9d215af9cd5224b
+ndarray	0.17.2	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 520080814a7a6b4a6e9070823bb24b4531daac8c4627e08ba5de8c5ef2f2752d
+new_debug_unreachable	1.0.6	MIT	crates.io, Cargo.lock sha256 650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086
+nom	8.0.0	MIT	crates.io, Cargo.lock sha256 df9761775871bdef83bee530e60050f7e54b1105350d6884eb0fb4f46c2f9405
+nu-ansi-term	0.50.1	MIT	crates.io, Cargo.lock sha256 d4a28e057d01f97e61255210fcff094d74ed0466038633e95017f5beb68e4399
+num-complex	0.4.6	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 73f88a1307638156682bada9d7604135552957b7818057dcef22705b4d509495
+num-conv	0.2.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 cf97ec579c3c42f953ef76dbf8d55ac91fb219dde70e49aa4a6b7d74e9919050
+num-format	0.4.4	MIT/Apache-2.0	crates.io, Cargo.lock sha256 a652d9771a63711fd3c3deb670acfbe5c30a4072e664d7a3bf5a9e1056ac72c3
+num-integer	0.1.46	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 7969661fd2958a5cb096e56c8e1ad0444ac2bbcd0061bd28660485a44879858f
+num-traits	0.2.19	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841
+num_cpus	1.17.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 91df4bbde75afed763b708b7eee1e8e7651e02d97f6d5dd763e89367e957b23b
+num_enum	0.7.4	BSD-3-Clause OR MIT OR Apache-2.0	crates.io, Cargo.lock sha256 a973b4e44ce6cad84ce69d797acf9a044532e4184c4f267913d1b546a0727b7a
+once_cell	1.21.3	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 42f5e15c9953c5e4ccceeb2e7382a716482c34515315f7b03532b8b4e8393d2d
+option-ext	0.2.0	MPL-2.0	crates.io, Cargo.lock sha256 04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d
+ordered-float	2.10.1	MIT	crates.io, Cargo.lock sha256 68f19d67e5a2795c94e73e0bb1cc1a7edeb2e28efd39e2e1c9b7a40c1108b11c
+parking_lot	0.12.4	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 70d58bf43669b5795d1576d0641cfb6fbb2057bf629506267a92807158584a13
+parking_lot_core	0.9.11	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 bc838d2a56b5b1a6c25f55575dfc605fabb63bb2365f6c2353ef9159aa69e4a5
+password-hash	0.5.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 346f04948ba92c43e8469c1ee6736c7563d71012b17d40745260fe106aac2166
+pbkdf2	0.12.2	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 f8ed6a7761f76e3b9f92dfb0a60a6a6477c61024b775147ff0973a02653abaf2
+percent-encoding	2.3.2	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220
+percent-encoding-iri	2.2.0	MIT OR Apache-2.0	git https://github.com/ankitects/rust-url.git?rev=bb930b8d089f4d30d7d19c12e54e66191de47b88#bb930b8d089f4d30d7d19c12e54e66191de47b88
+permutation	0.4.1	Apache-2.0/MIT	crates.io, Cargo.lock sha256 df202b0b0f5b8e389955afd5f27b007b00fb948162953f1db9c70d2c7e3157d7
+phf	0.11.3	MIT	crates.io, Cargo.lock sha256 1fd6780a80ae0c52cc120a26a1a42c1ae51b247a253e4e06113d23d2c2edd078
+phf	0.13.1	MIT	crates.io, Cargo.lock sha256 c1562dc717473dbaa4c1f85a36410e03c047b2e7df7f45ee938fbef64ae7fadf
+phf_shared	0.11.3	MIT	crates.io, Cargo.lock sha256 67eabc2ef2a60eb7faa00097bd1ffdb5bd28e62bf39990626a582201b7a754e5
+phf_shared	0.13.1	MIT	crates.io, Cargo.lock sha256 e57fef6bc5981e38c2ce2d63bfa546861309f875b8a75f092d1d54ae2d64f266
+pin-project	1.1.10	Apache-2.0 OR MIT	crates.io, Cargo.lock sha256 677f1add503faace112b9f1373e43e9e054bfdd22ff1a63c1bc485eaec6a6a8a
+pin-project-lite	0.2.16	Apache-2.0 OR MIT	crates.io, Cargo.lock sha256 3b3cff922bd51709b605d9ead9aa71031d81447142d828eb4a6eba76fe619f9b
+pin-utils	0.1.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 8b870d8c151b6f2fb93e84a13146138f05d02ed11c7e7c54f8826aaaf7c9f184
+potential_utf	0.1.3	Unicode-3.0	crates.io, Cargo.lock sha256 84df19adbe5b5a0782edcab45899906947ab039ccf4573713735ee7de1e6b08a
+powerfmt	0.2.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 439ee305def115ba05938db6eb1644ff94165c5ab5e9420d1c1bcedbba909391
+ppv-lite86	0.2.21	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9
+precomputed-hash	0.1.1	MIT	crates.io, Cargo.lock sha256 925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c
+priority-queue	2.7.0	LGPL-3.0-or-later OR MPL-2.0	crates.io, Cargo.lock sha256 93980406f12d9f8140ed5abe7155acb10bb1e69ea55c88960b9c2f117445ef96
+prost	0.13.5	Apache-2.0	crates.io, Cargo.lock sha256 2796faa41db3ec313a31f7624d9286acf277b52de526150b7e69f3debf891ee5
+pulldown-cmark	0.13.0	MIT	crates.io, Cargo.lock sha256 1e8bbe1a966bd2f362681a44f6edce3c2310ac21e4d5067a6e7ec396297a6ea0
+pulldown-cmark-escape	0.11.0	MIT	crates.io, Cargo.lock sha256 007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae
+rand	0.10.1	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 d2e8e8bcc7961af1fdac401278c6a831614941f6164ee3bf4ce61b7edb162207
+rand	0.9.4	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 44c5af06bb1b7d3216d91932aed5265164bf384dc89cd6ba05cf59a35f5f76ea
+rand_chacha	0.9.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 d3022b5f1df60f26e1ffddd6c66e8aa15de382ae63b3a0c1bfc0e4d3e3f325cb
+rand_core	0.10.1	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69
+rand_core	0.6.4	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c
+rand_core	0.9.3	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 99d9a13982dcf210057a8a78572b2217b667c3beacbf3a0d8b454f6f82837d38
+rawpointer	0.2.1	MIT/Apache-2.0	crates.io, Cargo.lock sha256 60a357793950651c4ed0f3f52338f53b2f809f32d83a07f72909fa13e4c6c1e3
+rayon	1.12.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d
+rayon-core	1.13.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91
+regex	1.11.2	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 23d7fd106d8c02486a8d64e778353d1cffe08ce79ac2e82f540c86d0facf6912
+regex-automata	0.4.10	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 6b9458fa0bfeeac22b5ca447c63aaf45f28439a709ccd244698632f9aa6394d6
+regex-syntax	0.8.6	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 caf4aa5b0f434c91fe5c7f1ecb6a5ece2130b02ad2a590589dda5146df959001
+reqwest	0.12.23	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 d429f34c8092b2d42c7c93cec323bb4adeb7c67698f70839adec842ec10c7ceb
+ring	0.17.14	Apache-2.0 AND ISC	the ring 0.17.14 crate (sha256 a4689e6c2294d81e88dc6261c768b63bc4fcdb852be6d1352498b114f61383b7, build.sh) with engine/rslib/patches/ring-0.17.14.patch
+rusqlite	0.36.0	MIT	crates.io, Cargo.lock sha256 3de23c3319433716cf134eed225fe9986bc24f63bed9be9f20c329029e672dc7
+rustc-hash	2.1.1	Apache-2.0 OR MIT	crates.io, Cargo.lock sha256 357703d41365b4b27c590e3ed91eabb1b663f07c4c084095e60cbed4362dff0d
+rustix	1.0.8	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT	crates.io, Cargo.lock sha256 11181fbabf243db407ef8df94a6ce0b2f9a733bd8be4ad02b4eda9602296cac8
+rustls	0.23.45	Apache-2.0 OR ISC OR MIT	crates.io, Cargo.lock sha256 0d41d731c7d2f962d1ccc364cec258de3c0e93b38c2fb3ba97ac74513048d634
+rustls-pemfile	2.2.0	Apache-2.0 OR ISC OR MIT	crates.io, Cargo.lock sha256 dce314e5fee3f39953d46bb63bb8a46d40c2f8fb7cc5a3b6cab2bde9721d6e50
+rustls-pki-types	1.12.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 229a4a4c221013e7e1f1a043678c5cc39fe5171437c88fb47151a21e6f5b5c79
+rustls-webpki	0.103.15	ISC	crates.io, Cargo.lock sha256 f3c3cf1d8b1e7d4927e2d154c3fcb02979afb9939629c62cd9048d4f07b60ac2
+ryu	1.0.20	Apache-2.0 OR BSL-1.0	crates.io, Cargo.lock sha256 28d3b2b1366ec20994f1fd18c3c594f05c5dd4bc44d8bb0c1c632c8d6829481f
+same-file	1.0.6	Unlicense/MIT	crates.io, Cargo.lock sha256 93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502
+scopeguard	1.2.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49
+self_cell	1.2.0	Apache-2.0	crates.io, Cargo.lock sha256 0f7d95a54511e0c7be3f51e8867aa8cf35148d7b9445d44de2f943e2b206e749
+serde	1.0.228	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 9a8e94ea7f378bd32cbbd37198a4a91436180c5bb472411e48b5ec2e2124ae9e
+serde-aux	4.7.0	MIT	crates.io, Cargo.lock sha256 207f67b28fe90fb596503a9bf0bf1ea5e831e21307658e177c5dfcdfc3ab8a0a
+serde-value	0.7.0	MIT	crates.io, Cargo.lock sha256 f3a1a3341211875ef120e117ea7fd5228530ae7e7036a779fdc9117be6b3282c
+serde_core	1.0.228	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 41d385c7d4ca58e59fc732af25c3983b67ac852c1a25000afe1175de458b67ad
+serde_json	1.0.143	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 d401abef1d108fbd9cbaebc3e46611f4b1021f714a0597a71f41ee463f5f4a5a
+serde_path_to_error	0.1.17	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 59fab13f937fa393d08645bf3a84bdfe86e296747b506ada67bb15f10f218b2a
+serde_tuple	1.1.2	MIT	crates.io, Cargo.lock sha256 52569c5296679bd28e2457f067f97d270077df67da0340647da5412c8eac8d9e
+serde_urlencoded	0.7.1	MIT/Apache-2.0	crates.io, Cargo.lock sha256 d3491c14715ca2294c4d6a88f15e84739788c1d030eed8c110436aafdaa2f3fd
+sha1	0.10.6	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 e3bf829a2d51ab4a5ddf1352d8470c140cadc8301b2ae1789db023f01cedd6ba
+sha2	0.10.9	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283
+sha2	0.11.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 446ba717509524cb3f22f17ecc096f10f4822d76ab5c0b9822c5f9c284e825f4
+sharded-slab	0.1.7	MIT	crates.io, Cargo.lock sha256 f40ca3c46823713e0d4209592e8d6e826aa57e928f09752619fc696c499637f6
+simd-adler32	0.3.7	MIT	crates.io, Cargo.lock sha256 d66dc143e6b11c1eddc06d5c423cfc97062865baf299914ab64caa38182078fe
+siphasher	1.0.1	MIT/Apache-2.0	crates.io, Cargo.lock sha256 56199f7ddabf13fe5074ce809e7d3f42b42ae711800501b5b16ea82ad029c39d
+slab	0.4.11	MIT	crates.io, Cargo.lock sha256 7a2ae44ef20feb57a68b23d846850f861394c2e02dc425a50098ae8c90267589
+smallvec	1.15.1	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 67b1b7a3b5fe4f1376887184045fcf45c69e92af734b7aaddc05fb777b6fbd03
+snafu	0.8.8	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 4800ae0e2ebdfaea32ffb9745642acdc378740dcbd74d3fb3cd87572a34810c6
+snafu	0.9.1	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 d1a012328be2e3f5d5f6f3218147ca02588cea4cb865e876849ab6debcf36522
+snowflake	1.3.0	MIT/Apache-2.0	crates.io, Cargo.lock sha256 27207bb65232eda1f588cf46db2fee75c0808d557f6b3cf19a75f5d6d7c94df1
+socket2	0.6.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 233504af464074f9d066d7b5416c5f9b894a5862a6506e306f7b816cdd6f1807
+spin	0.9.9	MIT	crates.io, Cargo.lock sha256 3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e
+stable_deref_trait	1.2.0	MIT/Apache-2.0	crates.io, Cargo.lock sha256 a8f112729512f8e442d81f95a8a7ddf2b7c6b8a1a6f509a95864142b30cab2d3
+string_cache	0.9.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 a18596f8c785a729f2819c0f6a7eae6ebeebdfffbfe4214ae6b087f690e31901
+strum	0.27.2	MIT	crates.io, Cargo.lock sha256 af23d6f6c1a224baef9d3f61e287d2761385a5b88fdab4eb4c6f11aeb54c4bcf
+strum	0.28.0	MIT	crates.io, Cargo.lock sha256 9628de9b8791db39ceda2b119bbe13134770b56c138ec1d3af810d045c04f9bd
+subtle	2.6.1	BSD-3-Clause	crates.io, Cargo.lock sha256 13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292
+sync_wrapper	1.0.2	Apache-2.0	crates.io, Cargo.lock sha256 0bf256ce5efdfa370213c1dabab5935a12e49f2c58d15e9eac2870d3b4f27263
+tempfile	3.21.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 15b61f8f20e3a6f7e0649d825294eaf317edce30f82cf6026e7e4cb9222a7d1e
+tendril	0.5.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 c4790fc369d5a530f4b544b094e31388b9b3a37c0f4652ade4505945f5660d24
+thiserror	1.0.69	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 b6aaf5339b578ea85b50e080feb250a3e8ae8cfcdff9a461c9ec2904bc923f52
+thiserror	2.0.16	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 3467d614147380f2e4e374161426ff399c91084acd2363eaf549172b3d5e60c0
+thread_local	1.1.9	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 f60246a4944f24f6e018aa17cdeffb7818b76356965d03b07d6a9886e8962185
+time	0.3.47	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 743bd48c283afc0388f9b8827b976905fb217ad9e647fae3a379a9283c4def2c
+time-core	0.1.8	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 7694e1cfe791f8d31026952abf09c69ca6f6fa4e1a1229e18988f06a04a12dca
+tinystr	0.8.1	Unicode-3.0	crates.io, Cargo.lock sha256 5d4f6d1145dcb577acf783d4e601bc1d76a13337bb54e6233add580b07344c8b
+tinyvec	1.10.0	Zlib OR Apache-2.0 OR MIT	crates.io, Cargo.lock sha256 bfa5fdc3bce6191a1dbc8c02d5c8bffcf557bafa17c124c5264a458f1b0613fa
+tinyvec_macros	0.1.1	MIT OR Apache-2.0 OR Zlib	crates.io, Cargo.lock sha256 1f3ccbac311fea05f86f61904b462b55fb3df8837a366dfc601a0161d0532f20
+tokio	1.47.1	MIT	crates.io, Cargo.lock sha256 89e49afdadebb872d3145a5638b59eb0691ea23e46ca484037cfab3b76b95038
+tokio-rustls	0.26.2	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 8e727b36a1a0e8b74c376ac2211e40c2c8af09fb4013c60d910495810f008e9b
+tokio-util	0.7.16	MIT	crates.io, Cargo.lock sha256 14307c986784f72ef81c89db7d9e28d6ac26d16213b109ea501696195e6e3ce5
+tower	0.5.2	MIT	crates.io, Cargo.lock sha256 d039ad9159c98b70ecfd540b2573b97f7f52c3e8d9f8ad57a24b916a536975f9
+tower-http	0.6.6	MIT	crates.io, Cargo.lock sha256 adc82fd73de2a9722ac5da747f12383d2bfdb93591ee6c58486e0097890f05f2
+tower-layer	0.3.3	MIT	crates.io, Cargo.lock sha256 121c2a6cda46980bb0fcd1647ffaf6cd3fc79a013de288782836f6df9c48780e
+tower-service	0.3.3	MIT	crates.io, Cargo.lock sha256 8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3
+tracing	0.1.41	MIT	crates.io, Cargo.lock sha256 784e0ac535deb450455cbfa28a6f0df145ea1bb7ae51b821cf5e7927fdcfbdd0
+tracing-appender	0.2.3	MIT	crates.io, Cargo.lock sha256 3566e8ce28cc0a3fe42519fc80e6b4c943cc4c8cef275620eb8dac2d3d4e06cf
+tracing-core	0.1.34	MIT	crates.io, Cargo.lock sha256 b9d12581f227e93f094d3af2ae690a574abb8a2b9b7a96e7cfe9647b2b617678
+tracing-log	0.2.0	MIT	crates.io, Cargo.lock sha256 ee855f1f400bd0e5c02d150ae5de3840039a3f54b025156404e34c23c03f47c3
+tracing-subscriber	0.3.20	MIT	crates.io, Cargo.lock sha256 2054a14f5307d601f88daf0553e1cbf472acc4f2c51afab632431cdcd72124d5
+try-lock	0.2.5	MIT	crates.io, Cargo.lock sha256 e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b
+type-map	0.5.1	MIT/Apache-2.0	crates.io, Cargo.lock sha256 cb30dbbd9036155e74adad6812e9898d03ec374946234fbcebd5dfc7b9187b90
+typenum	1.20.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 40ce102ab67701b8526c123c1bab5cbe42d7040ccfd0f64af1a385808d2f43de
+unic-char-property	0.9.0	MIT/Apache-2.0	crates.io, Cargo.lock sha256 a8c57a407d9b6fa02b4795eb81c5b6652060a15a7903ea981f3d723e6c0be221
+unic-char-range	0.9.0	MIT/Apache-2.0	crates.io, Cargo.lock sha256 0398022d5f700414f6b899e10b8348231abf9173fa93144cbc1a43b9793c1fbc
+unic-common	0.9.0	MIT/Apache-2.0	crates.io, Cargo.lock sha256 80d7ff825a6a654ee85a63e80f92f054f904f21e7d12da4e22f9834a4aaa35bc
+unic-langid	0.9.6	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 a28ba52c9b05311f4f6e62d5d9d46f094bd6e84cb8df7b3ef952748d752a7d05
+unic-langid-impl	0.9.6	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 dce1bf08044d4b7a94028c93786f8566047edc11110595914de93362559bc658
+unic-langid-macros	0.9.6	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 d5957eb82e346d7add14182a3315a7e298f04e1ba4baac36f7f0dbfedba5fc25
+unic-ucd-category	0.9.0	MIT/Apache-2.0	crates.io, Cargo.lock sha256 1b8d4591f5fcfe1bd4453baaf803c40e1b1e69ff8455c47620440b46efef91c0
+unic-ucd-version	0.9.0	MIT/Apache-2.0	crates.io, Cargo.lock sha256 96bd2f2237fe450fcd0a1d2f5f4e91711124f7857ba2e964247776ebeeb7b0c4
+unicase	2.6.0	MIT/Apache-2.0	crates.io, Cargo.lock sha256 50f37be617794602aabbeee0be4f259dc1778fabe05e2d67ee8f79326d5cb4f6
+unicode-normalization	0.1.24	MIT/Apache-2.0	crates.io, Cargo.lock sha256 5033c97c4262335cded6d6fc3e5c18ab755e1a3dc96376350f3d8e9f009ad956
+unicode-segmentation	1.12.0	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 f6ccf251212114b54433ec949fd6a7841275f9ada20dddd2f29e9ceea4501493
+unicode-width	0.2.1	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 4a1a07cc7db3810833284e8d372ccdc6da29741639ecc70c9ec107df0fa6154c
+untrusted	0.9.0	ISC	crates.io, Cargo.lock sha256 8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1
+url	2.5.7	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 08bc136a29a3d1758e07a9cca267be308aeebf5cfd5a10f3f67ab2097683ef5b
+utf-8	0.7.6	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 09cc8ee72d2a9becf2f2febe0205bbed8fc6615b7cb429ad062dc7b7ddd036a9
+utf8_iter	1.0.4	Apache-2.0 OR MIT	crates.io, Cargo.lock sha256 b6c140620e7ffbb22c2dee59cafe6084a59b5ffc27a8859a5f0d494b5d52b6be
+want	0.3.1	MIT	crates.io, Cargo.lock sha256 bfa7760aed19e106de2c7c0b581b509f2f25d3dacaf737cb82ac61bc6d760b0e
+web_atoms	0.2.5	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 075474b12bcb3d2e3d4546580e9de478eeeead668a1761e2a8860c836b7ef297
+webpki-roots	1.0.2	CDLA-Permissive-2.0	crates.io, Cargo.lock sha256 7e8983c3ab33d6fb807cfcdad2491c4ea8cbc8ed839181c7dfd9c67c83e261b2
+writeable	0.6.1	Unicode-3.0	crates.io, Cargo.lock sha256 ea2f10b9bb0928dfb1b42b65e1f9e36f7f54dbdf08457afefb38afcdec4fa2bb
+yoke	0.8.0	Unicode-3.0	crates.io, Cargo.lock sha256 5f41bb01b8226ef4bfd589436a297c53d118f65921786300e427be8d487695cc
+zerocopy	0.8.26	BSD-2-Clause OR Apache-2.0 OR MIT	crates.io, Cargo.lock sha256 1039dd0d3c310cf05de012d8a39ff557cb0d23087fd44cad61df08fc31907a2f
+zerofrom	0.1.6	Unicode-3.0	crates.io, Cargo.lock sha256 50cc42e0333e05660c3587f3bf9d0478688e15d870fab3346451ce7f8c9fbea5
+zeroize	1.8.1	Apache-2.0 OR MIT	crates.io, Cargo.lock sha256 ced3678a2879b30306d323f4542626697a464a97c0a07c9aebf7ebca65cd4dde
+zerotrie	0.2.2	Unicode-3.0	crates.io, Cargo.lock sha256 36f0bbd478583f79edad978b407914f61b2972f5af6fa089686016be8f9af595
+zerovec	0.11.4	Unicode-3.0	crates.io, Cargo.lock sha256 e7aa2bd55086f1ab526693ecbe444205da57e25f4489879da80635a46d90e73b
+zip	4.6.0	MIT	crates.io, Cargo.lock sha256 c034aa6c54f654df20e7dc3713bc51705c12f280748fb6d7f40f87c696623e34
+zlib-rs	0.5.1	Zlib	crates.io, Cargo.lock sha256 626bd9fa9734751fc50d6060752170984d7053f5a39061f524cda68023d4db8a
+zopfli	0.8.2	Apache-2.0	crates.io, Cargo.lock sha256 edfc5ee405f504cd4984ecc6f14d02d55cfda60fa4b689434ef4102aae150cd7
+zstd	0.13.3	MIT	crates.io, Cargo.lock sha256 e91ee311a569c327171651566e07972200e76fcfe2242a4fa446149a3881c08a
+zstd-safe	7.2.4	MIT OR Apache-2.0	crates.io, Cargo.lock sha256 8f49c4d5f0abb602a93fb8736af2a4f4dd9512e36f7f570d66e65ff867ed3b9d
+zstd-sys	2.0.15+zstd.1.5.7	MIT/Apache-2.0	crates.io, Cargo.lock sha256 eb81183ddd97d0c74cedf1d50d85c8d08c1b8b68ee863bdee9e706eedba1a237

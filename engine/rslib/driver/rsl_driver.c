@@ -7,6 +7,8 @@
  *     --endpoint URL      the sync server (https://localhost:PORT/ in the tests)
  *     --ca PEM            extra trusted roots (the test server's CA)
  *     --no-builtin-roots  trust only --ca
+ *     --ca-host HOST      trust --ca for that host name only (rsl_config.extra_ca_host)
+ *     --old-config        pass rsl_config's size as a caller built with afv_rslib 0.2.0's header
  *     --hkey-file F       where login stores the host key (default COL.hkey), mode 0600
  *     --cancel-after N    cancel at the Nth progress callback (the interrupted-sync tests)
  *     --cancel-kind K     count only callbacks of that kind (1 normal, 2 full, 3 media, 4 step)
@@ -30,6 +32,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,6 +51,8 @@
 static const char *g_col = "collection.anki2";
 static const char *g_endpoint = NULL;
 static const char *g_ca = NULL;
+static const char *g_ca_host = NULL;
+static int g_old_config = 0;
 static const char *g_hkey_file = NULL;
 static int g_no_builtin = 0;
 static int g_cancel_after = -1;
@@ -260,6 +265,49 @@ static void dirname_of(const char *path, char *out, size_t len)
         snprintf(out, len, ".");
 }
 
+/* AGENTS.md: test tools refuse any server that is not on this machine, and nothing ever talks to
+ * AnkiWeb. The host driver takes only localhost, 127.0.0.1 or [::1] (or a *.localhost name); the
+ * Vita build (a console test against a LAN server, later) refuses AnkiWeb's names. */
+static int endpoint_allowed(const char *url)
+{
+    const char *p = strstr(url, "://");
+    if (!p)
+        return 1; /* not a URL: the bridge refuses it (RSL_E_ARG) */
+    p += 3;
+    size_t n = strcspn(p, "/?#");
+    char host[256];
+    if (n >= sizeof host)
+        return 0;
+    memcpy(host, p, n);
+    host[n] = 0;
+    char *at = strrchr(host, '@');
+    char *h = at ? at + 1 : host;
+    if (*h == '[') {
+        char *e = strchr(h, ']');
+        if (e)
+            e[1] = 0;
+    } else {
+        char *colon = strchr(h, ':');
+        if (colon)
+            *colon = 0;
+    }
+    for (char *c = h; *c; c++)
+        if (*c >= 'A' && *c <= 'Z')
+            *c = (char)(*c - 'A' + 'a');
+    size_t len = strlen(h);
+    while (len && h[len - 1] == '.')
+        h[--len] = 0;
+    if (strstr(h, "ankiweb"))
+        return 0;
+#ifdef __vita__
+    return 1;
+#else
+    if (!strcmp(h, "localhost") || !strcmp(h, "127.0.0.1") || !strcmp(h, "[::1]"))
+        return 1;
+    return len > 10 && !strcmp(h + len - 10, ".localhost");
+#endif
+}
+
 static double now_s(void)
 {
     struct timespec ts;
@@ -338,6 +386,8 @@ int run_driver(int argc, char **argv)
             g_endpoint = argv[++i];
         else if (!strcmp(o, "--ca") && i + 1 < argc)
             g_ca = argv[++i];
+        else if (!strcmp(o, "--ca-host") && i + 1 < argc)
+            g_ca_host = argv[++i];
         else if (!strcmp(o, "--hkey-file") && i + 1 < argc)
             g_hkey_file = argv[++i];
         else if (!strcmp(o, "--cancel-after") && i + 1 < argc)
@@ -346,6 +396,8 @@ int run_driver(int argc, char **argv)
             g_cancel_kind = atoi(argv[++i]);
         else if (!strcmp(o, "--no-builtin-roots"))
             g_no_builtin = 1;
+        else if (!strcmp(o, "--old-config"))
+            g_old_config = 1;
         else if (!strcmp(o, "--metrics"))
             g_metrics = 1;
         else if (!strcmp(o, "--soft-heap") && i + 1 < argc)
@@ -362,6 +414,11 @@ int run_driver(int argc, char **argv)
         return 2;
     }
     const char *cmd = argv[i++];
+    if (g_endpoint && !endpoint_allowed(g_endpoint)) {
+        fprintf(stderr, "rsl_driver: refusing a server that is not on this machine (test tools never talk to "
+                        "AnkiWeb or any remote server)\n");
+        return 2;
+    }
     if (!strcmp(cmd, "abi")) {
         printf("{\"op\":\"abi\",\"rc\":0,\"abi\":%d,\"header_abi\":%d,\"version\":\"%s\"}\n", rsl_abi_version(),
                RSL_ABI_VERSION, rsl_version());
@@ -383,7 +440,9 @@ int run_driver(int argc, char **argv)
     struct mem_mark m0, m1, m2;
     mem_read(&m0);
     rsl_config cfg = {sizeof cfg, g_no_builtin ? RSL_TLS_NO_BUILTIN_ROOTS : 0, g_ca, 0, (uint32_t)g_cache_kib,
-                      (uint32_t)(g_soft_heap_mib * 1024)};
+                      (uint32_t)(g_soft_heap_mib * 1024), g_ca_host};
+    if (g_old_config)
+        cfg.size = (uint32_t)offsetof(rsl_config, extra_ca_host);
     char err[512];
     rsl_ctx *ctx = rsl_new(&cfg, err, sizeof err);
     if (!ctx) {

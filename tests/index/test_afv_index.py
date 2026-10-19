@@ -141,18 +141,40 @@ def make_collection(path, notes, schema, mod=1791158400123):
     con.close()
 
 
+class Pairs(list):
+    """An object's members in order, a key there twice allowed (which json.dumps cannot write)."""
+
+
+def dumps(v, ascii_only):
+    """JSON text of v, Pairs included; ascii_only: escapes for everything outside ASCII."""
+    if isinstance(v, Pairs):
+        return "{" + ", ".join(json.dumps(k, ensure_ascii=ascii_only) + ": " + dumps(x, ascii_only) for k, x in v) + "}"
+    if isinstance(v, list):
+        return "[" + ", ".join(dumps(x, ascii_only) for x in v) + "]"
+    return json.dumps(v, ensure_ascii=ascii_only)
+
+
 class Requests(unittest.TestCase):
     VALID = [b'{"v": 1, "notetypes": ["Lapis"], "key": "Expression", "reading": "ExpressionReading"}',
              b' \r\n\t{"key":"Expression","v":1}\n', b'{"v": 1, "key": "Expression", "reading": null}',
-             b'{"v": 1, "key": "Expression", "x": {"a": [1, 2.5e-3, true, false, null, "\\ud800"]}}',
-             b'{"v": 1, "key": "\\u0045xpression"}', b'{"v": 1, "key": 5, "key": "Expression"}',
+             b'{"v": 1, "key": "Expression", "x": {"a": [1, 2.5e-3, true, false, null, "\\ud83d\\ude00"]}}',
+             b'{"v": 1, "key": "\\u0045xpression"}',
              '{"v": 1, "key": "\\ud83d\\ude00", "notetypes": ["日本語", "Kiku"]}'.encode(),
-             b'{"k\\u0000ey": 3, "v": 1, "key": "x"}']
+             b'{"v": 1, "key": "x", "a": {"key": 1}, "b": [{"key": 2}, {"key": 3}]}',
+             '{"v": 1, "key": "x", "Key": "y", "k\\u00e9y": 1, "kèy": 2}'.encode()]
     INVALID = [b"", b"[]", b"{}", b'{"v": 1}', b'{"v": 2, "key": "x"}', b'{"v": 1.0, "key": "x"}',
                b'{"v": true, "key": "x"}', b'{"v": 1, "key": ""}', b'{"v": 1, "key": "a\\u0000b"}',
                b'{"v": 1, "key": "\\ud800"}', b'{"v": 1, "key": "x", "notetypes": null}',
                b'{"v": 1, "key": "x", "y": NaN}', b'\xef\xbb\xbf{"v": 1, "key": "x"}', b'{"v": 1, "key": "\xc3\x28"}',
-               b'{"v": 1, "key": "x",}', b'{"v": 1, "key": "x", "reading": 3}']
+               b'{"v": 1, "key": "x",}', b'{"v": 1, "key": "x", "reading": 3}',
+               # the interface's rules for any of its JSON files: no key twice in any object, no NUL and no
+               # lone surrogate in any string
+               b'{"v": 1, "key": 5, "key": "Expression"}', b'{"v": 1, "key": "x", "\\u006bey": "x"}',
+               b'{"v": 1, "key": "x", "a": {"y": 1, "z": [{}], "y": 2}}',
+               '{"v": 1, "key": "x", "a": [{"\\u00e9": 1, "é": 2}]}'.encode(),
+               b'{"k\\u0000ey": 3, "v": 1, "key": "x"}', b'{"v": 1, "key": "x", "a": "\\u0000"}',
+               b'{"v": 1, "key": "x", "a": [["\\ud800"]]}', b'{"v": 1, "key": "x", "a": {"b": "\\udc00"}}',
+               b'{"v": 1, "key": "x", "a": "\\ud83d\\u0041"}', b'{"\\udfff": 1, "v": 1, "key": "x"}']
 
     def c_request(self, data):
         with tempfile.NamedTemporaryFile(suffix=".json") as f:
@@ -171,10 +193,12 @@ class Requests(unittest.TestCase):
         if k == 2:
             return rnd.choice([0, 1, -7, 2.5, 1e-3, 10 ** 20])
         if k in (3, 4):
-            return "".join(rnd.choice(["a", "日", "\\", '"', "\n", "😀", "\u00e9", " "]) for _ in range(rnd.randrange(4)))
+            return "".join(rnd.choice(["a", "日", "\\", '"', "\n", "😀", "\u00e9", " "] * 30 + ["\0", "\ud800", "\udc00"])
+                           for _ in range(rnd.randrange(4)))
         if k in (5, 6):
             return [Requests.random_value(rnd, depth + 1) for _ in range(rnd.randrange(3))]
-        return {rnd.choice(["a", "v", "key", "x y"]): Requests.random_value(rnd, depth + 1) for _ in range(rnd.randrange(3))}
+        return Pairs((rnd.choice(["a", "b", "v", "key", "x y", "\u00e9", "😀", "z"]), Requests.random_value(rnd, depth + 1))
+                     for _ in range(rnd.randrange(3)))  # (a key there twice now and then)
 
     @staticmethod
     def random_request(rnd):
@@ -193,9 +217,9 @@ class Requests(unittest.TestCase):
             members.append(rnd.choice(members))  # a key twice
         rnd.shuffle(members)
         sep = rnd.choice([", ", ",", ",\n  "])
-        text = "{" + sep.join(json.dumps(k) + rnd.choice([": ", ":"]) + json.dumps(v, ensure_ascii=rnd.random() < 0.5)
+        text = "{" + sep.join(json.dumps(k) + rnd.choice([": ", ":"]) + dumps(v, rnd.random() < 0.5)
                               for k, v in members) + "}"
-        data = (rnd.choice(["", " ", "\n"]) + text + rnd.choice(["", "\n", " \r\n"])).encode()
+        data = (rnd.choice(["", " ", "\n"]) + text + rnd.choice(["", "\n", " \r\n"])).encode("utf-8", "surrogatepass")
         if rnd.random() < 0.15:  # one byte changed
             b = bytearray(data)
             b[rnd.randrange(len(b))] = rnd.randrange(256)
@@ -204,7 +228,7 @@ class Requests(unittest.TestCase):
 
     def test_the_c_parser_reads_requests_as_the_reference(self):
         rnd = random.Random(9)
-        cases = list(self.VALID) + list(self.INVALID) + [self.random_request(rnd) for _ in range(2500)]
+        cases = list(self.VALID) + list(self.INVALID) + [self.random_request(rnd) for _ in range(4000)]
         agree = valid = 0
         for data in cases:
             want = ref.parse_request(data)

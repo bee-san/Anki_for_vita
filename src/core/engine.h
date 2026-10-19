@@ -74,6 +74,8 @@ typedef struct {
 int afv_sync_account_load(AfvSyncAccount *a);
 /* Removes the stored key (and its temporary and backup copies); the collection stays. */
 int afv_sync_sign_out(void);
+/* A sync, a sign-in, afv_sync_trust and a sign-out run one at a time: another, from any thread, returns
+ * AFV_E_BUSY at once. afv_sync_account_load and afv_sync_extra_roots_info may be called at any time. */
 
 enum {
     AFV_SYNC_STAGE_CONNECT, AFV_SYNC_STAGE_SIGN_IN, AFV_SYNC_STAGE_CHECK, AFV_SYNC_STAGE_INBOX,

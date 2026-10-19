@@ -1,5 +1,7 @@
 #include "engine.h"
 
+#include <pthread.h>
+
 #include <string.h>
 
 #include "afv_rslib.h"
@@ -256,7 +258,7 @@ static int roots_for(AfvArena *a, const char *endpoint, const char *pin_sha, con
 
 int afv_sync_account_load(AfvSyncAccount *out)
 {
-    static uint8_t scratch[16384];
+    uint8_t scratch[8192]; /* (on the caller's stack: a page may call this while a sync runs, F1) */
     AfvArena a;
     AfvAccount acc;
     int rc;
@@ -300,7 +302,7 @@ int afv_sync_extra_roots_info(AfvArena *a, AfvExtraRoots *out)
     return rc == AFV_E_TOO_LARGE ? 0 : rc;
 }
 
-int afv_sync_trust(AfvArena *a, const char *trust_sha256)
+static int trust(AfvArena *a, const char *trust_sha256)
 {
     AfvAccount acc;
     char host[AFV_ENDPOINT_MAX], sha[65];
@@ -328,9 +330,9 @@ static int sign_out_files(void)
     return afv_account_remove(P.fs, P.root);
 }
 
-int afv_sync_sign_out(void)
+static int sign_out(void)
 {
-    static uint8_t scratch[8192];
+    uint8_t scratch[8192];
     AfvArena a;
     int rc = sign_out_files();
     afv_arena_init(&a, scratch, sizeof(scratch));
@@ -470,8 +472,8 @@ int afv_sync_sign_in(AfvArena *a, const char *endpoint, const char *user, const 
     return afv_sync_sign_in_trusting(a, endpoint, user, password, NULL, ui, msg, cap);
 }
 
-int afv_sync_sign_in_trusting(AfvArena *a, const char *endpoint, const char *user, const char *password,
-                              const char *trust_sha256, const AfvSyncUi *ui, char *msg, size_t cap)
+static int sign_in(AfvArena *a, const char *endpoint, const char *user, const char *password, const char *trust_sha256,
+                   const AfvSyncUi *ui, char *msg, size_t cap)
 {
     char host[AFV_ENDPOINT_MAX];
     const char *use = NULL;
@@ -568,7 +570,7 @@ static void log_cb(void *ud, const char *line)
         P.log(P.ud, line);
 }
 
-int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
+static int sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
 {
     size_t mark = afv_arena_mark(a);
     char col[AFV_PATH_MAX], media[AFV_PATH_MAX], mdb[AFV_PATH_MAX];
@@ -799,5 +801,62 @@ done:
     afv_account_wipe(&acc);
     record_stats(a);
     afv_arena_release(a, mark);
+    return rc;
+}
+
+/* ---------------- one writing call at a time (audit F1) ---------------- */
+
+/* A sync, a sign-in, a trust change or a sign-out runs alone: another, from any thread, is refused at
+ * once with AFV_E_BUSY (never a wait: a page that asks during a sync must not block the screen). The
+ * reads (afv_sync_account_load, afv_sync_extra_roots_info) need no turn: the file layers lock their
+ * tables, and they only read the account and the roots file, which the writers replace by the .old
+ * rule. */
+static pthread_mutex_t busy_mu = PTHREAD_MUTEX_INITIALIZER;
+
+int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
+{
+    int rc;
+    if (pthread_mutex_trylock(&busy_mu)) {
+        memset(r, 0, sizeof(*r));
+        r->index_keys = -1;
+        r->rc = AFV_E_BUSY;
+        afv_snprintf(r->message, sizeof(r->message), "A sync is running already.");
+        return AFV_E_BUSY;
+    }
+    rc = sync_run(a, mode, ui, r);
+    pthread_mutex_unlock(&busy_mu);
+    return rc;
+}
+
+int afv_sync_sign_in_trusting(AfvArena *a, const char *endpoint, const char *user, const char *password,
+                              const char *trust_sha256, const AfvSyncUi *ui, char *msg, size_t cap)
+{
+    int rc;
+    if (pthread_mutex_trylock(&busy_mu)) {
+        afv_snprintf(msg, cap, "The sync engine is busy: try again when the sync has ended.");
+        return AFV_E_BUSY;
+    }
+    rc = sign_in(a, endpoint, user, password, trust_sha256, ui, msg, cap);
+    pthread_mutex_unlock(&busy_mu);
+    return rc;
+}
+
+int afv_sync_trust(AfvArena *a, const char *trust_sha256)
+{
+    int rc;
+    if (pthread_mutex_trylock(&busy_mu))
+        return AFV_E_BUSY;
+    rc = trust(a, trust_sha256);
+    pthread_mutex_unlock(&busy_mu);
+    return rc;
+}
+
+int afv_sync_sign_out(void)
+{
+    int rc;
+    if (pthread_mutex_trylock(&busy_mu))
+        return AFV_E_BUSY;
+    rc = sign_out();
+    pthread_mutex_unlock(&busy_mu);
     return rc;
 }

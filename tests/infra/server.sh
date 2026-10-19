@@ -61,8 +61,11 @@ tls)
   waitport 127.0.0.1 "$ANKI_SYNC_TLS_PORT" || { echo "server.sh: the TLS front did not start ($dir/tls.log)" >&2; exit 1; }
   echo "tls $name: $cert $* on $ANKI_SYNC_TLS_PORT" ;;
 ref)
+  # the server, user and password through the environment (refclient.py's defaults), never on a
+  # command line, where `ps` would show the password
   . "$dir/env"
-  "$PY" "$HERE/refclient.py" --server "$ANKI_SYNC_URL" --user "$ANKI_SYNC_USER" --password "$ANKI_SYNC_PASS" "$@" ;;
+  ANKI_SYNC_URL=$ANKI_SYNC_URL ANKI_SYNC_USER=$ANKI_SYNC_USER ANKI_SYNC_PASS=$ANKI_SYNC_PASS \
+    "$PY" "$HERE/refclient.py" "$@" ;;
 log)
   cat "$dir/requests.log" 2>/dev/null || true ;;
 stop)

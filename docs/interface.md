@@ -185,6 +185,9 @@ The keys:
     - a standard note type (`"type": 0`); cloze note types are not taken;
     - 1-64 fields with non-empty names, unique as Anki compares them (case-insensitively); 1-32
       templates;
+    - its name and its field names in the form Anki stores unchanged: in NFC, with no `"` in the name,
+      and no `:`, `{`, `}` or `"` in a field name, which does not start with `#`, `/`, `^` or a space or
+      end with a space;
     - the app takes the whole definition as Anki reads a schema-11 note type, except the id, the
       modification time and the sync state, which it sets: the file's id when no note type has it,
       else a new one; now; and those of a new note type.
@@ -198,7 +201,7 @@ The keys:
   - A field that is not given is empty.
   - The app stores text as Anki does: normalised to NFC (Anki's default).
 - `tags` (optional): at most 32 Anki tags, each 1-100 bytes, with no space, no U+3000 (Anki's other
-  tag separator) and no control character.
+  tag separator), no other white space (Unicode White_Space) and no control character.
 - `media` (optional): at most 32 names of files in `inbox/<client>/media/` that the fields use.
 - `created`: seconds UTC, from 1136073600 (2006-01-01) to 4102444800 (2100-01-01): the note's
   creation and modification time.
@@ -206,12 +209,14 @@ The keys:
   type whose listed fields equal this note's, after the normalisation of the duplicate index
   (below): the first listed field compared as an index key, the second (when there is one) as its
   reading, with katakana folded to hiragana, and any others as keys. A field over 4,096 bytes is not
-  compared, so it finds no note. When there is a note, this one is not added, and its result is
+  compared, so it finds no note, and neither does a first listed field that is empty once normalised.
+  A listed field that is not in NFC (Anki's normal form, in which it stores the note) rejects the note. When there is a note, this one is not added, and its result is
   `duplicate`. Absent, there is no such check. The GUID check always applies.
 
 The note gets the cards Anki makes for it, and at least one, as Anki does. Its media files go into
 the collection's media and sync with it; a media file whose name the collection already has with
-other bytes rejects the note.
+other bytes rejects the note, unless it is the half copy an add of this app left when it stopped,
+which is replaced.
 
 ## What a sync does with the inbox
 
@@ -288,10 +293,13 @@ A client asks once, and again whenever it wants other fields:
 - `reading` (optional): a second field paired with `key`.
 
 After every sync that leaves the collection in step with the server, the app writes
-`index/<client>.idx`. For each note of those note types it holds:
+`index/<client>.idx`. Each note of those note types gives it one key:
 
-- the `key` field's text, normalised;
-- when `reading` is given and the note's reading is not empty, the pair (key, reading).
+- when `reading` is given and the note's reading is not empty, the pair (key, reading), normalised;
+- otherwise the `key` field's text, normalised.
+
+So a client looks a word up with its reading: a form looked up alone does not find the notes that
+have one.
 
 The binary format and the normalisation are specified exactly in `docs/duplicate-index.md`, with a
 reference implementation in Python, so that a client's reader can be written and tested on its own.

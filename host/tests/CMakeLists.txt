@@ -64,10 +64,7 @@ add_test(NAME app_http COMMAND afv-app-http-tests an_http_address_with_the_test_
 
 # The Vita entry (src/app/main.c) itself, its loop driven by the scripted controls.
 add_executable(afv-main-tests ${AFV_ROOT}/host/tests/test_main.c ${AFV_ROOT}/src/app/main.c ${AFV_ROOT}/src/app/app.c
-  ${AFV_ROOT}/host/tests/fake_engine.c ${AFV_ROOT}/src/vita/fs.c)
-# src/vita/fs.c's #include "fs.h" finds its own src/vita/fs.h first (the same name as src/core/fs.h's):
-# src/core/fs.h is included ahead of it.
-set_source_files_properties(${AFV_ROOT}/src/vita/fs.c PROPERTIES COMPILE_OPTIONS "-include;${AFV_ROOT}/src/core/fs.h")
+  ${AFV_ROOT}/host/tests/fake_engine.c ${AFV_ROOT}/src/vita/vita_fs.c)
 set_source_files_properties(${AFV_ROOT}/src/app/main.c PROPERTIES COMPILE_DEFINITIONS main=afv_vita_main)
 target_link_libraries(afv-main-tests afv_app_common)
 add_test(NAME main COMMAND afv-main-tests)

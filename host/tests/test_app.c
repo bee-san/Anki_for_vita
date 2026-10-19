@@ -697,7 +697,7 @@ static void a_sync_with_no_changes_and_one_synced(void)
     synced.added = 3, synced.present = 1, synced.duplicate = 1, synced.done = 4, synced.media_up = 5;
     synced.notes = 1234, synced.index_keys = 1200, synced.save = 1;
     synced.steps = 3;
-    synced.step[0].stage = AFV_SYNC_STAGE_CARDS, synced.step[0].done = 5, synced.step[0].total = 5;
+    synced.step[0].stage = AFV_SYNC_STAGE_INBOX, synced.step[0].done = 5, synced.step[0].total = 5;
     synced.step[1].stage = AFV_SYNC_STAGE_DOWNLOAD, synced.step[1].done = 812 * 1024, synced.step[1].total = 812 * 1024;
     synced.step[2].stage = AFV_SYNC_STAGE_MEDIA, synced.step[2].done = 5, synced.step[2].total = 5;
     boot_signed_in("");
@@ -795,7 +795,7 @@ static void every_error_is_said(void)
         {AFV_E_SYNC_TOO_LARGE, "The collection is over 300 MB.", "The collection is over 300 MB."},
         {AFV_E_SYNC_LOCAL, NULL, "is the memory card full?"},
         {AFV_E_OOM, NULL, "Not enough memory."},
-        {-130, NULL, "This build has no sync engine yet."},
+        {AFV_E_NO_ENGINE, NULL, "This build has no sync engine yet."},
         {-999, NULL, "It failed (see private/log.txt)."},
     };
     boot_signed_in("");

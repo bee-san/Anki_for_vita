@@ -40,10 +40,8 @@ set(AFV_RSLIB_VITA_LIB "" CACHE FILEPATH "the rslib bridge's static library for 
 set(AFV_APP_VER "00.10") # the VPK's APP_VER (src/core/engine.h AFV_APP_VERSION 0.1.0)
 
 file(GLOB AFV_APP_SRC ${AFV_ROOT}/src/app/*.c)
-# src/vita/fs.c: the engine's files over sceIo, which src/app/main.c gives the engine. Its #include "fs.h"
-# finds its own src/vita/fs.h first (the same name as src/core/fs.h's): src/core/fs.h goes ahead of it.
-set(AFV_VITA_SRC ${AFV_ROOT}/src/core/arena.c ${AFV_ROOT}/src/vita/fs.c)
-set_source_files_properties(${AFV_ROOT}/src/vita/fs.c PROPERTIES COMPILE_OPTIONS "-include;${AFV_ROOT}/src/core/fs.h")
+# src/vita/vita_fs.c: the engine's files over sceIo, which src/app/main.c gives the engine.
+set(AFV_VITA_SRC ${AFV_ROOT}/src/core/arena.c ${AFV_ROOT}/src/vita/vita_fs.c)
 set(AFV_APP_LIBS)
 set(AFV_APP_DEFS)
 if(AFV_ENGINE STREQUAL rslib)
@@ -55,8 +53,8 @@ if(AFV_ENGINE STREQUAL rslib)
     ${AFV_ROOT}/src/core/names.c ${AFV_ROOT}/src/core/jstream.c ${AFV_ROOT}/src/core/fs.c
     ${AFV_ROOT}/src/index/afv_index.c ${AFV_ROOT}/src/index/afv_index_lookup.c ${AFV_ROOT}/src/index/afv_sha256.c
     ${AFV_ROOT}/src/vita/net.c)
-  # the engine's code with its own warnings (feat/engine's CMakeLists.txt): not the app's -Werror
-  set_source_files_properties(${AFV_ENGINE_SRC} PROPERTIES COMPILE_OPTIONS "-Wno-error;-Wno-unused-parameter")
+  # the engine's code with its own warnings (feat/engine's CMakeLists.txt: -Wno-unused-parameter)
+  set_source_files_properties(${AFV_ENGINE_SRC} PROPERTIES COMPILE_OPTIONS "-Wno-unused-parameter")
   list(APPEND AFV_VITA_SRC ${AFV_ENGINE_SRC})
   # The bridge, with newlib's threads and SceNet's sockets under it (its own driver's link:
   # engine/rslib/build.sh vita-link).

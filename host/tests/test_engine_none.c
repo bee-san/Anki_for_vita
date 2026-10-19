@@ -40,9 +40,9 @@ static void it_cannot_sync_and_says_so(void)
     TEST_CHECK(afv_engine_start(&p) == 0 && logged == 1);
     TEST_CHECK(stat(AFV_APP_ROOT "/interface.json", &sb) != 0);
     afv_arena_init(&arena, mem, sizeof(mem));
-    TEST_CHECK(afv_sync_sign_in(&arena, "", "user", "pass", NULL, msg, sizeof(msg)) == -130);
+    TEST_CHECK(afv_sync_sign_in(&arena, "", "user", "pass", NULL, msg, sizeof(msg)) == AFV_E_NO_ENGINE);
     TEST_CHECK(strstr(msg, "no sync engine yet") != NULL);
-    TEST_CHECK(afv_sync_run(&arena, AFV_SYNC_NORMAL, NULL, &r) == -130 && r.rc == -130 && r.index_keys == -1 &&
+    TEST_CHECK(afv_sync_run(&arena, AFV_SYNC_NORMAL, NULL, &r) == AFV_E_NO_ENGINE && r.rc == AFV_E_NO_ENGINE && r.index_keys == -1 &&
                strstr(r.message, "cannot sync"));
     TEST_CHECK(afv_sync_arena_bytes() == 4096);
     afv_sync_stats(&st);

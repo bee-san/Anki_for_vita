@@ -31,9 +31,6 @@
 #if defined(__vita__) && defined(AFV_SYNC_ALLOW_HTTP)
 #error "AFV_SYNC_ALLOW_HTTP is a host test flag: a Vita build never accepts http:// (AGENTS.md)"
 #endif
-#ifndef AFV_E_SYNC_UNAVAILABLE
-#define AFV_E_SYNC_UNAVAILABLE (-130) /* src/app/engine_none.c: this build has no sync engine */
-#endif
 
 static const char *const tabs[AFV_PAGES] = {"Account", "Sync", "Inbox", "About"};
 #define VERSION "v" AFV_APP_VERSION
@@ -263,7 +260,7 @@ static void stage_words(const AfvJobState *s, char *out, size_t cap)
         break;
     case AFV_SYNC_STAGE_SIGN_IN: snprintf(out, cap, "Signing in…"); break;
     case AFV_SYNC_STAGE_CHECK: snprintf(out, cap, "Checking what the server needs…"); break;
-    case AFV_SYNC_STAGE_CARDS:
+    case AFV_SYNC_STAGE_INBOX:
         if (s->total)
             snprintf(out, cap, "Adding the inbox's notes… %llu of %llu", (unsigned long long)s->done,
                      (unsigned long long)s->total);
@@ -311,7 +308,7 @@ static const char *rc_words(int rc)
     case AFV_E_SYNC_LOCAL: return "The Vita's copy of the collection could not be read or written (is the memory card full?).";
     case AFV_E_OOM: return "Not enough memory.";
     case AFV_E_CANCELLED: return "Stopped. Nothing was lost: the next sync goes on from here.";
-    case AFV_E_SYNC_UNAVAILABLE: return "This build has no sync engine yet.";
+    case AFV_E_NO_ENGINE: return "This build has no sync engine yet.";
     default: return "It failed (see private/log.txt).";
     }
 }

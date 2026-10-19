@@ -10,7 +10,7 @@
 #include "applog.h"
 #include "fs.h"
 #include "paths.h"
-#include "../vita/fs.h" /* afv_vita_fs: feat/engine's sceIo files */
+#include "../vita/vita_fs.h" /* afv_vita_fs: feat/engine's sceIo files */
 #if AFV_WITH_NET
 #include "../vita/net.h" /* afv_vita_net_start: SceNet for the engine */
 #endif
@@ -44,7 +44,7 @@ int main(void)
     static AfvFs fs;
     AfvPlatform p;
     memset(&p, 0, sizeof(p));
-    afv_vita_fs(&fs); /* src/vita/fs.c: the engine's files over sceIo */
+    afv_vita_fs(&fs); /* src/vita/vita_fs.c: the engine's files over sceIo */
     p.root = AFV_APP_ROOT;
     p.fs = &fs;
     p.log = engine_log;

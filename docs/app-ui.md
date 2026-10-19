@@ -142,7 +142,7 @@ every console figure above marked as an estimate.
 ## The engine
 
 The pages call `src/core/engine.h` (feat/engine's, self-contained: `arena.h` and `fs.h`):
-`afv_engine_start` with the platform (`src/app/main.c`: the Vita's root, `src/vita/fs.c`'s files, the
+`afv_engine_start` with the platform (`src/app/main.c`: the Vita's root, `src/vita/vita_fs.c`'s files, the
 app's log, the clock in seconds UTC; `net_start`, which starts SceNet before the first network call,
 comes with the engine's Vita port), then `afv_sync_account_load` (with `extra_roots`, which the
 Account page shows), `afv_sync_sign_out`, `afv_sync_sign_in`, `afv_sync_run`, `afv_sync_arena_bytes`.
@@ -156,7 +156,7 @@ The Vita build's engine is a choice (`vita/CMakeLists.txt` `AFV_ENGINE`):
   Sign out removes it); a sign-in or a sync says that this build cannot. The host tests' fake engine
   (`host/tests/fake_engine.c`) keeps its account there too.
 - `rslib` with `AFV_RSLIB_VITA_LIB` (the bridge's `libafv_rslib.a` for `armv7-sony-vita-newlibeabihf`,
-  `engine/rslib/build.sh setup vita`): feat/engine's C layer (`src/core`, `src/index`, `src/vita/fs.c`)
+  `engine/rslib/build.sh setup vita`): feat/engine's C layer (`src/core`, `src/index`, `src/vita/vita_fs.c`)
   and `src/vita/net.c` (`net_start`: SceNet's module, `sceNetInit` with a 256 KiB static pool,
   `sceNetCtlInit`, once), with newlib's heap at 48 MiB and the worker's stack at 2 MiB [estimates]. The
   app is AGPL-3.0-or-later then. `tools/check_app_imports.py` checks the eboot: no network library
@@ -177,5 +177,3 @@ What the engine's link still needs:
 - the bridge's ABI 2, committed and built for the Vita;
 - its worker stack's need (`AFV_JOB_STACK`, 2 MiB [estimate]) and its heap's (`AFV_HEAP_BYTES`,
   48 MiB [estimate] for engine.h's `AFV_BRIDGE_HEAP_ESTIMATE`, 8 MiB [host-measured], with room);
-- `src/vita/fs.h` renamed (its `#include "fs.h"` finds itself, not `src/core/fs.h`; the builds here
-  include `src/core/fs.h` ahead of it).

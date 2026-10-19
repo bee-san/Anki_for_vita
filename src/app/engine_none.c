@@ -9,10 +9,6 @@
 #include "engine.h"
 #include "errors.h"
 
-#ifndef AFV_E_SYNC_UNAVAILABLE
-#define AFV_E_SYNC_UNAVAILABLE (-130) /* this build has no sync engine (a new number: src/core/errors.h) */
-#endif
-
 static AfvPlatform platform;
 
 int afv_engine_start(const AfvPlatform *p)
@@ -38,7 +34,7 @@ int afv_sync_sign_in(AfvArena *a, const char *endpoint, const char *user, const 
     (void)ui;
     if (cap)
         strncpy(msg, "This build of Anki for Vita has no sync engine yet: it cannot sign in.", cap - 1)[cap - 1] = '\0';
-    return AFV_E_SYNC_UNAVAILABLE;
+    return AFV_E_NO_ENGINE;
 }
 
 int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
@@ -49,7 +45,7 @@ int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
     memset(r, 0, sizeof(*r));
     r->index_keys = -1;
     strncpy(r->message, "This build of Anki for Vita has no sync engine yet: it cannot sync.", sizeof(r->message) - 1);
-    return r->rc = AFV_E_SYNC_UNAVAILABLE;
+    return r->rc = AFV_E_NO_ENGINE;
 }
 
 size_t afv_sync_arena_bytes(void) { return 4096; }

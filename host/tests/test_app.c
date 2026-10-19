@@ -313,6 +313,8 @@ static void the_pages_and_their_layout(void)
     press(SCE_CTRL_SELECT);
     TEST_CHECK(afv_app_page() == AFV_PAGE_ABOUT && shown("Anki for Vita " AFV_APP_VERSION));
     TEST_CHECK(shown("AGPL-3.0-or-later") && shown("github.com/bee-san/Anki_for_vita"));
+    /* N8: the licence's source offer names the release's source archive */
+    TEST_CHECK(shown("Its source, as the licence offers it: Anki_for_vita-0.1.0-source.tar.gz"));
     TEST_CHECK(shown("It never reviews cards."));
     layout_holds("About");
     press(SCE_CTRL_SELECT);
@@ -797,6 +799,8 @@ static void the_test_build_s_version(void)
     for (int i = 0; i < 3; i++)
         press(SCE_CTRL_SELECT);
     TEST_CHECK(afv_app_page() == AFV_PAGE_ABOUT && shown("Anki for Vita 0.1.0-test.1"));
+    TEST_CHECK(shown("Anki_for_vita-0.1.0-test.1-source.tar.gz"));
+    layout_holds("the test build's About page");
     TEST_CHECK(there(AFV_APP_ROOT "/log.txt") && !there(AFV_APP_PRIVATE "/log.txt"));
     /* a sign-in's verbose lines: the steps by name, never what was typed */
     {

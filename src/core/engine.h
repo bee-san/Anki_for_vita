@@ -28,7 +28,11 @@
 #include "fs.h"
 
 #define AFV_APP_NAME "Anki for Vita"
+/* The app's version (interface.json's app_version): a build may give its own, e.g. the test VPK's
+ * -DAFV_APP_VERSION="0.1.0-test.1". */
+#ifndef AFV_APP_VERSION
 #define AFV_APP_VERSION "0.1.0"
+#endif
 #define AFV_ANKIWEB "https://sync.ankiweb.net/"
 #define AFV_ENDPOINT_MAX 256
 #define AFV_USER_MAX 128

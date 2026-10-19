@@ -1,0 +1,47 @@
+/* The host tests' engine: src/core/engine.h's functions, scripted. Each afv_sync_sign_in or
+ * afv_sync_run takes the next step of the script: its progress, then (when gated) a wait for the
+ * test, then its result. It records what the app passed (the server, the user, the password, the
+ * arena) and keeps the account in the app's own file (src/app/account.c), as an engine would. */
+#ifndef AFV_TEST_FAKE_ENGINE_H
+#define AFV_TEST_FAKE_ENGINE_H
+#include <stddef.h>
+#include <stdint.h>
+#include "engine.h"
+
+#define AFV_FAKE_HKEY "5f3a9c0de1b2a3948576aabbccddeeff00112233"
+#define AFV_FAKE_STEPS 8
+
+typedef struct {
+    int rc;                         /* what the call returns */
+    int outcome, upload_ok, download_ok;
+    int added, present, duplicate, rejected, done, media_up, media_down, index_keys;
+    int64_t notes;
+    const char *message;            /* the engine's sentence (NULL: none) */
+    int steps;
+    struct { int stage; uint64_t done, total; } step[6];
+    int gate;                       /* wait after the steps until afv_fake_open (a stop: AFV_E_CANCELLED) */
+    int save;                       /* rc 0: a sign-in stores the account, a sync its last_sync */
+    size_t use;                     /* arena bytes it takes */
+} AfvFakeStep;
+
+typedef struct {
+    int kind;                       /* 1: a sign-in, 2: a sync */
+    int mode;
+    char endpoint[AFV_ENDPOINT_MAX], user[AFV_USER_MAX], password[160];
+    const char *password_at;        /* the app's buffer: wiped after, the tests check */
+    size_t arena_size;
+    int arena_ok;                   /* a base, 8-byte aligned, at least afv_sync_arena_bytes() */
+    int stopped;                    /* it ended because ui->stopped said so */
+} AfvFakeCall;
+
+extern AfvFakeCall afv_fake_calls[AFV_FAKE_STEPS];
+extern int afv_fake_ncalls, afv_fake_started;
+extern size_t afv_fake_arena;       /* what afv_sync_arena_bytes says */
+extern AfvPlatform afv_fake_platform;
+
+void afv_fake_reset(void);
+void afv_fake_script(const AfvFakeStep *s);
+int afv_fake_at_gate(void);
+void afv_fake_open(void);
+
+#endif

@@ -1,0 +1,67 @@
+/* The Vita build's engine stand-in (src/app/engine_none.c): no network; the account is the app's
+ * file (read, signed out); a sign-in and a sync say this build cannot; no interface.json written. */
+#define main acutest_main
+#include "acutest.h"
+#undef main
+#include "test_tmpdir.h"
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include "account.h"
+#include "engine.h"
+#include "paths.h"
+#include "sdk.h"
+
+static char card[PATH_MAX];
+static int logged;
+static void log_line(void *ud, const char *line)
+{
+    (void)ud;
+    logged += !strcmp(line, "no sync engine in this build");
+}
+
+static void it_cannot_sync_and_says_so(void)
+{
+    AfvPlatform p;
+    AfvSyncAccount a;
+    AfvSyncResult r;
+    AfvSyncStats st;
+    AfvArena arena;
+    unsigned char mem[64];
+    char msg[AFV_MESSAGE_MAX];
+    struct stat sb;
+    TEST_ASSERT(afv_test_tmpdir_new(card, sizeof(card)) != NULL && chdir(card) == 0);
+    TEST_ASSERT(mkdir("ux0:data", 0777) == 0 && mkdir(AFV_APP_ROOT, 0777) == 0);
+    afv_test_io_reset();
+    afv_test_sdk_reset();
+    memset(&p, 0, sizeof(p));
+    p.root = AFV_APP_ROOT;
+    p.log = log_line;
+    TEST_CHECK(afv_engine_start(&p) == 0 && logged == 1);
+    TEST_CHECK(stat(AFV_APP_ROOT "/interface.json", &sb) != 0);
+    afv_arena_init(&arena, mem, sizeof(mem));
+    TEST_CHECK(afv_sync_sign_in(&arena, "", "user", "pass", NULL, msg, sizeof(msg)) == -130);
+    TEST_CHECK(strstr(msg, "no sync engine yet") != NULL);
+    TEST_CHECK(afv_sync_run(&arena, AFV_SYNC_NORMAL, NULL, &r) == -130 && r.rc == -130 && r.index_keys == -1 &&
+               strstr(r.message, "cannot sync"));
+    TEST_CHECK(afv_sync_arena_bytes() == 4096);
+    afv_sync_stats(&st);
+    TEST_CHECK(st.requests == 0 && st.arena_total == 0);
+    /* the account: none, then one an earlier build wrote, then signed out */
+    TEST_CHECK(afv_sync_account_load(&a) == 0 && !a.signed_in);
+    TEST_ASSERT(afv_account_save("https://anki.example.net/", "learner", "0123456789abcdef", 5) == 0);
+    TEST_CHECK(afv_sync_account_load(&a) == 0 && a.signed_in && !strcmp(a.user, "learner") && a.last_sync == 5);
+    TEST_CHECK(afv_sync_sign_out() == 0 && afv_sync_account_load(&a) == 0 && !a.signed_in);
+}
+
+TEST_LIST = {
+    {"it_cannot_sync_and_says_so", it_cannot_sync_and_says_so},
+    {NULL, NULL},
+};
+
+int main(int argc, char **argv)
+{
+    if (!afv_test_tmpdir("engine-none"))
+        return 2;
+    return acutest_main(argc, argv);
+}

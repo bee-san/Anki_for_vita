@@ -108,7 +108,8 @@ vita_create_vpk(Anki_for_vita.vpk ANKV00001 eboot.bin
        ${AFV_ROOT}/assets/pic0.png sce_sys/pic0.png
        ${AFV_ROOT}/assets/bg.png sce_sys/livearea/contents/bg.png
        ${AFV_ROOT}/assets/startup.png sce_sys/livearea/contents/startup.png
-       ${AFV_ROOT}/assets/template.xml sce_sys/livearea/contents/template.xml)
+       ${AFV_ROOT}/assets/template.xml sce_sys/livearea/contents/template.xml
+       ${AFV_ROOT}/LICENSE LICENSE.txt) # (AGPL-3.0, shipped with the app: About says where)
 # The VPK's bytes made reproducible (audit-afv-deep N7: vita-pack-vpk stamps the time it ran;
 # tools/repro_vpk.py fixes times, attributes and compression, SOURCE_DATE_EPOCH or 1980-01-01).
 add_custom_command(TARGET Anki_for_vita.vpk-vpk POST_BUILD

@@ -71,11 +71,13 @@ def psf(values):
     return struct.pack("<4sIIII", b"\0PSF", 0x101, keys_at, keys_at + len(key_table), len(keys)) + index + key_table + data_table
 
 
-def vpk(sfo, assets=None):
+def vpk(sfo, assets=None, licence=True):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         z.writestr("eboot.bin", b"SCE\0")
         z.writestr("sce_sys/param.sfo", sfo)
+        if licence:
+            z.writestr("LICENSE.txt", (Path(__file__).resolve().parents[2] / "LICENSE").read_bytes())
         for name, file in NAMES.items():
             z.writestr(name, (assets or {}).get(name, (ASSETS / file).read_bytes()))
     return buf.getvalue()
@@ -143,6 +145,9 @@ class Check(unittest.TestCase):
                     path.write_bytes(vpk(psf({**good, key: value})))
                     with self.assertRaisesRegex(ValueError, f"{key} is"):
                         check.check(path)
+            path.write_bytes(vpk(psf(good), licence=False))
+            with self.assertRaisesRegex(ValueError, "LICENSE.txt"):
+                check.check(path)
             path.write_bytes(vpk(psf(good), {"sce_sys/pic0.png": (ASSETS / "bg.png").read_bytes()}))
             with self.assertRaisesRegex(ValueError, "expected 960x544"):
                 check.check(path)

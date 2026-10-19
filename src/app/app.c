@@ -1319,23 +1319,31 @@ static void draw_selftest(const AfvJobState *s)
 
 static void draw_about(void)
 {
-    /* (each block wraps to what it needs, one under the other; AGPL-3.0's source offer last: N8) */
+    /* AGPL-3.0's Appropriate Legal Notices (its section 0 and 5(d); audit-afv-app F6): the copyright, no
+     * warranty, that it may be conveyed, where the licence is, and the source offer (N8). Each block
+     * wraps to what it needs, one under the other. */
     static const struct { int lines; const char *text; } blocks[] = {
-        {2, "Keeps a copy of your Anki collection on this Vita and syncs it, with its media, with a sync server. "
-            "It never reviews cards."},
-        {2, "Other apps hand it notes through its file interface (version 1), in ux0:data/Anki_for_vita/."},
-        {2, "AnkiWeb: Anki for Vita is not an approved AnkiWeb client yet: AnkiWeb may refuse it. A self-hosted "
-            "Anki sync server works."},
-        {1, "Licence: AGPL-3.0-or-later. It links Anki's own sync code (rslib)."},
-        {2, "Its source, as the licence offers it: Anki_for_vita-" AFV_BUILD_VERSION "-source.tar.gz, released "
-            "beside this VPK, and github.com/bee-san/Anki_for_vita."},
+        {3, "Keeps a copy of your Anki collection on this Vita and syncs it with a sync server; it never reviews "
+            "cards. Other apps hand it notes through its file interface, in ux0:data/Anki_for_vita/."},
+#ifdef AFV_WITH_NET
+        {2, "Copyright (C) 2026 the Anki for Vita contributors. Anki's sync code (rslib), which it links: "
+            "Copyright (C) Ankitects Pty Ltd and contributors."},
+#else
+        {2, "Copyright (C) 2026 the Anki for Vita contributors. This build has no sync engine: Anki's code is "
+            "not in it."},
+#endif
+        {2, "This program comes with ABSOLUTELY NO WARRANTY. It is free software: you may convey and modify it "
+            "under the GNU AGPL-3.0-or-later."},
+        {3, "The licence: LICENSE.txt in ux0:app/ANKV00001/, and gnu.org/licenses/agpl-3.0. The source: "
+            "Anki_for_vita-" AFV_BUILD_VERSION "-source.tar.gz, released beside this VPK, and "
+            "github.com/bee-san/Anki_for_vita."},
     };
-    int y = AFV_CONTENT_Y + 68;
+    int y = AFV_CONTENT_Y + 66;
     afv_card(AFV_CONTENT_Y, AFV_CONTENT_END - AFV_CONTENT_Y, 0);
     afv_text(CARD_X, AFV_CONTENT_Y + 36, AFV_WHITE, 28, "Anki for Vita " AFV_BUILD_VERSION);
     for (size_t i = 0; i < sizeof(blocks) / sizeof(blocks[0]); i++) {
-        afv_wrapped(CARD_X, y, CARD_TEXT_W, AFV_DIM, 20, 22, blocks[i].lines, blocks[i].text);
-        y += blocks[i].lines * 22 + 6;
+        afv_wrapped(CARD_X, y, CARD_TEXT_W, AFV_DIM, 18, 20, blocks[i].lines, blocks[i].text);
+        y += blocks[i].lines * 20 + 8;
     }
 }
 

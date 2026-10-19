@@ -117,6 +117,10 @@ def check(source):
                 raise ValueError(f"{name}: expected exactly one asset in the VPK")
         if names.count("sce_sys/param.sfo") != 1:
             raise ValueError("sce_sys/param.sfo: expected exactly one in the VPK")
+        # the licence, shipped with the app (AGPL-3.0; the About page says where it is)
+        if names.count("LICENSE.txt") != 1 or not archive.read("LICENSE.txt").lstrip().startswith(
+                b"GNU AFFERO GENERAL PUBLIC LICENSE"):
+            raise ValueError("LICENSE.txt: expected the AGPL-3.0 text, once, in the VPK")
         check_sfo(archive.read("sce_sys/param.sfo"))
         return {name: check_png(archive.read(name), name, size, MAX_BYTES.get(name))
                 for name, size in ASSETS.items()}

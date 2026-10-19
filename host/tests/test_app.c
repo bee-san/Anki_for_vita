@@ -313,9 +313,15 @@ static void the_pages_and_their_layout(void)
     press(SCE_CTRL_SELECT);
     TEST_CHECK(afv_app_page() == AFV_PAGE_ABOUT && shown("Anki for Vita " AFV_APP_VERSION));
     TEST_CHECK(shown("AGPL-3.0-or-later") && shown("github.com/bee-san/Anki_for_vita"));
-    /* N8: the licence's source offer names the release's source archive */
-    TEST_CHECK(shown("Its source, as the licence offers it: Anki_for_vita-0.1.0-source.tar.gz"));
-    TEST_CHECK(shown("It never reviews cards."));
+    /* AGPL-3.0's notices (audit-afv-app F6): the copyright, no warranty, conveying, where the licence is,
+     * and the source offer (N8: the release's source archive) */
+    TEST_CHECK(shown("Copyright (C) 2026 the Anki for Vita contributors.") && shown("ABSOLUTELY NO WARRANTY") &&
+               shown("you may convey") && shown("and modify it under the GNU AGPL-3.0-or-later.") &&
+               shown("LICENSE.txt in ux0:app/ANKV00001/") &&
+               shown("Anki_for_vita-0.1.0-source.tar.gz"));
+    layout_holds("the About page");
+    TEST_CHECK(shown("This build has no sync engine")); /* (N5: no rslib named without the engine) */
+    TEST_CHECK(shown("never reviews cards"));
     layout_holds("About");
     press(SCE_CTRL_SELECT);
     TEST_CHECK(afv_app_page() == AFV_PAGE_ACCOUNT);

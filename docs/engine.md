@@ -87,9 +87,10 @@ inbox (step 2).
   once their records are written.
   - A run that stopped in between leaves it. The next run then reports a note whose GUID it finds as
     `added`, not `exists`, when the note's id is one the app's own add gives:
-    - the first free id from `created * 1000` on;
-    - or, when the stop came between the bridge's add and its retiming (two transactions), an id at or
-      after the journal's time.
+    - the first free id from `created * 1000` on (the bridge's add, id included, is one transaction since
+      exp/engine-rslib 7d5715c);
+    - or an id at or after the journal's time: what a bridge before 7d5715c left when a stop came between
+      its add and its retiming.
   - A note the app added never becomes `exists`.
 - **Media files** stay in the inbox: they are the client's. A media name the collection has with other bytes
   rejects the note (`rsl_media_status`). rslib stores names of `[a-z0-9._-]` unchanged, and the engine

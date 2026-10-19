@@ -314,10 +314,16 @@ dev media-sha1 client_0123456789abcdef.jpg
 [ "$(field "$out" present)" = 1 ] && [ "$(field "$out" sha1)" = "$(sha1sum < "$W/client_shot.jpg" | cut -c1-40)" ] && ok "rsl_media_sha1: present, the file's SHA-1" || bad "media-sha1: $out"
 dev media-sha1 never_added.jpg
 [ "$(field "$out" present)" = 0 ] && ok "rsl_media_sha1: absent" || bad "media-sha1 absent: $out"
+chmod a-w "$W/dev/collection.media"
+dev add-media "$W/other.jpg" private_name_0001.jpg
+rc=$?
+chmod u+w "$W/dev/collection.media"
+[ $rc -eq 1 ] && [ "$(field "$out" rc)" = -14 ] && ! echo "$out" | grep -q -e private_name_0001 -e collection.media &&
+    ok "a file error (a read-only media folder) is RSL_E_IO, and its message names no file or path" || bad "add-media to a read-only folder: rc $rc $out"
 
 echo "== 7. a schema change on the desktop: full sync required; the device downloads"
-# A schema change in Anki changes the collection too (rslib meta.rs compares col.mod before scm):
-# refclient's force-full changes scm only, so a note is added with it.
+# refclient's force-full changes the schema and the collection (rslib's meta.rs compares col.mod
+# before scm); the note added after it is a desktop change for the dumps to compare.
 ref force-full > /dev/null
 ref add-basic 雨 rain > /dev/null
 ref sync > /dev/null

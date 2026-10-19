@@ -1,6 +1,6 @@
-// afv_rslib: Anki's rslib (26.09.3) behind the small C ABI in include/afv_rslib.h: the rslib
-// engine prototype of Anki for Vita (bee-san/Anki_for_vita #1; first measured as option A of
-// bee-san/Rubi_for_vita #220). AGPL-3.0-or-later, as rslib.
+// afv_rslib: Anki's rslib (26.09.3) behind the small C ABI in include/afv_rslib.h (ABI 2): the
+// rslib engine of Anki for Vita (bee-san/Anki_for_vita #1, docs/engine-rslib.md; first measured as
+// option A of bee-san/Rubi_for_vita #220). AGPL-3.0-or-later, as rslib.
 //
 // Why direct Collection calls and not AMGI's Backend::run_service_method: the C side then needs no
 // protobuf code, and the link keeps only what these calls reach (the backend's dispatch table
@@ -10,25 +10,43 @@
 // MediaManager::sync_media.
 #![allow(clippy::missing_safety_doc)]
 
+// AGENTS.md: http:// exists only in a host test build; a Vita build never has it. CI's rslib-vita
+// job checks the library for the marker below too.
+#[cfg(all(target_os = "vita", feature = "insecure-http"))]
+compile_error!("the insecure-http feature (http:// endpoints) is for host test builds only: a Vita build never has it");
+
+use std::cell::UnsafeCell;
 use std::ffi::c_char;
 use std::ffi::c_int;
 use std::ffi::c_void;
 use std::ffi::CStr;
+use std::ffi::CString;
 use std::future::Future;
+use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
+use std::pin::pin;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::task::Poll;
 use std::time::Duration;
 
 use anki::collection::Collection;
 use anki::collection::CollectionBuilder;
 use anki::config::BoolKey;
+use anki::dbcheck::DatabaseCheckProgress;
 use anki::decks::DeckId;
 use anki::error::AnkiError;
 use anki::error::NetworkErrorKind;
 use anki::error::SyncErrorKind;
+use anki::media::files::normalize_filename;
 use anki::notes::Note;
+use anki::notetype::Notetype;
+use anki::notetype::NotetypeId;
+use anki::notetype::NotetypeKind;
+use anki::notetype::NotetypeSchema11;
 use anki::progress::Progress;
 use anki::progress::ProgressState;
 use anki::sync::collection::normal::SyncActionRequired;
@@ -36,6 +54,8 @@ use anki::sync::collection::status::online_sync_status_check;
 use anki::sync::http_client::HttpSyncClient;
 use anki::sync::login::sync_login;
 use anki::sync::login::SyncAuth;
+use anki::timestamp::TimestampSecs;
+use anki::types::Usn;
 use anki_proto::notes::note_fields_check_response::State as NoteFieldsState;
 use futures::future::AbortHandle;
 use futures::future::Abortable;
@@ -65,14 +85,41 @@ const RSL_E_IO: c_int = -14;
 const RSL_E_NOT_FOUND: c_int = -15;
 const RSL_E_INTERNAL: c_int = -99;
 
+const RSL_ABI_VERSION: c_int = 2;
 const RSL_TLS_NO_BUILTIN_ROOTS: u32 = 0x1;
 const RSL_SYNC_MEDIA: u32 = 0x1;
 const RSL_ADD_SKIP_FIRST_FIELD_DUPLICATE: u32 = 0x1;
 const RSL_DUP_NONE: i32 = 0;
 const RSL_DUP_GUID: i32 = 1;
 const RSL_DUP_FIRST_FIELD: i32 = 2;
+const RSL_PROGRESS_NORMAL: i32 = 1;
+const RSL_PROGRESS_FULL: i32 = 2;
+const RSL_PROGRESS_MEDIA: i32 = 3;
+const RSL_PROGRESS_STEP: i32 = 4;
+const RSL_STEP_INTEGRITY: i32 = 1;
+const RSL_STEP_OPTIMIZE: i32 = 2;
+const RSL_NOTETYPE_STANDARD: i32 = 0;
+const RSL_NOTETYPE_CLOZE: i32 = 1;
+const RSL_MEDIA_ABSENT: i32 = 0;
+const RSL_MEDIA_SAME: i32 = 1;
+const RSL_MEDIA_DIFFERENT: i32 = 2;
+/// RSL_NOTETYPE_JSON_MAX: the file interface's limit for a note type definition (docs/interface.md)
+const NOTETYPE_JSON_MAX: usize = 256 * 1024;
+/// A GUID's length limit (Anki's own are 10 characters; the file interface allows 32)
+const GUID_MAX: usize = 64;
+/// How often the progress callback runs while a call waits
+const TICK: Duration = Duration::from_millis(100);
 
-const VERSION: &CStr = c"afv_rslib 0.1.0 (rslib 26.09.3 29bb700b)";
+#[cfg(not(feature = "insecure-http"))]
+const VERSION: &CStr = c"afv_rslib 0.2.0 (rslib 26.09.3 29bb700b)";
+#[cfg(feature = "insecure-http")]
+const VERSION: &CStr = c"afv_rslib 0.2.0 (rslib 26.09.3 29bb700b) +insecure-http";
+
+/// A marker that only an insecure-http build has: CI's Vita check looks for its text.
+#[cfg(feature = "insecure-http")]
+#[used]
+#[no_mangle]
+pub static AFV_RSLIB_INSECURE_HTTP_BUILD: [u8; 40] = *b"afv_rslib: insecure-http build (tests)\0\0";
 
 #[repr(C)]
 pub struct RslConfig {
@@ -108,6 +155,10 @@ pub struct RslProgress {
 }
 
 pub type RslProgressFn = Option<unsafe extern "C" fn(*mut c_void, *const RslProgress) -> c_int>;
+pub type RslNotetypeFn =
+    Option<unsafe extern "C" fn(*mut c_void, i64, *const c_char, *const c_char) -> c_int>;
+pub type RslNoteFn =
+    Option<unsafe extern "C" fn(*mut c_void, i64, *const c_char, *const c_char, usize) -> c_int>;
 
 #[repr(C)]
 pub struct RslSyncOut {
@@ -127,6 +178,9 @@ pub struct RslNote {
     field_count: u32,
     guid: *const c_char,
     tags: *const c_char,
+    // ABI 2
+    notetype_id: i64,
+    created: i64,
 }
 
 #[repr(C)]
@@ -139,15 +193,34 @@ pub struct RslCounts {
     notetypes: i64,
 }
 
+#[repr(C)]
+pub struct RslNotetypeInfo {
+    id: i64,
+    kind: i32,
+    field_count: u32,
+    template_count: u32,
+    sort_field: u32,
+    mtime_secs: i64,
+    usn: i32,
+}
+
 pub struct RslCtx {
     rt: Runtime,
     client: Client,
     col: Option<Collection>,
+    media_folder: Option<PathBuf>,
     progress: Arc<Mutex<ProgressState>>,
     io_timeout_secs: u32,
     /// rsl_config.sqlite_cache_kib (0: rslib's own 40 MiB)
     cache_kib: u32,
     last_error: String,
+}
+
+/// What a C `rsl_ctx *` points to: the context, and whether a call on it is running (a callback
+/// calling back in, or a second thread, gets RSL_E_STATE instead of a second `&mut RslCtx`).
+pub struct RslHandle {
+    busy: AtomicBool,
+    ctx: UnsafeCell<RslCtx>,
 }
 
 /// An error code and a message without secrets.
@@ -184,8 +257,15 @@ impl From<AnkiError> for Fail {
             AnkiError::Interrupted => RSL_E_CANCELLED,
             AnkiError::DbError { .. } => RSL_E_DB,
             AnkiError::FileIoError { .. } => RSL_E_IO,
-            AnkiError::NotFound { .. } => RSL_E_NOT_FOUND,
-            AnkiError::InvalidInput { .. } | AnkiError::CardTypeError { .. } | AnkiError::TemplateError { .. } => RSL_E_ARG,
+            AnkiError::NotFound { .. } | AnkiError::Deleted => RSL_E_NOT_FOUND,
+            AnkiError::InvalidInput { .. }
+            | AnkiError::CardTypeError { .. }
+            | AnkiError::TemplateError { .. }
+            | AnkiError::FilteredDeckError { .. }
+            | AnkiError::JsonError { .. }
+            | AnkiError::ParseNumError
+            | AnkiError::InvalidId
+            | AnkiError::Existing => RSL_E_ARG,
             AnkiError::CollectionNotOpen | AnkiError::CollectionAlreadyOpen => RSL_E_STATE,
             AnkiError::DatabaseCheckRequired => RSL_E_SANITY,
             _ => RSL_E_INTERNAL,
@@ -202,6 +282,10 @@ impl From<AnkiError> for Fail {
 
 fn fail<T>(code: c_int, msg: impl Into<String>) -> R<T> {
     Err(Fail(code, msg.into()))
+}
+
+fn db_fail(e: rusqlite::Error) -> Fail {
+    Fail(RSL_E_DB, format!("database: {e}"))
 }
 
 /// Removes every secret from a message (belt and braces: rslib's messages do not carry them).
@@ -251,6 +335,12 @@ unsafe fn copy_out_raw(dst: *mut c_char, len: usize, s: &str) -> bool {
     s.len() < len
 }
 
+/// A C string for a callback: the text up to any NUL it holds (a damaged collection's).
+fn c_string(s: &str) -> CString {
+    let end = s.find('\0').unwrap_or(s.len());
+    CString::new(&s[..end]).unwrap_or_default()
+}
+
 fn endpoint_url(endpoint: &str) -> R<Url> {
     let url = Url::parse(endpoint)
         .and_then(|u| u.join("./"))
@@ -285,7 +375,7 @@ fn progress_to_c(p: Option<Progress>) -> RslProgress {
     let mut out = RslProgress::default();
     match p {
         Some(Progress::NormalSync(n)) => {
-            out.kind = 1;
+            out.kind = RSL_PROGRESS_NORMAL;
             out.stage = n.stage as i32;
             out.local_update = n.local_update as u32;
             out.local_remove = n.local_remove as u32;
@@ -293,16 +383,25 @@ fn progress_to_c(p: Option<Progress>) -> RslProgress {
             out.remote_remove = n.remote_remove as u32;
         }
         Some(Progress::FullSync(f)) => {
-            out.kind = 2;
+            out.kind = RSL_PROGRESS_FULL;
             out.transferred = f.transferred_bytes as u64;
             out.total = f.total_bytes as u64;
         }
         Some(Progress::MediaSync(m)) => {
-            out.kind = 3;
+            out.kind = RSL_PROGRESS_MEDIA;
             out.media_checked = m.checked as u32;
             out.media_downloaded = m.downloaded_files as u32;
             out.media_uploaded = m.uploaded_files as u32;
             out.media_removed = (m.downloaded_deletions + m.uploaded_deletions) as u32;
+        }
+        // set by engine/rslib's patch just before a full sync's long synchronous step
+        Some(Progress::DatabaseCheck(d)) => {
+            out.kind = RSL_PROGRESS_STEP;
+            out.stage = match d {
+                DatabaseCheckProgress::Integrity => RSL_STEP_INTEGRITY,
+                DatabaseCheckProgress::Optimize => RSL_STEP_OPTIMIZE,
+                _ => 0,
+            };
         }
         _ => {}
     }
@@ -319,8 +418,9 @@ enum Cancel {
     Graceful,
 }
 
-/// Runs a call on the context's runtime, giving the C callback the progress every 100 ms.
-/// Returns the call's result and whether the future was dropped by a cancel.
+/// Runs a call on the context's runtime. Each time the call waits (on the network, a file, or the
+/// patch's yield before a long step), the C callback gets the progress: every 100 ms, and at once
+/// when a step starts. Returns the call's result and whether the future was dropped by a cancel.
 fn drive<T, F>(
     rt: &Runtime,
     progress: &Arc<Mutex<ProgressState>>,
@@ -332,42 +432,83 @@ fn drive<T, F>(
 where
     F: Future<Output = anki::error::Result<T>>,
 {
+    // a previous call's last progress is not this call's
+    progress.lock().unwrap().reset();
     let (handle, reg) = AbortHandle::new_pair();
-    let abortable = Abortable::new(fut, reg);
     rt.block_on(async move {
-        tokio::pin!(abortable);
-        let mut tick = tokio::time::interval(Duration::from_millis(100));
+        let mut call = pin!(Abortable::new(fut, reg));
+        let mut timer = pin!(tokio::time::sleep(TICK));
+        let mut last_cb: Option<tokio::time::Instant> = None;
+        let mut last_step = 0;
         let mut cancel_at: Option<tokio::time::Instant> = None;
-        loop {
-            tokio::select! {
-                r = &mut abortable => {
-                    return match r {
-                        Ok(v) => (v, false),
-                        Err(_) => (Err(AnkiError::Interrupted), true),
-                    };
+        std::future::poll_fn(move |cx| loop {
+            match call.as_mut().poll(cx) {
+                Poll::Ready(Ok(v)) => return Poll::Ready((v, false)),
+                Poll::Ready(Err(_aborted)) => return Poll::Ready((Err(AnkiError::Interrupted), true)),
+                Poll::Pending => {}
+            }
+            let now = tokio::time::Instant::now();
+            if let Some(at) = cancel_at {
+                if now >= at {
+                    handle.abort();
+                    continue;
                 }
-                _ = tick.tick() => {
-                    if let Some(at) = cancel_at {
-                        if tokio::time::Instant::now() >= at {
+            } else if let Some(f) = cb {
+                let p = progress_to_c(progress.lock().unwrap().last_progress);
+                let step = if p.kind == RSL_PROGRESS_STEP { p.stage } else { 0 };
+                let new_step = step != 0 && step != last_step;
+                last_step = step;
+                if new_step || last_cb.map_or(true, |t| now.duration_since(t) >= TICK) {
+                    last_cb = Some(now);
+                    if unsafe { f(user, &p) } != 0 {
+                        progress.lock().unwrap().want_abort = true;
+                        if cancel == Cancel::Now {
                             handle.abort();
+                            continue;
                         }
-                        continue;
-                    }
-                    if let Some(f) = cb {
-                        let p = progress_to_c(progress.lock().unwrap().last_progress);
-                        if unsafe { f(user, &p) } != 0 {
-                            progress.lock().unwrap().want_abort = true;
-                            if cancel == Cancel::Now {
-                                handle.abort();
-                            } else {
-                                cancel_at = Some(tokio::time::Instant::now() + Duration::from_secs(3));
-                            }
-                        }
+                        cancel_at = Some(now + Duration::from_secs(3));
                     }
                 }
             }
-        }
+            // polled again within TICK, even when nothing the call waits on is ready
+            if timer.is_elapsed() {
+                timer.as_mut().reset(now + TICK);
+            }
+            let _ = timer.as_mut().poll(cx);
+            return Poll::Pending;
+        })
+        .await
     })
+}
+
+fn field_names(nt: &Notetype) -> R<String> {
+    let mut s = String::new();
+    for (i, f) in nt.fields.iter().enumerate() {
+        if f.name.contains(&['\x1f', '\0'][..]) {
+            return fail(RSL_E_DB, "a field name of the note type holds 0x1F or NUL");
+        }
+        if i > 0 {
+            s.push('\x1f');
+        }
+        s.push_str(&f.name);
+    }
+    Ok(s)
+}
+
+fn sha1_of_file(path: &Path) -> R<[u8; 20]> {
+    let mut f = std::fs::File::open(path).or_else(|_| fail(RSL_E_IO, "media: a file cannot be read"))?;
+    let mut h = Sha1::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).or_else(|_| fail(RSL_E_IO, "media: a file cannot be read"))?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    let mut out = [0u8; 20];
+    out.copy_from_slice(&h.finalize());
+    Ok(out)
 }
 
 impl RslCtx {
@@ -431,6 +572,7 @@ impl RslCtx {
             rt,
             client,
             col: None,
+            media_folder: None,
             progress: Arc::new(Mutex::new(ProgressState::default())),
             io_timeout_secs: if timeout == 0 { 30 } else { timeout },
             cache_kib,
@@ -458,10 +600,12 @@ impl RslCtx {
             .build()?;
         apply_cache(&col, self.cache_kib)?;
         self.col = Some(col);
+        self.media_folder = Some(PathBuf::from(media_folder));
         Ok(())
     }
 
     fn close(&mut self) -> R<()> {
+        self.media_folder = None;
         match self.col.take() {
             Some(c) => Ok(c.close(None)?),
             None => fail(RSL_E_STATE, "no collection open"),
@@ -579,29 +723,45 @@ impl RslCtx {
     }
 
     fn add_note(&mut self, n: &RslNote, flags: u32) -> R<(i64, i32)> {
-        let notetype = unsafe { cstr(n.notetype, "notetype")? };
+        let name = unsafe { opt_cstr(n.notetype, "notetype")? };
         let deck = unsafe { cstr(n.deck, "deck")? };
         let guid = unsafe { opt_cstr(n.guid, "guid")? };
         let tags = unsafe { opt_cstr(n.tags, "tags")? };
-        let mut fields = Vec::with_capacity(n.field_count as usize);
-        for i in 0..n.field_count as usize {
-            if n.fields.is_null() {
-                return fail(RSL_E_ARG, "fields: NULL");
-            }
-            fields.push(unsafe { cstr(*n.fields.add(i), "field")? }.to_string());
-        }
-        let col = self.col()?;
-        let nt = match col.get_notetype_by_name(notetype)? {
-            Some(nt) => nt,
-            None => return fail(RSL_E_NOT_FOUND, "no such note type"),
-        };
-        if fields.len() > nt.fields.len() {
-            return fail(RSL_E_ARG, "more fields than the note type has");
+        if n.created < 0 {
+            return fail(RSL_E_ARG, "created: before 1970");
         }
         if let Some(g) = guid {
-            if g.is_empty() {
-                return fail(RSL_E_ARG, "guid: empty");
+            if g.is_empty() || g.len() > GUID_MAX || g.bytes().any(|b| b.is_ascii_control()) {
+                return fail(RSL_E_ARG, "guid: empty, too long or with a control character");
             }
+        }
+        let col = self.col()?;
+        let nt = if n.notetype_id != 0 {
+            match col.get_notetype(NotetypeId(n.notetype_id))? {
+                Some(nt) => nt,
+                None => return fail(RSL_E_NOT_FOUND, "no note type with that id"),
+            }
+        } else {
+            let name = match name {
+                Some(s) => s,
+                None => return fail(RSL_E_ARG, "notetype: NULL, and no notetype_id"),
+            };
+            match col.get_notetype_by_name(name)? {
+                Some(nt) => nt,
+                None => return fail(RSL_E_NOT_FOUND, "no such note type"),
+            }
+        };
+        if n.field_count as usize > nt.fields.len() {
+            return fail(RSL_E_ARG, "more fields than the note type has");
+        }
+        if n.field_count > 0 && n.fields.is_null() {
+            return fail(RSL_E_ARG, "fields: NULL");
+        }
+        let mut fields = Vec::with_capacity(n.field_count as usize);
+        for i in 0..n.field_count as usize {
+            fields.push(unsafe { cstr(*n.fields.add(i), "field")? }.to_string());
+        }
+        if let Some(g) = guid {
             let found: Option<i64> = col
                 .storage
                 .db()
@@ -628,7 +788,167 @@ impl RslCtx {
         }
         let did: DeckId = col.get_or_create_normal_deck(deck)?.id;
         col.add_note(&mut note, did)?;
-        Ok((note.id.0, RSL_DUP_NONE))
+        let mut id = note.id.0;
+        if n.created > 0 {
+            let now = TimestampSecs::now().0;
+            id = retime_note(col, id, n.created.min(now))?;
+        }
+        Ok((id, RSL_DUP_NONE))
+    }
+
+    fn find_notetype(&mut self, id: i64, name: Option<&str>) -> R<Arc<Notetype>> {
+        let col = self.col()?;
+        if id != 0 {
+            if let Some(nt) = col.get_notetype(NotetypeId(id))? {
+                return Ok(nt);
+            }
+        }
+        if let Some(n) = name.filter(|n| !n.is_empty()) {
+            if let Some(nt) = col.get_notetype_by_name(n)? {
+                return Ok(nt);
+            }
+        }
+        fail(RSL_E_NOT_FOUND, "no such note type")
+    }
+
+    fn notetypes_foreach(&mut self, f: unsafe extern "C" fn(*mut c_void, i64, *const c_char, *const c_char) -> c_int, u: *mut c_void) -> R<()> {
+        let mut all = self.col()?.get_all_notetypes()?;
+        all.sort_by_key(|nt| nt.id);
+        for nt in all {
+            let name = c_string(&nt.name);
+            let fields = c_string(&field_names(&nt)?);
+            if unsafe { f(u, nt.id.0, name.as_ptr(), fields.as_ptr()) } != 0 {
+                return fail(RSL_E_CANCELLED, "stopped by the callback");
+            }
+        }
+        Ok(())
+    }
+
+    fn add_notetype_schema11(&mut self, json: &[u8]) -> R<i64> {
+        if json.len() > NOTETYPE_JSON_MAX {
+            return fail(RSL_E_ARG, "note type definition: over 256 KiB");
+        }
+        // the error names the place, never the text (a definition may hold anything)
+        let s11: NotetypeSchema11 = serde_json::from_slice(json).map_err(|e| {
+            Fail(RSL_E_ARG, format!("note type definition: not Anki's schema-11 JSON ({:?} error at line {}, column {})", e.classify(), e.line(), e.column()))
+        })?;
+        let mut nt: Notetype = s11.into();
+        let col = self.col()?;
+        if nt.id.0 > 0 && col.get_notetype(nt.id)?.is_none() {
+            // rslib's importer path keeps the id; it does not mark the note type for the next sync
+            // (add_notetype does), so it is marked here: changed now, not yet on the server
+            nt.mtime_secs = TimestampSecs::now();
+            nt.usn = Usn(-1);
+            col.add_or_update_notetype_with_existing_id(&mut nt, false)?;
+        } else {
+            nt.id = NotetypeId(0);
+            col.add_notetype(&mut nt, false)?;
+        }
+        Ok(nt.id.0)
+    }
+
+    fn notes_foreach(&mut self, ntid: i64, f: unsafe extern "C" fn(*mut c_void, i64, *const c_char, *const c_char, usize) -> c_int, u: *mut c_void) -> R<()> {
+        let col = self.col()?;
+        let db = col.storage.db();
+        // the table in rowid (note id) order: no sort, one row in memory at a time
+        let mut stmt = if ntid != 0 {
+            db.prepare("select id, guid, flds from notes where mid = ?1 order by id")
+        } else {
+            db.prepare("select id, guid, flds from notes where ?1 = 0 order by id")
+        }
+        .map_err(db_fail)?;
+        let mut rows = stmt.query([ntid]).map_err(db_fail)?;
+        let mut guid: Vec<u8> = Vec::new();
+        let mut flds: Vec<u8> = Vec::new();
+        while let Some(row) = rows.next().map_err(db_fail)? {
+            let id: i64 = row.get(0).map_err(db_fail)?;
+            let g = row.get_ref(1).map_err(db_fail)?.as_bytes().or_else(|_| fail(RSL_E_DB, "database: a note's GUID is not text"))?;
+            guid.clear();
+            guid.extend_from_slice(&g[..g.iter().position(|&b| b == 0).unwrap_or(g.len())]);
+            guid.push(0);
+            let fl = row.get_ref(2).map_err(db_fail)?.as_bytes().or_else(|_| fail(RSL_E_DB, "database: a note's fields are not text"))?;
+            flds.clear();
+            flds.extend_from_slice(fl);
+            flds.push(0);
+            let rc = unsafe { f(u, id, guid.as_ptr() as *const c_char, flds.as_ptr() as *const c_char, fl.len()) };
+            if rc != 0 {
+                return fail(RSL_E_CANCELLED, "stopped by the callback");
+            }
+        }
+        Ok(())
+    }
+
+    /// The file the media folder has under a name, looked up as rslib's add_file looks it up
+    /// (media/files.rs add_data_to_folder_uniquely): the name in Anki's normal form, then its
+    /// lower-case form.
+    fn media_lookup(&mut self, name: &str) -> R<Option<PathBuf>> {
+        self.col()?;
+        let folder = match &self.media_folder {
+            Some(f) => f.clone(),
+            None => return fail(RSL_E_STATE, "no collection open"),
+        };
+        let norm = normalize_filename(name);
+        if norm.is_empty() {
+            return fail(RSL_E_ARG, "media name: empty in Anki's normal form");
+        }
+        let exact = folder.join(norm.as_ref());
+        if exact.is_file() {
+            return Ok(Some(exact));
+        }
+        let lower = norm.to_lowercase();
+        if lower != norm.as_ref() {
+            let p = folder.join(&lower);
+            if p.is_file() {
+                return Ok(Some(p));
+            }
+        }
+        Ok(None)
+    }
+
+    fn collection_info(&mut self) -> R<(i64, i64)> {
+        let col = self.col()?;
+        col.storage
+            .db()
+            .query_row("select mod, usn from col", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(db_fail)
+    }
+}
+
+/// Gives a note just added the id and modification time of `created` (seconds UTC): the first
+/// free id from created * 1000 on, in one transaction of its own (a failure leaves the note as
+/// rslib added it, with the time of the add).
+fn retime_note(col: &Collection, old: i64, created: i64) -> R<i64> {
+    let db = col.storage.db();
+    let base = created.saturating_mul(1000);
+    let mut new: i64 = db
+        .query_row(
+            "select coalesce(max(id) + 1, ?1) from notes where id >= ?1 and id < ?1 + 1000 and id != ?2",
+            [base, old],
+            |r| r.get(0),
+        )
+        .map_err(db_fail)?;
+    loop {
+        let taken: i64 = db
+            .query_row("select count() from notes where id = ?1 and id != ?2", [new, old], |r| r.get(0))
+            .map_err(db_fail)?;
+        if taken == 0 {
+            break;
+        }
+        new += 1;
+    }
+    db.execute_batch("savepoint afv_retime").map_err(db_fail)?;
+    let r = db
+        .execute("update notes set id = ?1, mod = ?2 where id = ?3", [new, created, old])
+        .and_then(|_| db.execute("update cards set nid = ?1 where nid = ?2", [new, old]));
+    match r {
+        Ok(_) => {
+            db.execute_batch("release afv_retime").map_err(db_fail)?;
+            Ok(new)
+        }
+        Err(e) => {
+            let _ = db.execute_batch("rollback to afv_retime; release afv_retime");
+            Err(db_fail(e))
+        }
     }
 }
 
@@ -658,12 +978,12 @@ fn first_field_duplicate(col: &mut Collection, note: &Note) -> R<Option<i64>> {
     let db = col.storage.db();
     let mut stmt = db
         .prepare("select id, flds from notes where mid = ? and csum = ?")
-        .map_err(|e| Fail(RSL_E_DB, e.to_string()))?;
+        .map_err(db_fail)?;
     let rows = stmt
         .query_map([note.notetype_id.0, csum], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
-        .map_err(|e| Fail(RSL_E_DB, e.to_string()))?;
+        .map_err(db_fail)?;
     for row in rows {
-        let (id, flds) = row.map_err(|e| Fail(RSL_E_DB, e.to_string()))?;
+        let (id, flds) = row.map_err(db_fail)?;
         let f0 = flds.split('\x1f').next().unwrap_or("");
         if anki::text::strip_html_preserving_media_filenames(f0) == stripped {
             return Ok(Some(id));
@@ -712,8 +1032,37 @@ fn set_temp_dir(_dir: &Path) {}
 
 // ---- the C ABI ----
 
-unsafe fn finish(ctx: *mut RslCtx, r: R<()>, secrets: &[&str]) -> c_int {
-    let ctx = &mut *ctx;
+/// Clears the handle's busy flag when a call ends.
+struct Entered<'a>(&'a AtomicBool);
+
+impl Drop for Entered<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// The context of a call: RSL_E_ARG for NULL, RSL_E_STATE while another call on it runs.
+unsafe fn enter<'a>(h: *const RslHandle) -> Result<(Entered<'a>, &'a mut RslCtx), c_int> {
+    if h.is_null() {
+        return Err(RSL_E_ARG);
+    }
+    let h: &'a RslHandle = &*h;
+    if h.busy.swap(true, Ordering::Acquire) {
+        return Err(RSL_E_STATE);
+    }
+    Ok((Entered(&h.busy), &mut *h.ctx.get()))
+}
+
+macro_rules! enter_or_return {
+    ($h:expr) => {
+        match enter($h) {
+            Ok(v) => v,
+            Err(code) => return code,
+        }
+    };
+}
+
+fn finish(ctx: &mut RslCtx, r: R<()>, secrets: &[&str]) -> c_int {
     match r {
         Ok(()) => {
             ctx.last_error.clear();
@@ -733,16 +1082,19 @@ pub extern "C" fn rsl_version() -> *const c_char {
 
 #[no_mangle]
 pub extern "C" fn rsl_abi_version() -> c_int {
-    1
+    RSL_ABI_VERSION
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rsl_new(cfg: *const RslConfig, err: *mut c_char, err_len: usize) -> *mut RslCtx {
+pub unsafe extern "C" fn rsl_new(cfg: *const RslConfig, err: *mut c_char, err_len: usize) -> *mut RslHandle {
     let cfg = if cfg.is_null() { None } else { Some(&*cfg) };
     match RslCtx::new(cfg) {
         Ok(c) => {
             copy_out_raw(err, err_len, "");
-            Box::into_raw(Box::new(c))
+            Box::into_raw(Box::new(RslHandle {
+                busy: AtomicBool::new(false),
+                ctx: UnsafeCell::new(c),
+            }))
         }
         Err(Fail(_, msg)) => {
             copy_out_raw(err, err_len, &msg);
@@ -752,51 +1104,52 @@ pub unsafe extern "C" fn rsl_new(cfg: *const RslConfig, err: *mut c_char, err_le
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rsl_free(ctx: *mut RslCtx) {
-    if !ctx.is_null() {
-        let mut c = Box::from_raw(ctx);
-        if let Some(col) = c.col.take() {
-            let _ = col.close(None);
+pub unsafe extern "C" fn rsl_free(h: *mut RslHandle) {
+    if h.is_null() || (*h).busy.swap(true, Ordering::Acquire) {
+        return; // freeing a context while a call on it runs would pull it from under that call
+    }
+    let handle = *Box::from_raw(h);
+    let c = handle.ctx.into_inner();
+    if let Some(col) = c.col {
+        let _ = col.close(None);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rsl_last_error(h: *const RslHandle, buf: *mut c_char, len: usize) -> usize {
+    let (_e, ctx) = match enter(h) {
+        Ok(v) => v,
+        Err(_) => {
+            copy_out_raw(buf, len, "");
+            return 0;
         }
-    }
+    };
+    copy_out_raw(buf, len, &ctx.last_error);
+    ctx.last_error.len()
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rsl_last_error(ctx: *const RslCtx, buf: *mut c_char, len: usize) -> usize {
-    if ctx.is_null() {
-        return 0;
-    }
-    let msg = &(*ctx).last_error;
-    copy_out_raw(buf, len, msg);
-    msg.len()
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn rsl_open(ctx: *mut RslCtx, col_path: *const c_char, media_folder: *const c_char, media_db: *const c_char) -> c_int {
-    if ctx.is_null() {
-        return RSL_E_ARG;
-    }
+pub unsafe extern "C" fn rsl_open(h: *mut RslHandle, col_path: *const c_char, media_folder: *const c_char, media_db: *const c_char) -> c_int {
+    let (_e, ctx) = enter_or_return!(h);
     let r = (|| {
         let c = cstr(col_path, "collection_path")?;
         let m = cstr(media_folder, "media_folder")?;
         let d = cstr(media_db, "media_db")?;
-        (*ctx).open(c, m, d)
+        ctx.open(c, m, d)
     })();
     finish(ctx, r, &[])
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rsl_close(ctx: *mut RslCtx) -> c_int {
-    if ctx.is_null() {
-        return RSL_E_ARG;
-    }
-    let r = (*ctx).close();
+pub unsafe extern "C" fn rsl_close(h: *mut RslHandle) -> c_int {
+    let (_e, ctx) = enter_or_return!(h);
+    let r = ctx.close();
     finish(ctx, r, &[])
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn rsl_login(
-    ctx: *mut RslCtx,
+    h: *mut RslHandle,
     endpoint: *const c_char,
     user: *const c_char,
     password: *const c_char,
@@ -805,9 +1158,7 @@ pub unsafe extern "C" fn rsl_login(
     cb: RslProgressFn,
     ud: *mut c_void,
 ) -> c_int {
-    if ctx.is_null() {
-        return RSL_E_ARG;
-    }
+    let (_e, ctx) = enter_or_return!(h);
     let pass = opt_cstr(password, "password").ok().flatten().unwrap_or("");
     let user_s = opt_cstr(user, "user").ok().flatten().unwrap_or("");
     let mut key = String::new();
@@ -815,7 +1166,7 @@ pub unsafe extern "C" fn rsl_login(
         let e = cstr(endpoint, "endpoint")?;
         let u = cstr(user, "user")?;
         let p = cstr(password, "password")?;
-        key = (*ctx).login(e, u, p, cb, ud)?;
+        key = ctx.login(e, u, p, cb, ud)?;
         if !copy_out_raw(hkey, hkey_len, &key) {
             copy_out_raw(hkey, hkey_len, "");
             return fail(RSL_E_ARG, "hkey buffer too small");
@@ -826,53 +1177,51 @@ pub unsafe extern "C" fn rsl_login(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rsl_sync(ctx: *mut RslCtx, auth: *const RslAuth, flags: u32, out: *mut RslSyncOut, cb: RslProgressFn, ud: *mut c_void) -> c_int {
-    if ctx.is_null() || out.is_null() {
-        return RSL_E_ARG;
+pub unsafe extern "C" fn rsl_sync(h: *mut RslHandle, auth: *const RslAuth, flags: u32, out: *mut RslSyncOut, cb: RslProgressFn, ud: *mut c_void) -> c_int {
+    let (_e, ctx) = enter_or_return!(h);
+    if out.is_null() {
+        return finish(ctx, fail(RSL_E_ARG, "out: NULL"), &[]);
     }
     let mut key = String::new();
     let r = (|| {
-        let (a, k) = auth_from(auth, (*ctx).io_timeout_secs)?;
+        let (a, k) = auth_from(auth, ctx.io_timeout_secs)?;
         key = k;
-        (*ctx).sync(a, flags, &mut *out, cb, ud)
+        ctx.sync(a, flags, &mut *out, cb, ud)
     })();
     finish(ctx, r, &[&key])
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rsl_full_sync(ctx: *mut RslCtx, auth: *const RslAuth, upload: c_int, flags: u32, cb: RslProgressFn, ud: *mut c_void) -> c_int {
-    if ctx.is_null() {
-        return RSL_E_ARG;
-    }
+pub unsafe extern "C" fn rsl_full_sync(h: *mut RslHandle, auth: *const RslAuth, upload: c_int, flags: u32, cb: RslProgressFn, ud: *mut c_void) -> c_int {
+    let (_e, ctx) = enter_or_return!(h);
     let mut key = String::new();
     let r = (|| {
-        let (a, k) = auth_from(auth, (*ctx).io_timeout_secs)?;
+        let (a, k) = auth_from(auth, ctx.io_timeout_secs)?;
         key = k;
-        (*ctx).full_sync(a, upload != 0, flags, cb, ud)
+        ctx.full_sync(a, upload != 0, flags, cb, ud)
     })();
     finish(ctx, r, &[&key])
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rsl_media_sync(ctx: *mut RslCtx, auth: *const RslAuth, cb: RslProgressFn, ud: *mut c_void) -> c_int {
-    if ctx.is_null() {
-        return RSL_E_ARG;
-    }
+pub unsafe extern "C" fn rsl_media_sync(h: *mut RslHandle, auth: *const RslAuth, cb: RslProgressFn, ud: *mut c_void) -> c_int {
+    let (_e, ctx) = enter_or_return!(h);
     let mut key = String::new();
     let r = (|| {
-        let (a, k) = auth_from(auth, (*ctx).io_timeout_secs)?;
+        let (a, k) = auth_from(auth, ctx.io_timeout_secs)?;
         key = k;
-        (*ctx).media_sync(a, cb, ud)
+        ctx.media_sync(a, cb, ud)
     })();
     finish(ctx, r, &[&key])
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rsl_add_note(ctx: *mut RslCtx, note: *const RslNote, flags: u32, note_id: *mut i64, dup: *mut i32) -> c_int {
-    if ctx.is_null() || note.is_null() {
-        return RSL_E_ARG;
+pub unsafe extern "C" fn rsl_add_note(h: *mut RslHandle, note: *const RslNote, flags: u32, note_id: *mut i64, dup: *mut i32) -> c_int {
+    let (_e, ctx) = enter_or_return!(h);
+    if note.is_null() {
+        return finish(ctx, fail(RSL_E_ARG, "note: NULL"), &[]);
     }
-    let r = (*ctx).add_note(&*note, flags).map(|(id, d)| {
+    let r = ctx.add_note(&*note, flags).map(|(id, d)| {
         if !note_id.is_null() {
             *note_id = id;
         }
@@ -884,14 +1233,15 @@ pub unsafe extern "C" fn rsl_add_note(ctx: *mut RslCtx, note: *const RslNote, fl
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rsl_add_media(ctx: *mut RslCtx, name: *const c_char, data: *const c_void, len: usize, final_name: *mut c_char, final_len: usize) -> c_int {
-    if ctx.is_null() || (data.is_null() && len > 0) {
-        return RSL_E_ARG;
-    }
+pub unsafe extern "C" fn rsl_add_media(h: *mut RslHandle, name: *const c_char, data: *const c_void, len: usize, final_name: *mut c_char, final_len: usize) -> c_int {
+    let (_e, ctx) = enter_or_return!(h);
     let r = (|| {
+        if data.is_null() && len > 0 {
+            return fail(RSL_E_ARG, "data: NULL");
+        }
         let n = cstr(name, "name")?;
         let bytes = if len == 0 { &[][..] } else { std::slice::from_raw_parts(data as *const u8, len) };
-        let col = (*ctx).col()?;
+        let col = ctx.col()?;
         let mgr = col.media()?;
         let got = mgr.add_file(n, bytes)?;
         if !final_name.is_null() && !copy_out_raw(final_name, final_len, &got) {
@@ -903,16 +1253,15 @@ pub unsafe extern "C" fn rsl_add_media(ctx: *mut RslCtx, name: *const c_char, da
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rsl_get_counts(ctx: *mut RslCtx, out: *mut RslCounts) -> c_int {
-    if ctx.is_null() || out.is_null() {
-        return RSL_E_ARG;
-    }
+pub unsafe extern "C" fn rsl_get_counts(h: *mut RslHandle, out: *mut RslCounts) -> c_int {
+    let (_e, ctx) = enter_or_return!(h);
     let r = (|| {
-        let col = (*ctx).col()?;
+        if out.is_null() {
+            return fail(RSL_E_ARG, "out: NULL");
+        }
+        let col = ctx.col()?;
         let db = col.storage.db();
-        let q = |sql: &str| -> R<i64> {
-            db.query_row(sql, [], |r| r.get(0)).map_err(|e| Fail(RSL_E_DB, e.to_string()))
-        };
+        let q = |sql: &str| -> R<i64> { db.query_row(sql, [], |r| r.get(0)).map_err(db_fail) };
         let o = &mut *out;
         o.notes = q("select count() from notes")?;
         o.cards = q("select count() from cards")?;
@@ -922,6 +1271,159 @@ pub unsafe extern "C" fn rsl_get_counts(ctx: *mut RslCtx, out: *mut RslCounts) -
         o.notetypes = q("select count() from notetypes")?;
         Ok(())
     })();
+    finish(ctx, r, &[])
+}
+
+// ---- ABI 2 ----
+
+#[no_mangle]
+pub unsafe extern "C" fn rsl_notetype_find(
+    h: *mut RslHandle,
+    id: i64,
+    name: *const c_char,
+    out_id: *mut i64,
+    field_names_out: *mut c_char,
+    len: usize,
+    field_count: *mut u32,
+) -> c_int {
+    let (_e, ctx) = enter_or_return!(h);
+    let r = (|| {
+        let name = opt_cstr(name, "name")?;
+        let nt = ctx.find_notetype(id, name)?;
+        let names = field_names(&nt)?;
+        if !field_names_out.is_null() && !copy_out_raw(field_names_out, len, &names) {
+            return fail(RSL_E_ARG, "field_names buffer too small");
+        }
+        if !out_id.is_null() {
+            *out_id = nt.id.0;
+        }
+        if !field_count.is_null() {
+            *field_count = nt.fields.len() as u32;
+        }
+        Ok(())
+    })();
+    finish(ctx, r, &[])
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rsl_notetype_get(h: *mut RslHandle, id: i64, out: *mut RslNotetypeInfo) -> c_int {
+    let (_e, ctx) = enter_or_return!(h);
+    let r = (|| {
+        if out.is_null() {
+            return fail(RSL_E_ARG, "out: NULL");
+        }
+        let nt = match ctx.col()?.get_notetype(NotetypeId(id))? {
+            Some(nt) => nt,
+            None => return fail(RSL_E_NOT_FOUND, "no note type with that id"),
+        };
+        let o = &mut *out;
+        o.id = nt.id.0;
+        o.kind = if nt.config.kind == NotetypeKind::Cloze as i32 { RSL_NOTETYPE_CLOZE } else { RSL_NOTETYPE_STANDARD };
+        o.field_count = nt.fields.len() as u32;
+        o.template_count = nt.templates.len() as u32;
+        o.sort_field = nt.config.sort_field_idx;
+        o.mtime_secs = nt.mtime_secs.0;
+        o.usn = nt.usn.0;
+        Ok(())
+    })();
+    finish(ctx, r, &[])
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rsl_notetypes_foreach(h: *mut RslHandle, f: RslNotetypeFn, u: *mut c_void) -> c_int {
+    let (_e, ctx) = enter_or_return!(h);
+    let r = match f {
+        Some(f) => ctx.notetypes_foreach(f, u),
+        None => fail(RSL_E_ARG, "fn: NULL"),
+    };
+    finish(ctx, r, &[])
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rsl_notetype_add_schema11(h: *mut RslHandle, json: *const c_char, len: usize, out_id: *mut i64) -> c_int {
+    let (_e, ctx) = enter_or_return!(h);
+    let r = (|| {
+        if json.is_null() {
+            return fail(RSL_E_ARG, "json: NULL");
+        }
+        let bytes = std::slice::from_raw_parts(json as *const u8, len);
+        let id = ctx.add_notetype_schema11(bytes)?;
+        if !out_id.is_null() {
+            *out_id = id;
+        }
+        Ok(())
+    })();
+    finish(ctx, r, &[])
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rsl_notes_foreach(h: *mut RslHandle, notetype_id: i64, f: RslNoteFn, u: *mut c_void) -> c_int {
+    let (_e, ctx) = enter_or_return!(h);
+    let r = match f {
+        Some(f) => ctx.notes_foreach(notetype_id, f, u),
+        None => fail(RSL_E_ARG, "fn: NULL"),
+    };
+    finish(ctx, r, &[])
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rsl_media_status(h: *mut RslHandle, name: *const c_char, data: *const c_void, len: usize, state: *mut i32) -> c_int {
+    let (_e, ctx) = enter_or_return!(h);
+    let r = (|| {
+        if state.is_null() || (data.is_null() && len > 0) {
+            return fail(RSL_E_ARG, "state or data: NULL");
+        }
+        let n = cstr(name, "name")?;
+        let bytes = if len == 0 { &[][..] } else { std::slice::from_raw_parts(data as *const u8, len) };
+        *state = match ctx.media_lookup(n)? {
+            None => RSL_MEDIA_ABSENT,
+            Some(p) => {
+                let mut want = [0u8; 20];
+                want.copy_from_slice(&Sha1::digest(bytes));
+                if sha1_of_file(&p)? == want {
+                    RSL_MEDIA_SAME
+                } else {
+                    RSL_MEDIA_DIFFERENT
+                }
+            }
+        };
+        Ok(())
+    })();
+    finish(ctx, r, &[])
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rsl_media_sha1(h: *mut RslHandle, name: *const c_char, sha1: *mut u8, present: *mut i32) -> c_int {
+    let (_e, ctx) = enter_or_return!(h);
+    let r = (|| {
+        if sha1.is_null() || present.is_null() {
+            return fail(RSL_E_ARG, "sha1 or present: NULL");
+        }
+        let n = cstr(name, "name")?;
+        match ctx.media_lookup(n)? {
+            None => *present = 0,
+            Some(p) => {
+                let d = sha1_of_file(&p)?;
+                std::ptr::copy_nonoverlapping(d.as_ptr(), sha1, 20);
+                *present = 1;
+            }
+        }
+        Ok(())
+    })();
+    finish(ctx, r, &[])
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rsl_collection_info(h: *mut RslHandle, mod_ms: *mut i64, usn: *mut i64) -> c_int {
+    let (_e, ctx) = enter_or_return!(h);
+    let r = ctx.collection_info().map(|(m, u)| {
+        if !mod_ms.is_null() {
+            *mod_ms = m;
+        }
+        if !usn.is_null() {
+            *usn = u;
+        }
+    });
     finish(ctx, r, &[])
 }
 

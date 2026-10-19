@@ -1,16 +1,19 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 61b2ac7..db52979 100644
+index 61b2ac7..8fc5b19 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -20,6 +20,7 @@ members = [
+@@ -20,7 +20,10 @@ members = [
    "rslib/proto",
    "rslib/sync",
    "tools/minilints",
 +  "afv_bridge",
  ]
++# Anki for Vita (engine/rslib): dependencies patched for the Vita, kept out of the workspace
++exclude = ["afv_vendor"]
  resolver = "2"
  
-@@ -130,7 +131,7 @@ syn = { version = "2.0.103", features = ["parsing", "printing"] }
+ [workspace.dependencies.percent-encoding-iri]
+@@ -130,7 +133,7 @@ syn = { version = "2.0.103", features = ["parsing", "printing"] }
  tar = "0.4.46"
  tempfile = "3.20.0"
  termcolor = "1.4.1"
@@ -19,7 +22,7 @@ index 61b2ac7..db52979 100644
  tokio-util = { version = "0.7.15", features = ["io"] }
  tower-http = { version = "0.6.6", features = ["trace"] }
  tracing = { version = "0.1.41", features = ["max_level_trace", "release_max_level_debug"] }
-@@ -180,3 +181,21 @@ lto = true
+@@ -180,3 +183,22 @@ lto = true
  inherits = "dev"
  # TODO: consider setting once caching issues are fixed (#5318)
  # incremental = false
@@ -38,11 +41,12 @@ index 61b2ac7..db52979 100644
 +inherits = "vita-z"
 +opt-level = "s"
 +
-+# Anki for Vita (engine/rslib): dependencies patched for the Vita (engine/rslib/patches/crates/).
++# Anki for Vita (engine/rslib): dependencies patched for the Vita (engine/rslib/patches/), in
++# afv_vendor/ inside the workspace, so their crate hashes do not depend on where it is built.
 +[patch.crates-io]
-+ring = { path = "../vendor/ring-0.17.14" }
++ring = { path = "afv_vendor/ring-0.17.14" }
 diff --git a/rslib/Cargo.toml b/rslib/Cargo.toml
-index bd3d7eb..d36d0ee 100644
+index bd3d7eb..f199d80 100644
 --- a/rslib/Cargo.toml
 +++ b/rslib/Cargo.toml
 @@ -118,3 +118,7 @@ zstd.workspace = true
@@ -54,7 +58,7 @@ index bd3d7eb..d36d0ee 100644
 +[target.'cfg(not(target_os = "vita"))'.dependencies]
 +tokio = { workspace = true, features = ["signal"] }
 diff --git a/rslib/src/error/network.rs b/rslib/src/error/network.rs
-index bd2282a..b070c9f 100644
+index bd2282a..bad345a 100644
 --- a/rslib/src/error/network.rs
 +++ b/rslib/src/error/network.rs
 @@ -68,7 +68,15 @@ impl AnkiError {
@@ -87,11 +91,24 @@ index 2d6484a..a5c3a46 100644
  pub mod revlog;
  pub mod scheduler;
  pub mod search;
+diff --git a/rslib/src/media/files.rs b/rslib/src/media/files.rs
+index 29ad81f..44ff65e 100644
+--- a/rslib/src/media/files.rs
++++ b/rslib/src/media/files.rs
+@@ -91,7 +91,7 @@ fn nonbreaking_space(char: char) -> bool {
+ /// - Any problem characters are removed.
+ /// - Windows device names like CON and PRN have '_' appended
+ /// - The filename is limited to 120 bytes.
+-pub(crate) fn normalize_filename(fname: &str) -> Cow<'_, str> {
++pub fn normalize_filename(fname: &str) -> Cow<'_, str> {
+     let mut output = Cow::Borrowed(fname);
+ 
+     if !is_nfc(output.as_ref()) {
 diff --git a/rslib/src/sync/collection/download.rs b/rslib/src/sync/collection/download.rs
-index 72d9f33..c77b46b 100644
+index 72d9f33..a7b1d9c 100644
 --- a/rslib/src/sync/collection/download.rs
 +++ b/rslib/src/sync/collection/download.rs
-@@ -4,13 +4,11 @@
+@@ -4,13 +4,12 @@
  use anki_io::atomic_rename;
  use anki_io::new_tempfile_in_parent_of;
  use anki_io::read_file;
@@ -99,14 +116,18 @@ index 72d9f33..c77b46b 100644
  use reqwest::Client;
  
  use crate::collection::CollectionBuilder;
++use crate::dbcheck::DatabaseCheckProgress;
  use crate::prelude::*;
  use crate::storage::SchemaVersion;
 -use crate::sync::collection::protocol::EmptyInput;
  use crate::sync::error::HttpResult;
  use crate::sync::error::OrHttpErr;
  use crate::sync::http_client::HttpSyncClient;
-@@ -29,13 +27,13 @@ impl Collection {
+@@ -27,15 +26,20 @@ impl Collection {
+     pub(super) async fn full_download_with_server(self, server: HttpSyncClient) -> Result<()> {
+         let col_path = self.col_path.clone();
          let _col_folder = col_path.parent().or_invalid("couldn't get col_folder")?;
++        let mut step = self.new_progress_handler::<DatabaseCheckProgress>();
          let progress = self.new_progress_handler();
          self.close(None)?;
 -        let out_data = server
@@ -121,15 +142,27 @@ index 72d9f33..c77b46b 100644
 +        server
 +            .download_to_file_with_progress(temp_file.path(), progress)
 +            .await?;
++        // Anki for Vita (engine/rslib): the check below is long and synchronous: name it first, and
++        // stop here if a cancel came
++        step.set(DatabaseCheckProgress::Integrity)?;
++        tokio::task::yield_now().await;
 +        // check file ok
          let col = CollectionBuilder::new(temp_file.path())
              .set_check_integrity(true)
              .build()?;
 diff --git a/rslib/src/sync/collection/upload.rs b/rslib/src/sync/collection/upload.rs
-index 5247a80..8ca5488 100644
+index 5247a80..ece4a1e 100644
 --- a/rslib/src/sync/collection/upload.rs
 +++ b/rslib/src/sync/collection/upload.rs
-@@ -23,7 +23,6 @@ use crate::sync::error::HttpResult;
+@@ -16,6 +16,7 @@ use reqwest::Client;
+ use tokio_util::io::ReaderStream;
+ 
+ use crate::collection::CollectionBuilder;
++use crate::dbcheck::DatabaseCheckProgress;
+ use crate::error::SyncErrorKind;
+ use crate::prelude::*;
+ use crate::storage::SchemaVersion;
+@@ -23,7 +24,6 @@ use crate::sync::error::HttpResult;
  use crate::sync::error::OrHttpErr;
  use crate::sync::http_client::HttpSyncClient;
  use crate::sync::login::SyncAuth;
@@ -137,7 +170,16 @@ index 5247a80..8ca5488 100644
  use crate::sync::request::MAXIMUM_SYNC_PAYLOAD_BYTES_UNCOMPRESSED;
  
  /// Old clients didn't display a useful message on HTTP 400, and were expected
-@@ -44,9 +43,9 @@ impl Collection {
+@@ -40,13 +40,18 @@ impl Collection {
+ 
+     // pub for tests
+     pub(super) async fn full_upload_with_server(mut self, server: HttpSyncClient) -> Result<()> {
++        // Anki for Vita (engine/rslib): before_upload's vacuum is long and synchronous: name it
++        // first, and stop here, the collection untouched, if a cancel came
++        let mut step = self.new_progress_handler::<DatabaseCheckProgress>();
++        step.set(DatabaseCheckProgress::Optimize)?;
++        tokio::task::yield_now().await;
+         self.before_upload()?;
          let col_path = self.col_path.clone();
          let progress = self.new_progress_handler();
          self.close(Some(SchemaVersion::V18))?;
@@ -150,7 +192,7 @@ index 5247a80..8ca5488 100644
          if server.endpoint.as_str().contains("ankiweb") {
              check_upload_limit(
                  total_bytes,
-@@ -54,8 +53,9 @@ impl Collection {
+@@ -54,8 +59,9 @@ impl Collection {
              )?;
          }
  
@@ -162,7 +204,7 @@ index 5247a80..8ca5488 100644
              .upload_response()
          {
 diff --git a/rslib/src/sync/http_client/full_sync.rs b/rslib/src/sync/http_client/full_sync.rs
-index d1e7d56..76ea64f 100644
+index d1e7d56..b8435da 100644
 --- a/rslib/src/sync/http_client/full_sync.rs
 +++ b/rslib/src/sync/http_client/full_sync.rs
 @@ -67,6 +67,57 @@ impl HttpSyncClient {
@@ -224,7 +266,7 @@ index d1e7d56..76ea64f 100644
          &self,
          req: SyncRequest<Vec<u8>>,
 diff --git a/rslib/src/sync/http_client/io_monitor.rs b/rslib/src/sync/http_client/io_monitor.rs
-index 602b672..35b8fad 100644
+index 602b672..0a6ff68 100644
 --- a/rslib/src/sync/http_client/io_monitor.rs
 +++ b/rslib/src/sync/http_client/io_monitor.rs
 @@ -157,6 +157,72 @@ impl IoMonitor {
@@ -301,7 +343,7 @@ index 602b672..35b8fad 100644
  /// we need to bubble it up to the sync driver to retry.
  fn map_redirect_to_error(resp: &Response) -> HttpResult<()> {
 diff --git a/rslib/src/sync/http_client/mod.rs b/rslib/src/sync/http_client/mod.rs
-index 7366cfb..533a8c7 100644
+index 7366cfb..9bcce1f 100644
 --- a/rslib/src/sync/http_client/mod.rs
 +++ b/rslib/src/sync/http_client/mod.rs
 @@ -79,6 +79,37 @@ impl HttpSyncClient {

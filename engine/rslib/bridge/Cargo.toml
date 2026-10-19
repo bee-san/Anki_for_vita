@@ -1,11 +1,11 @@
 [package]
 name = "afv_rslib"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 publish = false
-description = "Anki's rslib behind a small C ABI: the rslib engine prototype of Anki for Vita"
-# Built as a member of Anki's own workspace (engine/rslib/build.sh copies this directory to
+description = "Anki's rslib behind a small C ABI: the rslib engine of Anki for Vita"
+# Built as a member of Anki's own workspace (engine/rslib/build.sh links this directory as
 # <anki>/afv_bridge), so every shared dependency keeps the version Anki 26.09.3's Cargo.lock pins.
 
 [lib]
@@ -35,6 +35,7 @@ futures = { workspace = true }
 libsqlite3-sys = { version = "0.34.0" }
 reqwest = { workspace = true, features = ["rustls-tls-manual-roots"] }
 rusqlite = { workspace = true }
+serde_json = { workspace = true }
 sha1 = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time", "macros"] }
 unicode-normalization = { workspace = true }

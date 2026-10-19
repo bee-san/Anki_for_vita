@@ -5,17 +5,16 @@
 # C layer, src/vita/vita_fs.c and src/vita/net.c over it), its VPK and its checks: the LiveArea art and
 # param.sfo (tools/check_app_assets.py) and the imports, SceNet and SceNetCtl only
 # (tools/check_app_imports.py). Then the sizes and hashes. Runs in ci/Dockerfile.app-vita-rslib's image
-# (the rslib-vita job's: vitasdk 2026.08 by digest and the bridge's pinned toolchain; libvita2d in
-# /opt/afv-vita-deps). The bridge's setup fetches Anki's tagged source and the crates Cargo.lock pins:
-# ci-network: host
+# (engine-vita's: vitasdk 2026.08 by digest, the bridge's pinned toolchain and its prefetched downloads;
+# libvita2d in /opt/afv-vita-deps), with no network.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-export AFV_TOOLCHAIN=/opt/afv-toolchain JOBS=${JOBS:-5} PROFILES=vita-z VITASDK=${VITASDK:-/usr/local/vitasdk}
-export CARGO_HOME=${TMPDIR:-/tmp}/rslib-cargo
+export AFV_TOOLCHAIN=/opt/afv-toolchain AFV_PREFETCH=/opt/afv-prefetch JOBS=${JOBS:-5} PROFILES=vita-z
+export VITASDK=${VITASDK:-/usr/local/vitasdk}
 T=${TMPDIR:-/tmp}
-rm -rf "$T/rslib-vita-app"
-WORK=$T/rslib-vita-app bash engine/rslib/build.sh setup vita
-lib=$T/rslib-vita-app/target-vita/armv7-sony-vita-newlibeabihf/vita-z/libafv_rslib.a
+export WORK=$T/rslib-vita # (as engine-vita builds it: the same bytes, the build paths remapped)
+bash engine/rslib/build.sh setup vita
+lib=$WORK/target-vita/armv7-sony-vita-newlibeabihf/vita-z/libafv_rslib.a
 echo "== the bridge: $(stat -c %s "$lib") B, sha256 $(sha256sum < "$lib" | cut -c1-64)"
 export PATH=$VITASDK/bin:$PATH
 cmake -S vita -B build/vita-rslib -DCMAKE_BUILD_TYPE=Release -DAFV_VITA_DEPS=/opt/afv-vita-deps \

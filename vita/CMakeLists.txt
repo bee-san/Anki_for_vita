@@ -7,7 +7,8 @@
 #          cannot (the default, and CI's app-vita job, which has no Rust toolchain);
 #   rslib  feat/engine's C layer (src/core, src/index, src/vita) over Anki's rslib behind the bridge's
 #          C ABI: AFV_RSLIB_VITA_LIB names the bridge's static library for armv7-sony-vita-newlibeabihf
-#          (engine/rslib/build.sh setup vita: WORK/vita/vita-z/libafv_rslib.a; CI's app-vita-rslib job).
+#          (engine/rslib/build.sh setup vita: WORK/target-vita/armv7-sony-vita-newlibeabihf/vita-z/
+#          libafv_rslib.a; CI's app-vita-rslib job).
 #          The app is AGPL-3.0-or-later then (it links rslib).
 # Either way the app has the C layer's bridge-free parts it reads files with: src/core/jstream.c and
 # names.c (an inbox note's "v", as the engine reads it) and roots.c with src/index/afv_sha256.c

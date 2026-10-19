@@ -48,6 +48,12 @@ class InterfaceDoc(unittest.TestCase):
                 self.assertEqual(e.get("v"), 1)
                 self.assertLess(len(json.dumps(e, ensure_ascii=False).encode()), 64 * 1024)
 
+    def test_replacing_a_file_does_not_need_rename_over_a_file(self):
+        # the Vita's sceIoRename refuses an existing destination: the rule renames the old one away
+        section = TEXT.split("## Writing a file", 1)[1].split("\n## ", 1)[0]
+        for step in ("`<name>.tmp`", "`<name>` to `<name>.old`", "`<name>.tmp` to `<name>`", "reads\n`<name>.old`"):
+            self.assertIn(step, section)
+
     def test_the_paths_are_under_root(self):
         self.assertIn(f"Everything is under `{ROOT.rstrip('/')}/`", TEXT)
         self.assertIn("`<id>`: 1-64 characters of `[a-z0-9_-]`", TEXT)  # the rule ID checks

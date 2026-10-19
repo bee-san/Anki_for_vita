@@ -51,8 +51,21 @@ Every JSON file is UTF-8, has `"v": 1`, and holds at most 64 KiB (a note type de
 
 ## Writing a file (both sides)
 
-Write `<name>.tmp`, flush and close it, rename it to `<name>`, then sync the memory card
-(`sceIoSync`). Readers ignore every `*.tmp` file.
+A new file: write `<name>.tmp`, flush and close it, rename it to `<name>`, then sync the memory card
+(`sceIoSync`).
+
+A file that replaces one (the outbox's results, `status.json`, `interface.json`, an index and its
+request): the Vita's `sceIoRename` refuses an existing destination (`SCE_ERROR_ERRNO_EEXIST`;
+bee-san/Rubi_for_vita docs/one-vpk-install.md), so the writer:
+
+1. writes `<name>.tmp`, flushes and closes it;
+2. removes a leftover `<name>.old`, then renames `<name>` to `<name>.old`;
+3. renames `<name>.tmp` to `<name>` and syncs the memory card;
+4. removes `<name>.old`.
+
+A reader ignores every `*.tmp` file. When it finds no `<name>` but a `<name>.old`, it reads
+`<name>.old`, which holds the previous version: a writer stopped between steps 2 and 3 leaves it so.
+The writer finishes or undoes such a leftover before it writes the file again.
 
 A client writes a note's media files and note type file first and its `<id>.json` last, so the app
 never sees a note whose files are not all there. Once it has written an inbox file, a client never

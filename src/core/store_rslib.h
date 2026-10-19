@@ -6,10 +6,14 @@
 #include "afv_rslib.h"
 #include "store.h"
 
+#include "fs.h"
+
 typedef struct {
     rsl_ctx *ctx;
+    const AfvFs *fs;       /* (remove_media: the media folder's files) */
+    const char *media_dir; /* the collection's media folder */
 } AfvStoreRslib;
 
-void afv_store_rslib(AfvStoreRslib *s, AfvStore *store, rsl_ctx *ctx);
+void afv_store_rslib(AfvStoreRslib *s, AfvStore *store, rsl_ctx *ctx, const AfvFs *fs, const char *media_dir);
 
 #endif

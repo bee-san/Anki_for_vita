@@ -636,7 +636,7 @@ int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
         goto bridge_error;
     }
     opened = 1;
-    afv_store_rslib(&srs, &store, ctx);
+    afv_store_rslib(&srs, &store, ctx, P.fs, media);
     env.store = &store;
     auth.endpoint = acc.endpoint;
     auth.hkey = acc.hkey;

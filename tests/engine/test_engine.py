@@ -271,6 +271,7 @@ def scenario_accounts(srv, work):
     check(r["exit"] == 1 and r["rc"] == -122, "sign-in pinning another file's SHA-256 is refused")
     r = v.sign_in()
     check(r["exit"] == 0, "sign-in, the CA confirmed for this server")
+    check(v.status().get("last_result") == "none", "status.json: last_result none until a sync has run since the sign-in")
     acc = v.account()
     check(set(acc) <= {"v", "endpoint", "user", "hkey", "roots_sha256", "roots_host"} and acc.get("hkey"),
           "account.json holds only endpoint, user, host key and the pin")
@@ -288,7 +289,6 @@ def scenario_accounts(srv, work):
     check(srv.password not in json.dumps(acc), "the password is not stored")
     st = v.status()
     check(st.get("signed_in") is True and st.get("server") == "localhost", "status.json: signed in, the server by host only")
-    check(st.get("last_result") == "none", "status.json: last_result none until a sync has run since the sign-in")
     # a refused host key signs out (AnkiDroid's flow)
     acc = v.account()
     acc["hkey"] = "0" * len(acc["hkey"])

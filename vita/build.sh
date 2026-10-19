@@ -13,7 +13,7 @@ mkdir -p "$OUT"
 CF=(-std=c99 -Os -Wall -Wextra -Wno-unused-parameter -Werror -ffunction-sections -fdata-sections
     -Isrc/core -Isrc/index -Isrc/vita -Iengine/rslib/bridge/include)
 objs=()
-for f in src/core/arena.c src/core/jstream.c src/core/fs.c src/core/names.c src/core/inbox.c src/core/roots.c src/core/engine.c \
+for f in src/core/arena.c src/core/jstream.c src/core/fs.c src/core/names.c src/core/inbox.c src/core/roots.c src/core/account.c src/core/engine.c \
          src/core/store_rslib.c src/core/index_rslib.c src/index/afv_index.c src/index/afv_index_lookup.c \
          src/index/afv_sha256.c src/vita/vita_fs.c src/vita/vita_net.c vita/engine_smoke.c; do
   o=$OUT/$(basename "$f" .c).o

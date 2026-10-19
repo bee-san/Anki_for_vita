@@ -86,8 +86,10 @@ inbox (step 2).
 - **The add journal.** Before a batch's adds, `private/inbox/<client>/.adding.json` lists their ids. It goes
   once their records are written.
   - A run that stopped in between leaves it. The next run then reports a note whose GUID it finds as
-    `added`, not `exists`, when the note's id is the one rslib gives a note added with its `created`
-    (`created * 1000`, or the next free id).
+    `added`, not `exists`, when the note's id is one the app's own add gives:
+    - the first free id from `created * 1000` on;
+    - or, when the stop came between the bridge's add and its retiming (two transactions), an id at or
+      after the journal's time.
   - A note the app added never becomes `exists`.
 - **Media files** stay in the inbox: they are the client's. A media name the collection has with other bytes
   rejects the note (`rsl_media_status`). rslib stores names of `[a-z0-9._-]` unchanged, and the engine

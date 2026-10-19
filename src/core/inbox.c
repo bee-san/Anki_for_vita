@@ -620,6 +620,7 @@ typedef struct {
     int rc;
     const char *client;
     const char *adding;    /* the client's journal of an earlier run: ids joined by \n, or NULL */
+    int64_t adding_ms;     /* when that journal was written (ms), 0 unknown */
 } Batch;
 
 /* A client's note type definition, checked before rslib sees it, so that a note type the app
@@ -955,7 +956,9 @@ static int journal_write(const Batch *b)
     if (!buf)
         return AFV_E_OOM;
     fixed_init(&f, buf, cap);
-    afv_sink_puts(&f.sink, "{\"v\":1,\"ids\":[");
+    afv_sink_puts(&f.sink, "{\"v\":1,\"time_ms\":");
+    afv_sink_i64(&f.sink, (b->env->now - 1) * 1000); /* (a note added after it has an id at least this) */
+    afv_sink_puts(&f.sink, ",\"ids\":[");
     for (int i = 0; i < b->n; i++) {
         const Note *nt = &b->notes[i];
         if (nt->status || nt->dup_of >= 0)
@@ -978,7 +981,7 @@ static void journal_remove(const Batch *b)
 }
 
 /* The client's journal, if an earlier run left one: its ids joined by \n (in the arena), or NULL. */
-static const char *journal_read(const AfvInboxEnv *env, AfvArena *a, const char *client)
+static const char *journal_read(const AfvInboxEnv *env, AfvArena *a, const char *client, int64_t *time_ms)
 {
     char p[AFV_PATH_MAX], *json, *out, *str;
     size_t len, at = 0;
@@ -993,7 +996,13 @@ static const char *journal_read(const AfvInboxEnv *env, AfvArena *a, const char 
     afv_jp_init_mem(&jp, json, len, str, len + 64);
     if (afv_jp_next(&jp) != AFV_JP_OBJ)
         return NULL;
+    *time_ms = 0;
     while (afv_jp_next(&jp) == AFV_JP_KEY) {
+        if (afv_jp_str_is(&jp, "time_ms")) {
+            if (afv_jp_next(&jp) != AFV_JP_NUM || afv_jp_int(&jp, time_ms))
+                *time_ms = 0;
+            continue;
+        }
         if (!afv_jp_str_is(&jp, "ids")) {
             if (afv_jp_skip(&jp))
                 return NULL;
@@ -1024,11 +1033,14 @@ static int journal_has(const char *journal, const char *id)
     return 0;
 }
 
-/* The note this app added for this id before it stopped: rslib gives a note added with "created" the
- * id created * 1000, or the next free one. */
-static int ours(const Note *nt)
+/* The note this app added for this id before it stopped. The bridge gives a note added with
+ * "created" the first free id from created * 1000 on, but in a transaction after the add's own
+ * (afv_rslib.h: rsl_note.created), so a stop between the two leaves the add's time as its id: at or
+ * after the journal's time. A note the collection had before has neither. */
+static int ours(const Note *nt, int64_t journal_ms)
 {
-    return nt->nid >= nt->created * 1000 && nt->nid < nt->created * 1000 + 1000;
+    return (nt->nid >= nt->created * 1000 && nt->nid < nt->created * 1000 + 1000) ||
+           (journal_ms > 0 && nt->nid >= journal_ms);
 }
 
 static int process(Batch *b)
@@ -1167,7 +1179,7 @@ static int process(Batch *b)
             break;
         /* added before but never synced, or added by a run that stopped before its record: still
          * "added" (docs/interface.md) */
-        nt->status = existed && !nt->prev_added && !(nt->recovering && ours(nt)) ? S_EXISTS : S_ADDED;
+        nt->status = existed && !nt->prev_added && !(nt->recovering && ours(nt, b->adding_ms)) ? S_EXISTS : S_ADDED;
         if (!existed)
             b->k->inserted++;
         /* its result at once, so that an interruption between an add and its result is one note
@@ -1300,7 +1312,7 @@ static int scan_client(void *ctx, const char *name, int is_dir)
         return 0;
     c->b->client = name;
     s.b = c->b;
-    c->b->adding = journal_read(c->env, c->a, name);
+    c->b->adding = journal_read(c->env, c->a, name, &c->b->adding_ms);
     s.base = afv_arena_mark(c->a);
     rc = c->env->fs->list(c->env->fs->ud, dir, scan_note, &s);
     if (!rc && c->b->n)

@@ -636,7 +636,14 @@ static void test_inbox(void)
         snprintf(p, sizeof(p), "%s/private/inbox/rubi", root);
         mkdir(p, 0755);
         snprintf(p, sizeof(p), "%s/private/inbox/rubi/.adding.json", root);
-        put(p, "{\"v\":1,\"ids\":[\"j1\",\"j2\"]}");
+        put(p, "{\"v\":1,\"time_ms\":1792400000000,\"ids\":[\"j1\",\"j2\",\"j3\"]}");
+        /* j3: added by that run, stopped before the bridge retimed it: the add's own time as its id */
+        f.notes[f.n_notes].nid = 1792400000500LL;
+        f.notes[f.n_notes].ntid = 1001;
+        snprintf(f.notes[f.n_notes].guid, sizeof(f.notes[0].guid), "GUID-J3");
+        f.n_notes++;
+        note_file("rubi", "j3", "{\"v\":1,\"id\":\"j3\",\"guid\":\"GUID-J3\",\"notetype\":{\"name\":\"Basic\"},"
+                                "\"deck\":\"Default\",\"fields\":{\"Front\":\"l\"},\"created\":1792399302}");
         f.notes[f.n_notes].nid = 1792399300000LL;
         f.notes[f.n_notes].ntid = 1001;
         snprintf(f.notes[f.n_notes].guid, sizeof(f.notes[0].guid), "GUID-J1");
@@ -650,7 +657,7 @@ static void test_inbox(void)
         note_file("rubi", "j2", "{\"v\":1,\"id\":\"j2\",\"guid\":\"GUID-J2\",\"notetype\":{\"name\":\"Basic\"},"
                                 "\"deck\":\"Default\",\"fields\":{\"Front\":\"k\"},\"created\":1792399301}");
         CHECK(afv_inbox_add(&env, &a, &k) == 0);
-        CHECK(result_is("rubi", "j1", "added", 0) && result_is("rubi", "j2", "exists", 0));
+        CHECK(result_is("rubi", "j1", "added", 0) && result_is("rubi", "j2", "exists", 0) && result_is("rubi", "j3", "added", 0));
         CHECK(!exists(p)); /* (the journal goes once the records are written) */
         /* the client removes an outbox report early: the app's own record still decides */
         snprintf(p, sizeof(p), "%s/outbox/rubi/j1.json", root);

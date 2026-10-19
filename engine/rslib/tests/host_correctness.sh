@@ -8,8 +8,9 @@
 #
 # Runs where tests/infra runs: in CI's rslib-host container (ci/Dockerfile.rslib-host), or wherever
 # ANKI_PYTHON names a Python with the pinned anki package (glibc 2.35 or newer). heapcount.so is
-# taken from DRIVER's directory (engine/rslib/build.sh host puts it there). Prints PASS/FAIL lines
-# and "host_correctness: N passed, M failed"; exit 1 on any failure.
+# taken from DRIVER's directory (engine/rslib/build.sh host puts it there; the ASan build has none:
+# its all-heap figure is skipped). Prints PASS/FAIL/SKIP lines and "host_correctness: N passed, M
+# failed"; exit 1 on any failure.
 #
 #   bash engine/rslib/tests/host_correctness.sh build/rslib/host/rsl_driver [WORKDIR]
 set -u
@@ -25,8 +26,10 @@ export ANKI_PYTHON=$PY STATE=$W/srv
 
 pass=0
 fail=0
+skip=0
 ok() { echo "PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
+skipped() { echo "SKIP: $*"; skip=$((skip + 1)); }
 
 rm -rf "$W"
 mkdir -p "$W/desk" "$W/dev"
@@ -85,7 +88,9 @@ drops() { bash "$S" log "$NAME" | grep -c '^drop' ; }
 metrics() {
     local label=$1 m
     shift
-    m=$(LD_PRELOAD="$HC" timeout 600 "$DRIVER" --metrics --col "$W/dev/collection.anki2" "$@" < /dev/null 2>&1 >> "$W/driver.stdout" |
+    local pre=
+    [ -f "$HC" ] && pre=$HC
+    m=$(LD_PRELOAD="$pre" timeout 600 "$DRIVER" --metrics --col "$W/dev/collection.anki2" "$@" < /dev/null 2>&1 >> "$W/driver.stdout" |
         grep '^{"metrics"' | tail -1)
     echo "{\"label\":\"$label\",${m#\{}" >> "$W/metrics.jsonl"
     rust_work=$(python3 -c 'import json,sys; m=json.loads(sys.argv[1]); print(m["rust_heap_peak"]-m["rust_heap_before"])' "$m")
@@ -401,7 +406,10 @@ expect_rc 0 "device: the retried sync" sync --media
 same "after the cancelled sync and its retry"
 metrics notes-8k --cache-kib 2048 notes 0
 [ "$rust_work" -lt 65536 ] && [ "$small_rust" -lt 65536 ] && ok "rsl_notes_foreach holds one row at a time: the bridge's own heap work $small_rust B at $total notes, $rust_work B at 8,000 more" || bad "notes_foreach rust work: $small_rust -> $rust_work B"
-[ "$all_work" -lt $((3 * 1048576)) ] && ok "  ... all heap work with a 2 MiB SQLite cache: $small_all B -> $all_work B (bounded by the cache)" || bad "notes_foreach all-heap work: $all_work B"
+if [ ! -f "$HC" ]; then
+    skipped "  ... all heap work: heapcount.so is not used with this build (ASan's runtime must be loaded first)"
+elif [ "$all_work" -lt $((3 * 1048576)) ]; then ok "  ... all heap work with a 2 MiB SQLite cache: $small_all B -> $all_work B (bounded by the cache)"
+else bad "notes_foreach all-heap work: $all_work B"; fi
 ref force-full > /dev/null
 ref add-basic 風 wind > /dev/null
 ref sync --full upload > /dev/null
@@ -525,6 +533,15 @@ tls_try --ca "$ANKI_SYNC_CA"
 [ $rc -eq 0 ] && ok "without extra_ca_host the extra CA serves every host (tests; the app always names its host)" || bad "CA without a host: exit $rc $out"
 tls_try --old-config --ca "$ANKI_SYNC_CA" --ca-host other.invalid
 [ $rc -eq 0 ] && ok "a caller built with the 0.2.0 header (smaller rsl_config): extra_ca_host is not read" || bad "old config size: exit $rc $out"
+# the extra roots as the bytes the caller checked (rsl_config.extra_ca_pem_data), not a path read later
+tls_try --ca-bytes "$ANKI_SYNC_CA" --ca-host localhost
+[ $rc -eq 0 ] && ok "the extra roots given as bytes (extra_ca_pem_data): trusted for their host" || bad "CA as bytes: exit $rc $out"
+tls_try --ca-bytes "$ANKI_SYNC_DIR/certs/otherca.pem" --ca-host localhost
+[ $rc -eq 6 ] && ok "  ... another CA's bytes: refused (exit 6)" || bad "other CA as bytes: exit $rc $out"
+tls_try --ca "$ANKI_SYNC_CA" --ca-bytes "$ANKI_SYNC_CA" --ca-host localhost
+[ $rc -eq 1 ] && [ "$(field "$out" op)" = new ] && ok "  ... a path and bytes both given: rsl_new refuses (RSL_E_ARG)" || bad "path and bytes: exit $rc $out"
+tls_try --config-0.2.1 --ca-bytes "$ANKI_SYNC_CA" --ca-host localhost
+[ $rc -eq 1 ] && [ "$(field "$out" op)" = new ] && ok "  ... a caller built with the 0.2.1 header: the bytes are not read (extra_ca_host alone is refused)" || bad "0.2.1 config size: exit $rc $out"
 timeout 10 "$DRIVER" --col "$W/dev/collection.anki2" --endpoint https://sync.ankiweb.net/ sync < /dev/null > /dev/null 2>&1; rc=$?
 [ $rc -eq 2 ] && ok "the test driver refuses a server that is not on this machine (AnkiWeb's name), before any request" || bad "the driver took a remote endpoint: exit $rc"
 expect_rc 0 "the good certificate again: sync" sync --media
@@ -554,6 +571,18 @@ r1=$(grep -c '^308' "$W/redirect.log" 2>/dev/null)
     bad "redirect, CA for localhost only: exit $rc, redirects $r0 -> $r1, $out"
 kill "$rpid" 2> /dev/null
 wait "$rpid" 2> /dev/null
+# a 308 to plain http:// (the server itself, behind the TLS front): never followed
+python3 "$HERE/redirector.py" --listen "127.0.0.1:$rport" --cert "$ANKI_SYNC_DIR/certs/good.pem" --key "$ANKI_SYNC_DIR/certs/good.key" \
+    --to "http://127.0.0.1:$ANKI_SYNC_PORT/" --log "$W/redirect.log" > "$W/redirector.out" 2>&1 < /dev/null &
+rpid=$!
+for _ in $(seq 1 100); do python3 -c "import socket,sys; s=socket.socket(); sys.exit(s.connect_ex(('127.0.0.1',$rport)))" 2>/dev/null && break; sleep 0.1; done
+r0=$(grep -c '^308' "$W/redirect.log" 2>/dev/null)
+redir --ca "$ANKI_SYNC_CA" --ca-host localhost
+r1=$(grep -c '^308' "$W/redirect.log" 2>/dev/null)
+[ $rc -ne 0 ] && [ "$r1" -gt "$r0" ] && [ "$(field "$out" new_endpoint)" = "" ] &&
+    ok "a 308 to http:// is not followed: the sync fails (exit $rc) and reports no new endpoint" || bad "redirect to http://: exit $rc, redirects $r0 -> $r1, $out"
+kill "$rpid" 2> /dev/null
+wait "$rpid" 2> /dev/null
 dev counts
 [ "$(field "$out" rc)" = 0 ] && ok "  ... and the device's collection is still usable" || bad "after the redirects: $out"
 
@@ -567,5 +596,5 @@ echo "  (server log lines with the host key, the server's own logging: $(grep -c
 bash "$S" log "$NAME" > "$W/front.log"
 if grep -qF -- "$hkey" "$W/front.log" || grep -qF -- "$ANKI_SYNC_PASS" "$W/front.log"; then bad "the TLS front's log has a secret"; else ok "the TLS front's request log: no password, no host key ($(wc -l < "$W/front.log") lines)"; fi
 
-echo "host_correctness: $pass passed, $fail failed"
+echo "host_correctness: $pass passed, $fail failed$( [ $skip -gt 0 ] && echo ", $skip skipped")"
 [ "$fail" -eq 0 ]

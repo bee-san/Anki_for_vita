@@ -2,7 +2,7 @@
 
 Anki for Vita's user interface: four pages on libvita2d (`src/app/`), the questions a sync asks, the
 worker thread that runs the engine, and how all of it is tested on the host. The engine itself
-(`src/core/engine.h`, the contract) is bee-san/Anki_for_vita#1's other branches. Nothing here has run
+(`src/core/engine.h`, the contract, on feat/engine) is bee-san/Anki_for_vita#1's other branches. Nothing here has run
 on a console yet: hardware is paused, and Vita3K is not evidence (AGENTS.md).
 
 ## The pages
@@ -139,14 +139,23 @@ Not verified (no console): the PVF font's widths (the tests use stub metrics), t
 and options on firmware, `sceShellUtilLock` from a normal unsafe application, the frame rate, and
 every console figure above marked as an estimate.
 
-## What the engine must provide
+## The engine
 
-- `src/core/engine.h` as on exp/engine-c `b3143b1`: `afv_engine_start` (given the Vita's root,
-  `"vita"`, the app's log and, from the engine's Vita port, its `AfvNet` and `AfvSyncFs`),
-  `afv_sync_account_load`, `afv_sync_sign_out`, `afv_sync_sign_in`, `afv_sync_run`,
-  `afv_sync_arena_bytes`, `afv_sync_stats`; the stages `AFV_SYNC_STAGE_*`, with bytes for a full
-  download or upload; a one- or two-sentence `message`, the server's own as given.
-- Its worker stack's need (to set `AFV_JOB_STACK`) and its heap's (`AFV_HEAP_BYTES`).
-- Sign out removes the account and every copy of it: `src/app/account.c` does (account.json, its
-  `.tmp`, its `.bak` and any other `account.json*`) and is tested at every step; an engine can keep
-  its account there.
+The pages call `src/core/engine.h` (feat/engine's, self-contained: `arena.h` and `fs.h`):
+`afv_engine_start` with the platform (`src/app/main.c`: the Vita's root, `src/vita/fs.c`'s files, the
+app's log, the clock in seconds UTC; `net_start`, which starts SceNet before the first network call,
+comes with the engine's Vita port), then `afv_sync_account_load` (with `extra_roots`, which the
+Account page shows), `afv_sync_sign_out`, `afv_sync_sign_in`, `afv_sync_run`, `afv_sync_arena_bytes`.
+The stages are `AFV_SYNC_STAGE_*`, with bytes for a full download or upload; a result's `message` is
+one or two sentences, the server's own as given.
+
+Until the Vita build links the engine, its engine is `src/app/engine_none.c`: no network; the account
+is `src/app/account.c`'s file (an earlier build's reads, and Sign out removes it); a sign-in or a sync
+says that this build cannot. The host tests' fake engine (`host/tests/fake_engine.c`) keeps its account
+there too. What the engine's link still needs:
+
+- its worker stack's need (`AFV_JOB_STACK`) and its heap's (`AFV_HEAP_BYTES`: engine.h's
+  `AFV_BRIDGE_HEAP_ESTIMATE`, 8 MiB [host-measured by the bridge], beside the 12 MiB arena);
+- `net_start` (SceNet and SceNetCtl initialised once, before the first network call);
+- `src/vita/fs.h` renamed (its `#include "fs.h"` finds itself, not `src/core/fs.h`; the builds here
+  include `src/core/fs.h` ahead of it).

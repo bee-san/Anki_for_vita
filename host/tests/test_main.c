@@ -46,9 +46,10 @@ static void the_loop_runs_until_cancel(void)
     TEST_CHECK(afv_test_sdk.exited == 1 && afv_test_sdk.exit_status == 0);
     TEST_CHECK(afv_test_sdk.vita2d_inits == 1 && afv_test_sdk.vita2d_finis == 1 && afv_test_sdk.fonts_freed == 1);
     TEST_CHECK(afv_test_sdk.rendering_waits >= 1);
-    /* the engine's platform: the Vita's root, its platform name, the app's log */
-    TEST_CHECK(afv_fake_started == 1 && !strcmp(afv_fake_platform.root, AFV_APP_ROOT) &&
-               !strcmp(afv_fake_platform.platform, "vita") && afv_fake_platform.log && !afv_fake_platform.allow_http);
+    /* the engine's platform: the Vita's root, its files, the app's log, the clock (seconds UTC) */
+    TEST_CHECK(afv_fake_started == 1 && !strcmp(afv_fake_platform.root, AFV_APP_ROOT) && afv_fake_platform.fs &&
+               afv_fake_platform.fs->open && afv_fake_platform.log && afv_fake_platform.unix_time);
+    TEST_CHECK(afv_fake_platform.unix_time(afv_fake_platform.ud) == afv_test_sdk.utc);
     /* newlib's heap: 16 MiB */
     TEST_CHECK(_newlib_heap_size_user == 16 * 1024 * 1024);
 }

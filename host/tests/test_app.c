@@ -60,7 +60,6 @@ static void start_app(void)
 {
     memset(&platform, 0, sizeof(platform));
     platform.root = AFV_APP_ROOT;
-    platform.platform = "host";
     TEST_ASSERT(afv_app_init(&platform) == 0);
     TEST_CHECK(afv_fake_started == 1 && !strcmp(afv_fake_platform.root, AFV_APP_ROOT));
 }
@@ -727,8 +726,8 @@ static void a_sync_with_no_changes_and_one_synced(void)
     nothing_held("a sync");
     TEST_CHECK_(strstr(footer(), "Synced with the server. Inbox: 3 added, 1 already there, 1 duplicate, 0 rejected.") != NULL,
                 "%s", footer());
-    TEST_CHECK(log_has("sync: mode=normal rc=0 outcome=1 added=3 present=1 duplicate=1 rejected=0 done=4, 812 KB down, "
-                       "0 KB up, 5 media up, 0 media down, 1234 notes, index keys 1200, arena peak"));
+    TEST_CHECK(log_has("sync: mode=normal rc=0 outcome=1 added=3 present=1 duplicate=1 rejected=0 done=4 pending=0, "
+                       "812 KB down, 0 KB up, 5 media up, 0 media down, 1234 notes, index keys 1200, arena peak"));
     {
         static const char *const words[] = {USER, AFV_FAKE_HKEY, "\xe7\x8c\xab", "cat_word", "n0.json", NULL};
         log_holds_none(words);

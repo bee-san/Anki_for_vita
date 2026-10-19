@@ -46,7 +46,7 @@ static void it_cannot_sync_and_says_so(void)
                strstr(r.message, "cannot sync"));
     TEST_CHECK(afv_sync_arena_bytes() == 4096);
     afv_sync_stats(&st);
-    TEST_CHECK(st.requests == 0 && st.arena_total == 0);
+    TEST_CHECK(st.arena_peak == 0 && st.arena_total == 0 && st.bridge_heap_peak == 0);
     /* the account: none, then one an earlier build wrote, then signed out */
     TEST_CHECK(afv_sync_account_load(&a) == 0 && !a.signed_in);
     TEST_ASSERT(afv_account_save("https://anki.example.net/", "learner", "0123456789abcdef", 5) == 0);

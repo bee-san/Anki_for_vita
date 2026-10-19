@@ -2,12 +2,15 @@
  * normal application: it runs with a game's budget, and a game closes before it starts. */
 #include <psp2/display.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/rtc.h>
 #include <string.h>
 #include <vita2d.h>
 
 #include "app.h"
 #include "applog.h"
+#include "fs.h"
 #include "paths.h"
+#include "../vita/fs.h" /* afv_vita_fs: feat/engine's sceIo files */
 
 /* newlib's heap, taken whole at the start: libvita2d's structures, the system font's library and the
  * keyboard's. The app's own code does not malloc, and the engine works in its own block (src/app/job.h).
@@ -23,15 +26,28 @@ static void engine_log(void *ud, const char *line)
     afv_log("engine: %s", line);
 }
 
+/* Seconds UTC from the Vita's clock, <= 0 when it cannot be read. */
+static int64_t unix_time(void *ud)
+{
+    SceRtcTick tick;
+    (void)ud;
+    if (sceRtcGetCurrentTick(&tick) < 0 || tick.tick <= 62135596800000000ull)
+        return 0;
+    return (int64_t)((tick.tick - 62135596800000000ull) / 1000000u);
+}
+
 int main(void)
 {
+    static AfvFs fs;
     AfvPlatform p;
     memset(&p, 0, sizeof(p));
+    afv_vita_fs(&fs); /* src/vita/fs.c: the engine's files over sceIo */
     p.root = AFV_APP_ROOT;
-    p.platform = "vita";
+    p.fs = &fs;
     p.log = engine_log;
-    /* p.net and p.fs (SceNet and sceIo for the engine) come with the engine's Vita port; the engine of
-     * this build (src/app/engine_none.c) needs neither. */
+    p.unix_time = unix_time;
+    /* p.net_start (SceNet started before the first network call: src/vita/net.c) comes with the
+     * engine's Vita port; src/app/engine_none.c, this build's engine without it, needs none. */
     if (afv_app_init(&p) < 0) {
         sceKernelExitProcess(1);
         return 1;

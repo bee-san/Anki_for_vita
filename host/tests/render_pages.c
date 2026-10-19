@@ -90,7 +90,6 @@ int main(int argc, char **argv)
     afv_fake_reset();
     memset(&p, 0, sizeof(p));
     p.root = AFV_APP_ROOT;
-    p.platform = "host";
     if (afv_app_init(&p) < 0)
         return 1;
     frame();

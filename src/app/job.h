@@ -25,9 +25,8 @@
 #ifndef AFV_JOB_STACK
 #define AFV_JOB_STACK (256u * 1024u)
 #endif
-/* A password's room, its NUL included (AnkiWeb's limits are not known here; the keyboard takes at
- * most this many characters less one in UTF-8 bytes). */
-#define AFV_PASSWORD_MAX 128
+/* A password's room, its NUL included: engine.h's AFV_PASSWORD_MAX (the keyboard takes at most this
+ * many characters less one, in UTF-8 bytes). */
 
 enum { AFV_JOB_NONE, AFV_JOB_SIGN_IN, AFV_JOB_SYNC, AFV_JOB_COUNT };
 

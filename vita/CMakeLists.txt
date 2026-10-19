@@ -31,9 +31,13 @@ set(AFV_APP_VERSION "0.1.0") # src/core/engine.h AFV_APP_VERSION; the VPK's APP_
 set(AFV_APP_VER "00.10")
 
 file(GLOB AFV_APP_SRC ${AFV_ROOT}/src/app/*.c)
-add_executable(AnkiForVita ${AFV_APP_SRC} ${AFV_ROOT}/src/core/arena.c)
+# src/vita/fs.c: the engine's files over sceIo (feat/engine), given to the engine by src/app/main.c. Its
+# #include "fs.h" finds its own src/vita/fs.h first (the same name as src/core/fs.h's): src/core/fs.h is
+# included ahead of it.
+add_executable(AnkiForVita ${AFV_APP_SRC} ${AFV_ROOT}/src/core/arena.c ${AFV_ROOT}/src/vita/fs.c)
+set_source_files_properties(${AFV_ROOT}/src/vita/fs.c PROPERTIES COMPILE_OPTIONS "-include;${AFV_ROOT}/src/core/fs.h")
 target_include_directories(AnkiForVita PRIVATE ${AFV_ROOT}/src/app ${AFV_ROOT}/src/core ${AFV_ROOT}/third_party/jsmn
-  ${AFV_ROOT}/third_party/bearssl/inc ${AFV_VITA_DEPS}/include)
+  ${AFV_VITA_DEPS}/include)
 target_link_directories(AnkiForVita PRIVATE ${AFV_VITA_DEPS}/lib)
 target_compile_options(AnkiForVita PRIVATE -O2 -Wall -Wextra -Werror -ffunction-sections -fdata-sections)
 target_link_options(AnkiForVita PRIVATE -Wl,-q,--gc-sections)

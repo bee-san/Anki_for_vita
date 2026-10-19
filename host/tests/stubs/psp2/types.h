@@ -9,6 +9,7 @@ typedef int SceUID;
 typedef unsigned int SceSize;
 typedef unsigned int SceUInt;
 typedef unsigned int SceUInt32;
+typedef int SceSSize;
 typedef int64_t SceOff;
 typedef int (*SceKernelThreadEntry)(SceSize args, void *argp);
 #endif

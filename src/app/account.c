@@ -271,9 +271,20 @@ done:
     return rc;
 }
 
+/* AFV_EXTRA_ROOTS is there and not empty (src/core/engine.c's rule): the Account page says so. */
+static int extra_roots_present(void)
+{
+    SceIoStat st;
+    memset(&st, 0, sizeof(st));
+    return sceIoGetstat(AFV_APP_EXTRA_ROOTS, &st) >= 0 && SCE_S_ISREG(st.st_mode) && st.st_size > 0;
+}
+
 int afv_account_load(AfvSyncAccount *a)
 {
-    return load(a, NULL);
+    int rc = load(a, NULL);
+    if (rc == 0)
+        a->extra_roots = extra_roots_present();
+    return rc;
 }
 
 int afv_account_key(AfvSyncAccount *a, char hkey[AFV_ACCOUNT_HKEY_MAX])

@@ -23,7 +23,7 @@ enable_testing()
 
 set(AFV_STUBS ${AFV_ROOT}/host/tests/stubs)
 set(AFV_INCLUDES ${AFV_STUBS} ${AFV_ROOT}/host/tests ${AFV_ROOT}/src/app ${AFV_ROOT}/src/core
-  ${AFV_ROOT}/third_party/jsmn ${AFV_ROOT}/third_party/bearssl/inc ${AFV_ROOT}/third_party/acutest/include)
+  ${AFV_ROOT}/third_party/jsmn ${AFV_ROOT}/third_party/acutest/include)
 
 # The scripted SDK: the memory card (sdk_io.c) and the rest (sdk.c).
 add_library(afv_test_sdk STATIC ${AFV_STUBS}/sdk_io.c ${AFV_STUBS}/sdk.c)
@@ -64,7 +64,10 @@ add_test(NAME app_http COMMAND afv-app-http-tests an_http_address_with_the_test_
 
 # The Vita entry (src/app/main.c) itself, its loop driven by the scripted controls.
 add_executable(afv-main-tests ${AFV_ROOT}/host/tests/test_main.c ${AFV_ROOT}/src/app/main.c ${AFV_ROOT}/src/app/app.c
-  ${AFV_ROOT}/host/tests/fake_engine.c)
+  ${AFV_ROOT}/host/tests/fake_engine.c ${AFV_ROOT}/src/vita/fs.c)
+# src/vita/fs.c's #include "fs.h" finds its own src/vita/fs.h first (the same name as src/core/fs.h's):
+# src/core/fs.h is included ahead of it.
+set_source_files_properties(${AFV_ROOT}/src/vita/fs.c PROPERTIES COMPILE_OPTIONS "-include;${AFV_ROOT}/src/core/fs.h")
 set_source_files_properties(${AFV_ROOT}/src/app/main.c PROPERTIES COMPILE_DEFINITIONS main=afv_vita_main)
 target_link_libraries(afv-main-tests afv_app_common)
 add_test(NAME main COMMAND afv-main-tests)

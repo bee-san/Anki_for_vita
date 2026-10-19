@@ -174,12 +174,10 @@ static void utc_words(int64_t utc, char *out, size_t cap)
 
 static void refresh_account(void)
 {
-    SceIoStat st;
     account_rc = afv_sync_account_load(&account);
     if (account_rc < 0)
         memset(&account, 0, sizeof(account));
-    memset(&st, 0, sizeof(st));
-    extra_roots = sceIoGetstat(AFV_APP_EXTRA_ROOTS, &st) >= 0 && SCE_S_ISREG(st.st_mode) && st.st_size > 0;
+    extra_roots = account.extra_roots; /* the engine's: AFV_EXTRA_ROOTS in use */
 }
 
 static void host_of(const char *endpoint, char *out, size_t cap)
@@ -550,10 +548,10 @@ static void sync_done(const AfvJobResult *r)
     static const char *const modes[] = {"normal", "download", "upload"};
     size_words(r->bytes_down, down, sizeof(down));
     size_words(r->bytes_up, up, sizeof(up));
-    afv_log("sync: mode=%s rc=%d outcome=%d added=%d present=%d duplicate=%d rejected=%d done=%d, %s down, %s up, "
-            "%d media up, %d media down, %lld notes, index keys %d, arena peak %u of %u B",
+    afv_log("sync: mode=%s rc=%d outcome=%d added=%d present=%d duplicate=%d rejected=%d done=%d pending=%d, %s down, "
+            "%s up, %d media up, %d media down, %lld notes, index keys %d, arena peak %u of %u B",
             r->mode >= 0 && r->mode <= 2 ? modes[r->mode] : "?", r->rc, s->outcome, s->notes_added, s->notes_present,
-            s->notes_duplicate, s->notes_rejected, s->notes_done, down, up, s->media_up, s->media_down,
+            s->notes_duplicate, s->notes_rejected, s->notes_done, s->notes_pending, down, up, s->media_up, s->media_down,
             (long long)s->notes, s->index_keys, (unsigned)r->arena_peak, (unsigned)r->arena_size);
     refresh_account();
     pending = afv_inbox_pending();

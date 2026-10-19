@@ -191,6 +191,17 @@ static void put(const char *p, const char *s)
     fclose(f);
 }
 
+static AfvFs base_fs;
+
+/* a file system that cannot remove a .old (another program holds it open) */
+static int remove_but_old(void *ud, const char *path)
+{
+    size_t n = strlen(path);
+    if (n > 4 && !strcmp(path + n - 4, ".old"))
+        return AFV_E_SYNC_LOCAL;
+    return base_fs.remove(ud, path);
+}
+
 static void test_old_rule(void)
 {
     AfvFs fs;
@@ -229,6 +240,16 @@ static void test_old_rule(void)
     put(q, "junk");
     CHECK(afv_fs_replace(&fs, p, "four", 4) == 0 && !exists(q));
     CHECK(afv_fs_read(&fs, &a, p, 3, 0, &data, &len) == AFV_E_TOO_LARGE);
+    /* step 4's removal of the .old fails: the write still stands, the .old stays for the next one */
+    {
+        AfvFs ff = fs;
+        base_fs = fs;
+        ff.remove = remove_but_old;
+        snprintf(q, sizeof(q), "%s.old", p);
+        CHECK(afv_fs_replace(&ff, p, "five", 4) == 0 && exists(q));
+        CHECK(afv_fs_read(&fs, &a, p, 100, 0, &data, &len) == 0 && len == 4 && !memcmp(data, "five", 4));
+        CHECK(afv_fs_replace(&fs, p, "six", 3) == 0 && !exists(q));
+    }
     /* remove_all takes every copy */
     snprintf(q, sizeof(q), "%s.old", p);
     put(q, "old");

@@ -18,7 +18,8 @@ without the bridge's header.
 | `afv_engine_start(&platform)` | Once. The platform is ROOT, its file calls (`AfvFs`: `afv_fs_posix`, `afv_vita_fs`), the log, the clock and the network start (`afv_vita_net_start`). Writes `interface.json`. |
 | `afv_sync_account_load` | The account as the Account screen shows it (never the host key), and whether the extra-roots pin holds. |
 | `afv_sync_sign_in`, `afv_sync_sign_in_trusting` | The password goes to `/sync/hostKey` once and is wiped. Only the endpoint, the user name and the host key are kept, in `private/account.json`, plus the extra-roots pin (below). |
-| `afv_sync_sign_out` | Removes `account.json` and its `.tmp` and `.old` copies. The collection stays. |
+| `afv_sync_sign_out` | Removes `account.json` and every other `account.json*` copy in `private/`. The collection stays. |
+| `afv_account_read`, `afv_account_write`, `afv_account_remove`, `afv_endpoint_host` (`account.h`) | The account file's one reader and writer (bridge-free, so the app's engine stand-in uses them too). The read is strict and bounded; writes follow the `.old` rule; the host name is the one the pin matches. |
 | `afv_sync_extra_roots_info`, `afv_sync_trust` | The extra-roots file for the Account screen; the pin on or off. |
 | `afv_sync_run(arena, mode, ui, &result)` | One sync: `AFV_SYNC_NORMAL`, or after the user's choice `AFV_SYNC_FULL_DOWNLOAD` or `AFV_SYNC_FULL_UPLOAD`. The arena holds at least `afv_sync_arena_bytes()`. `ui` reports stages and can stop the sync (`AFV_E_CANCELLED`). |
 | `afv_sync_stats` | The last run's peaks: the arena's, the bridge's heap and SQLite's. |

@@ -487,13 +487,12 @@ static void the_extra_roots_not_trusted_or_cancelled(void)
     ok.save = 1;
     boot();
     afv_fake_roots_file(4);
-    afv_fake_roots.certs = 3;
     afv_fake_script(&ok);
     afv_test_ime_reply(ENTER_IME, OWN, 0);
     press(CROSS);
     press(SCE_CTRL_RIGHT);
     press(CROSS);
-    TEST_CHECK(shown("For anki.example.net only: private/extra_roots.pem (its first of 3)"));
+    TEST_CHECK(shown("For anki.example.net only: private/extra_roots.pem"));
     press(SCE_CTRL_RIGHT);
     TEST_CHECK(focused_button("Cancel"));
     press(CROSS);
@@ -510,6 +509,50 @@ static void the_extra_roots_not_trusted_or_cancelled(void)
     wait_idle();
     TEST_CHECK(afv_fake_ncalls == 1 && afv_fake_calls[0].trust[0] == '\0' && !afv_fake_pin[0]);
     TEST_CHECK(shown("Not trusted for anki.example.net (\xE2\x96\xB3): private/extra_roots.pem"));
+    password_wiped();
+}
+
+/* audit-afv-deep F5: a file of several certificates is never trusted (the bridge would trust every one,
+ * the question can show one): the sign-in's question says why and offers no "Trust it"; the card and
+ * the triangle say so too, and a pin can still be turned off. */
+static void a_file_of_several_certificates_is_refused(void)
+{
+    AfvFakeStep ok = {0};
+    ok.save = 1;
+    boot();
+    afv_fake_roots_file(5);
+    afv_fake_roots.certs = 3;
+    afv_fake_script(&ok);
+    afv_test_ime_reply(ENTER_IME, OWN, 0);
+    afv_test_ime_reply(ENTER_IME, USER, 0);
+    afv_test_ime_reply(ENTER_IME, PASSWORD, 0);
+    press(CROSS);
+    press(SCE_CTRL_RIGHT);
+    press(CROSS);
+    TEST_CHECK(shown("This certificate file cannot be trusted") && shown("holds 3 certificates."));
+    TEST_CHECK(!text_exactly("Trust it") && focused_button("Sign in without it"));
+    layout_holds("the refusal of a file of several certificates");
+    press(CROSS);
+    wait_idle();
+    TEST_CHECK(afv_fake_ncalls == 1 && afv_fake_calls[0].trust[0] == '\0' && !afv_fake_pin[0]);
+    TEST_CHECK(shown("private/extra_roots.pem holds 3 certificates: only a file of one") &&
+               text_with("private/extra_roots.pem holds 3")->color == AFV_OFF);
+    press(SCE_CTRL_TRIANGLE);
+    TEST_CHECK(shown("This certificate file cannot be trusted") && !text_exactly("Trust it") && focused_button("OK"));
+    press(CROSS);
+    TEST_CHECK(afv_fake_trust_calls == 0);
+    /* a pin made before (an earlier file of one), now a file of two: only "Stop trusting it" */
+    afv_fake_roots_file(6);
+    snprintf(afv_fake_pin, sizeof(afv_fake_pin), "%s", afv_fake_roots.file_sha256);
+    afv_fake_roots_file(7);
+    afv_fake_roots.certs = 2;
+    press(SCE_CTRL_START);
+    press(SCE_CTRL_TRIANGLE);
+    TEST_CHECK(shown("holds 2 certificates.") && !text_exactly("Trust it") && focused_button("Cancel"));
+    press(SCE_CTRL_LEFT);
+    TEST_CHECK(focused_button("Stop trusting it"));
+    press(CROSS);
+    TEST_CHECK(afv_fake_trust_calls == 1 && !afv_fake_trusted[0] && !afv_fake_pin[0]);
     password_wiped();
 }
 
@@ -1242,6 +1285,7 @@ static void every_error_is_said(void)
         {AFV_E_SYNC_LOCAL, NULL, "is the memory card full?"},
         {AFV_E_OOM, NULL, "Not enough memory."},
         {AFV_E_NO_ENGINE, NULL, "This build has no sync engine yet."},
+        {AFV_E_BUSY, NULL, "Another sync or sign-in is running: try again when it ends."},
         {-999, NULL, "It failed (see private/log.txt)."},
     };
     boot_signed_in("");
@@ -1603,6 +1647,7 @@ TEST_LIST = {
     {"the_extra_roots_trusted_at_a_sign_in", the_extra_roots_trusted_at_a_sign_in},
     {"the_extra_roots_not_trusted_or_cancelled", the_extra_roots_not_trusted_or_cancelled},
     {"no_trust_question_for_ankiweb", no_trust_question_for_ankiweb},
+    {"a_file_of_several_certificates_is_refused", a_file_of_several_certificates_is_refused},
     {"the_pin_on_the_account_page", the_pin_on_the_account_page},
     {"an_unreadable_extra_roots_file", an_unreadable_extra_roots_file},
     {"no_engine_call_while_a_sync_runs", no_engine_call_while_a_sync_runs},

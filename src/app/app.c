@@ -403,6 +403,7 @@ static const char *rc_words(int rc)
     case AFV_E_OOM: return "Not enough memory.";
     case AFV_E_CANCELLED: return "Stopped. Nothing was lost: the next sync goes on from here.";
     case AFV_E_NO_ENGINE: return "This build has no sync engine yet.";
+    case AFV_E_BUSY: return "Another sync or sign-in is running: try again when it ends.";
     default: return "It failed (see private/log.txt).";
     }
 }
@@ -487,22 +488,37 @@ static void ask_upload(void)
  * pairs, two lines of 16: what the user compares), and what trusting it means. */
 static void roots_words(const char *host, char *out, size_t cap)
 {
-    char certs[48] = "", subject[80];
+    char subject[80];
     size_t n = strlen(roots.fingerprint);
-    if (roots.certs > 1)
-        snprintf(certs, sizeof(certs), " (its first of %d)", roots.certs);
     if (strlen(roots.subject) > 66)
         snprintf(subject, sizeof(subject), "%.63s...", roots.subject);
     else
         snprintf(subject, sizeof(subject), "%s", roots.subject);
-    snprintf(out, cap, "For %s only: private/extra_roots.pem%s\n%s\nSHA-256 %.*s\n%s\n"
+    snprintf(out, cap, "For %s only: private/extra_roots.pem\n%s\nSHA-256 %.*s\n%s\n"
              "Any app can write that file: trust it only if it is your server's CA.",
-             host, certs, subject, (int)(n > 47 ? 47 : n), roots.fingerprint, n > 48 ? roots.fingerprint + 48 : "");
+             host, subject, (int)(n > 47 ? 47 : n), roots.fingerprint, n > 48 ? roots.fingerprint + 48 : "");
+}
+
+/* A file of several certificates is never trusted (audit-afv-deep F5: the bridge would trust every one
+ * of them, and the question can show one): the question says why and offers no "Trust it". */
+static void several_words(const char *host, char *out, size_t cap)
+{
+    snprintf(out, cap, "private/extra_roots.pem holds %d certificates. Anki for Vita trusts a file that holds one "
+             "only: your server's own CA. Leave only that one in the file, then sign in to %s again.", roots.certs,
+             host);
 }
 
 /* At a sign-in to one's own server with the file there: trust it for that server, or not. */
 static void ask_trust(const char *host)
 {
+    if (roots.certs > 1) {
+        ask(Q_TRUST, "This certificate file cannot be trusted", 0);
+        several_words(host, q.text, sizeof(q.text));
+        asked_sha[0] = '\0';
+        option(A_NO_TRUST, "Sign in without it");
+        option(A_CANCEL, "Cancel");
+        return;
+    }
     ask(Q_TRUST, "Trust this certificate authority?", 1); /* "Don't trust it" first: trusting is a choice */
     q.small = 1;
     roots_words(host, q.text, sizeof(q.text));
@@ -526,6 +542,12 @@ static void ask_roots(void)
                  "app (Mozilla's). private/extra_roots.pem stays on the memory card.", host);
         option(A_UNTRUST, "Stop trusting it");
         option(A_CANCEL, "Cancel");
+    } else if (roots.certs > 1) {
+        ask(Q_ROOTS, "This certificate file cannot be trusted", account.extra_roots ? 1 : 0);
+        several_words(host, q.text, sizeof(q.text));
+        if (account.extra_roots)
+            option(A_UNTRUST, "Stop trusting it");
+        option(A_CANCEL, account.extra_roots ? "Cancel" : "OK");
     } else if (account.extra_roots && roots.present) {
         ask(Q_ROOTS, "The certificate file has changed: trust it?", 2);
         q.small = 1;
@@ -1093,6 +1115,11 @@ static void draw_roots(int y)
                                     "stop trusting it (\xE2\x96\xB3).");
         if (roots.present)
             roots_lines(y + 80);
+    } else if (roots.present && roots.certs > 1 && account.signed_in && !ankiweb(account.endpoint)) {
+        afv_card(y, ROOTS_H + 24, 0);
+        snprintf(line, sizeof(line), "private/extra_roots.pem holds %d certificates: only a file of one can be trusted "
+                 "(\xE2\x96\xB3).", roots.certs);
+        afv_wrapped(CARD_X, y + 30, CARD_TEXT_W, AFV_OFF, 22, 24, 2, line);
     } else if (roots.present && account.signed_in && !ankiweb(account.endpoint)) {
         afv_card(y, ROOTS_FULL_H, 0);
         snprintf(line, sizeof(line), "Not trusted for %s (\xE2\x96\xB3): private/extra_roots.pem", host);

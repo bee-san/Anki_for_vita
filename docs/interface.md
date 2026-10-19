@@ -288,10 +288,13 @@ A client asks once, and again whenever it wants other fields:
 - `reading` (optional): a second field paired with `key`.
 
 After every sync that leaves the collection in step with the server, the app writes
-`index/<client>.idx`. For each note of those note types it holds:
+`index/<client>.idx`. Each note of those note types gives it one key:
 
-- the `key` field's text, normalised;
-- when `reading` is given and the note's reading is not empty, the pair (key, reading).
+- when `reading` is given and the note's reading is not empty, the pair (key, reading), normalised;
+- otherwise the `key` field's text, normalised.
+
+So a client looks a word up with its reading: a form looked up alone does not find the notes that
+have one.
 
 The binary format and the normalisation are specified exactly in `docs/duplicate-index.md`, with a
 reference implementation in Python, so that a client's reader can be written and tested on its own.

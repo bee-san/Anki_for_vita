@@ -518,6 +518,30 @@ def scenario_redownload(srv, v, desk):
     check(all(c == 1 for c in guid_counts(d).values()), "redownload: no GUID twice")
 
 
+def scenario_upload(srv, v, desk):
+    """A chosen full upload: the inbox goes into the Vita's collection first, and the upload sends it."""
+    v.inbox("rubi", "u01", {"notetype": {"name": "Basic"}, "fields": {"Front": "冬", "Back": "ふゆ"}})
+    v.inbox("rubi", "u02", {"notetype": {"name": "Basic"}, "fields": {"Front": "雪", "Back": "ゆき"}})
+    srv.ref(desk, "force-full")
+    srv.ref(desk, "add-basic", "霜", "しも")
+    srv.ref(desk, "sync", "--full", "upload")
+    r = v.sync()
+    check(r["exit"] == 3 and r["upload_ok"] == 1, "upload: FULL_REQUIRED, upload allowed (%s)" % r)
+    check(v.result("rubi", "u01") is None, "upload: the inbox waits while a full sync is required")
+    r = v.sync("--upload")
+    check(r["exit"] == 0 and r["added"] == 2, "upload: the inbox taken, then the upload (%s)" % r)
+    for nid in ("u01", "u02"):
+        res = v.result("rubi", nid) or {}
+        check(res.get("status") == "added" and res.get("synced") is True and not v.has_inbox("rubi", nid + ".json"),
+              "upload: %s added, synced, its inbox file removed" % nid)
+    out = srv.ref(desk, "sync", ok=(0, 3))
+    if '"required"' in out and '"required": 0' not in out and '"required": 1' not in out:
+        srv.ref(desk, "sync", "--full", "download")
+    d = json.loads(srv.ref(desk, "dump"))
+    check(len(notes_by(d, "Front", "冬")) == 1 and len(notes_by(d, "Front", "雪")) == 1, "upload: the desktop has u01 and u02 once")
+    check(all(c == 1 for c in guid_counts(d).values()), "upload: no GUID twice")
+
+
 def converged(srv, v, desk, ids, fronts, what):
     srv.ref(desk, "sync")
     d = json.loads(srv.ref(desk, "dump"))
@@ -610,6 +634,7 @@ def main():
         scenario_accounts(srv, work)
         v, desk = scenario_main(srv, work)
         scenario_redownload(srv, v, desk)
+        scenario_upload(srv, v, desk)
         scenario_interrupted(srv, v, desk)
         scenario_sigkill(srv, v, desk, random.Random(seed))
         check_index(srv, v, "after every scenario", [("猫", "ねこ", "pair"), ("馬", "うま", "none")])

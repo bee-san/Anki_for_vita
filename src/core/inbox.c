@@ -211,6 +211,29 @@ out:
     return *why ? 1 : 0;
 }
 
+/* The file's nesting is at most AFV_JP_DEPTH (checked before "v", for every version). */
+static int depth_ok(const char *s, size_t n)
+{
+    int depth = 0, in_str = 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (in_str) {
+            if (c == '\\')
+                i++;
+            else if (c == '"')
+                in_str = 0;
+        } else if (c == '"') {
+            in_str = 1;
+        } else if (c == '[' || c == '{') {
+            if (++depth > AFV_JP_DEPTH)
+                return 0;
+        } else if (c == ']' || c == '}') {
+            depth--;
+        }
+    }
+    return 1;
+}
+
 /* The file's top-level "v", read before anything else (a later version may look different): 0
  * when there is none or the file is not a JSON object. */
 static int64_t top_v(const char *json, size_t n, char *str, size_t cap)
@@ -241,8 +264,8 @@ static int parse(AfvArena *a, Note *nt, const char *json, size_t n)
     int v = 0, seen_id = 0, seen_created = 0, rc = 0, n_tags = 0, seen_dup = 0;
     if (!str)
         return AFV_E_OOM;
-    if (afv_utf8_valid(json, n) && top_v(json, n, str, n + 64) >= 2) {
-        nt->unknown_v = 1;
+    if (afv_utf8_valid(json, n) && depth_ok(json, n) && top_v(json, n, str, n + 64) >= 2) {
+        nt->unknown_v = 1; /* (size, UTF-8 and depth checked first, for every version) */
         return 0;
     }
     {
@@ -604,7 +627,16 @@ typedef struct {
  * distinct names, and at least one of "tmpls". 0; AFV_E_PARSE or AFV_E_TOO_LARGE (each rejects the
  * note); AFV_E_OOM. rslib then gives it a free id if its own is taken, and marks it for the sync
  * (usn -1, mod now: docs/engine.md). */
-static int check_definition(AfvArena *a, const char *json, size_t n, const char **why)
+static int ascii_casecmp(const char *x, const char *y)
+{
+    for (;; x++, y++) {
+        int a = *x >= 'A' && *x <= 'Z' ? *x + 32 : *x, b = *y >= 'A' && *y <= 'Z' ? *y + 32 : *y;
+        if (a != b || !a)
+            return a - b;
+    }
+}
+
+static int check_definition(AfvArena *a, const char *json, size_t n, const Note *nt, const char **why)
 {
     size_t mark = afv_arena_mark(a);
     char *str = (char *)afv_arena_alloc(a, n + 64);
@@ -631,7 +663,17 @@ static int check_definition(AfvArena *a, const char *json, size_t n, const char 
         if (afv_jp_str_is(&p, "name")) {
             if (afv_jp_next(&p) != AFV_JP_STR || !p.str_len || has_nul(&p))
                 goto out;
+            if (nt->nt_name && strcmp(p.str, nt->nt_name)) {
+                *why = "the note type definition's name is not the note's note type name";
+                goto out;
+            }
             has_name = 1;
+        } else if (afv_jp_str_is(&p, "id") && nt->nt_id) {
+            int64_t id = 0;
+            if (afv_jp_next(&p) != AFV_JP_NUM || afv_jp_int(&p, &id) || id != nt->nt_id) {
+                *why = "the note type definition's id is not the note's note type id";
+                goto out;
+            }
         } else if (afv_jp_str_is(&p, "type")) {
             int64_t type = -1;
             if (afv_jp_next(&p) != AFV_JP_NUM || afv_jp_int(&p, &type) || type != 0) {
@@ -667,8 +709,10 @@ static int check_definition(AfvArena *a, const char *json, size_t n, const char 
                 if (!names[n_f])
                     goto out;
                 for (int i = 0; i < n_f; i++)
-                    if (!strcmp(names[i], names[n_f]))
+                    if (!ascii_casecmp(names[i], names[n_f])) {
+                        *why = "the note type definition has two fields of one name (letter case aside)";
                         goto out;
+                    }
                 n_f++;
             }
             if (more < 0)
@@ -728,7 +772,7 @@ static int resolve_notetype(Batch *b, Note *nt)
         if ((rc = path(p, sizeof(p), "%s/inbox/%s/notetypes/%s", b->env->root, nt->client, nt->definition)) == 0) {
             rc = afv_fs_read(b->env->fs, b->a, p, AFV_INBOX_NOTETYPE_MAX, 0, &json, &len);
             if (rc == 0) {
-                if (!(rc = check_definition(b->a, json, len, &nt->nt_why)))
+                if (!(rc = check_definition(b->a, json, len, nt, &nt->nt_why)))
                     rc = st->notetype_add(st->ud, json, len, out);
                 if (rc == 0)
                     say(b->env, "inbox: a client's note type definition added as a new note type");
@@ -1110,7 +1154,16 @@ static int process(Batch *b)
         sn.guid = nt->guid;
         sn.tags = nt->tags;
         sn.created = nt->created;
-        if ((rc = st->add_note(st->ud, &sn, &nt->nid, &existed)))
+        if ((rc = st->add_note(st->ud, &sn, &nt->nid, &existed)) == AFV_E_PARSE) {
+            /* Anki refused this note (its deck is a filtered deck, or a name Anki does not take):
+             * the note's rejection, never the sync's (docs/interface.md) */
+            nt->status = S_REJECTED;
+            nt->message = "Anki refused the note: its deck is a filtered deck, or a name in it is one Anki does not take";
+            nt->nid = 0;
+            rc = 0;
+            continue;
+        }
+        if (rc)
             break;
         /* added before but never synced, or added by a run that stopped before its record: still
          * "added" (docs/interface.md) */
@@ -1320,7 +1373,7 @@ static int final_note(void *ctx, const char *name, int is_dir)
             if (!path(p, sizeof(p), "%s/inbox/%s/%s", f->env->root, nt.client, name) &&
                 !afv_fs_read(f->env->fs, f->a, p, AFV_INBOX_JSON_MAX, 0, &json, &n) &&
                 (str = (char *)afv_arena_alloc(f->a, n + 64)) != NULL)
-                later = afv_utf8_valid(json, n) && top_v(json, n, str, n + 64) >= 2;
+                later = afv_utf8_valid(json, n) && depth_ok(json, n) && top_v(json, n, str, n + 64) >= 2;
             f->pending += !later;
             f->unknown += later;
         }

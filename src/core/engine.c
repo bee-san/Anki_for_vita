@@ -621,7 +621,7 @@ int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
     rsl_auth auth;
     rsl_sync_out out;
     Prog pr = {ui, AFV_SYNC_STAGE_SYNC};
-    int rc, rr = RSL_OK, synced = 0, opened = 0, pending = 0;
+    int rc, rr = RSL_OK, synced = 0, opened = 0, pending = 0, uploaded = 0;
     int64_t last_sync, col_mod = 0, col_usn = 0;
     memset(r, 0, sizeof(*r));
     r->index_keys = -1;
@@ -719,6 +719,17 @@ int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
             afv_snprintf(r->message, sizeof(r->message), "The server's collection is empty and the Vita's is not: only an upload is allowed.");
         } else {
             int upload = mode == AFV_SYNC_FULL_UPLOAD;
+            if (upload) {
+                /* docs/interface.md: a chosen full upload takes the inbox into the Vita's collection
+                 * first, and the upload sends it. upload_ok above is the server's answer for the
+                 * collection as it was before the inbox, so the inbox never makes an upload possible
+                 * that was not (an empty Vita over the server's collection stays refused). */
+                if (ui && ui->progress)
+                    ui->progress(ui->ud, AFV_SYNC_STAGE_INBOX, 0, 0);
+                if ((rc = afv_inbox_add(&env, a, &k)))
+                    goto done;
+                uploaded = 1;
+            }
             pr.stage = upload ? AFV_SYNC_STAGE_UPLOAD : AFV_SYNC_STAGE_DOWNLOAD;
             if ((rr = rsl_full_sync(ctx, &auth, upload, RSL_SYNC_MEDIA, on_progress, &pr)) != RSL_OK) {
                 rc = map_rc(rr);
@@ -737,13 +748,13 @@ int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
     }
     if (out.server_message[0]) /* the server's own note to the user, as given */
         afv_snprintf(r->message, sizeof(r->message), "%s", out.server_message);
-    /* 2. the inbox, into the collection the server has just given: GUIDs and duplicate_check are
+    /* 2. the inbox, into the collection the server has just given (or, for a chosen upload, above): GUIDs and duplicate_check are
      * checked against that fresh copy (docs/interface.md). Never before a sync succeeded: a new or
      * stale collection is never changed, so it is never offered as an upload over the server's
      * (rslib meta.rs: upload_ok = !local.empty || remote.empty). After a full download its notes
      * that the server did not have come back from the inbox, whose files stay until final. A second
      * normal sync sends what it changed (col.mod moved). */
-    if (synced) {
+    if (synced && !uploaded) { /* (a chosen upload took the inbox before it, and sent it) */
         int64_t mod1 = 0;
         if (ui && ui->progress)
             ui->progress(ui->ud, AFV_SYNC_STAGE_INBOX, 0, 0);

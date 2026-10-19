@@ -34,6 +34,9 @@ AnkiDroid's `Sync.kt` is the reference for the flow; no code is taken from it.
    - When the server needs a full sync, the outcome is `AFV_SYNC_FULL_REQUIRED`, with `upload_ok` and
      `download_ok`. The user chooses, and the next run is a full download or upload (`rsl_full_sync`); rslib
      refuses a direction it would not offer, such as an empty collection over the server's.
+   - A chosen full upload skips the normal sync. The engine still asks the server first, so `upload_ok`
+     describes the collection before the inbox. It then takes the inbox into the Vita's collection
+     (step 2), and the upload sends it (step 3). The inbox never makes an upload possible that was not.
    - A refused host key (`RSL_E_AUTH`) signs out: the user is asked to sign in again.
    - A `new_endpoint` from the server is stored. When its host is not the pinned one, the pin is dropped.
 2. The inbox, into the collection the server has just given. GUIDs and `duplicate_check` are checked against

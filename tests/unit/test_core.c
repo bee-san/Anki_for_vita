@@ -153,11 +153,16 @@ static void test_json(void)
             CHECK(saw_err);
         }
     }
-    /* escapes: a surrogate pair, a lone surrogate (U+FFFD) */
+    /* escapes: a surrogate pair decodes; a lone surrogate is malformed (docs/interface.md) */
     {
-        const char *s = "\"\\ud83d\\ude00\\ud800x\"";
-        afv_jp_init_mem(&p, s, strlen(s), str, sizeof(str));
-        CHECK(afv_jp_next(&p) == AFV_JP_STR && !strcmp(p.str, "\xF0\x9F\x98\x80\xEF\xBF\xBDx"));
+        const char *pair = "\"\\ud83d\\ude00x\"";
+        const char *lone[] = {"\"\\ud800x\"", "\"\\ud800\"", "\"\\udc00\"", "\"\\ud800\\u0041\"", "\"\\ud800\\n\""};
+        afv_jp_init_mem(&p, pair, strlen(pair), str, sizeof(str));
+        CHECK(afv_jp_next(&p) == AFV_JP_STR && !strcmp(p.str, "\xF0\x9F\x98\x80x"));
+        for (size_t i = 0; i < sizeof(lone) / sizeof(lone[0]); i++) {
+            afv_jp_init_mem(&p, lone[i], strlen(lone[i]), str, sizeof(str));
+            CHECK(afv_jp_next(&p) == AFV_JP_ERROR);
+        }
     }
 }
 
@@ -306,6 +311,8 @@ static int f_add_note(void *ud, const AfvStoreNote *n, int64_t *nid, int *existe
     Fake *f = (Fake *)ud;
     FakeNote *x;
     size_t at = 0;
+    if (n->deck && !strcmp(n->deck, "Filtered"))
+        return AFV_E_PARSE; /* (rslib refuses a note for a filtered deck: the bridge's RSL_E_ARG) */
     for (int i = 0; i < f->n_notes; i++)
         if (!strcmp(f->notes[i].guid, n->guid)) {
             *nid = f->notes[i].nid;
@@ -463,6 +470,35 @@ static void test_inbox(void)
                             "\"deck\":\"D\",\"fields\":{\"A\":\"x\"},\"created\":1792399221}");
     note_file("rubi", "d3", "{\"v\":1,\"id\":\"d3\",\"notetype\":{\"name\":\"N3\",\"definition\":\"many.json\"},"
                             "\"deck\":\"D\",\"fields\":{\"f0\":\"x\"},\"created\":1792399222}");
+    /* definitions: the name must be the note's, the id too when the note gives one; field names
+     * unique ignoring letter case */
+    client_file("rubi", "notetypes", "other.json",
+                "{\"name\":\"Other\",\"flds\":[{\"name\":\"A\"}],\"tmpls\":[{}]}");
+    client_file("rubi", "notetypes", "case.json",
+                "{\"name\":\"Case\",\"flds\":[{\"name\":\"Word\"},{\"name\":\"word\"}],\"tmpls\":[{}]}");
+    client_file("rubi", "notetypes", "withid.json",
+                "{\"name\":\"WithId\",\"id\":5,\"flds\":[{\"name\":\"A\"}],\"tmpls\":[{}]}");
+    note_file("rubi", "e1", "{\"v\":1,\"id\":\"e1\",\"notetype\":{\"name\":\"Mine\",\"definition\":\"other.json\"},"
+                            "\"deck\":\"D\",\"fields\":{\"A\":\"x\"},\"created\":1792399230}");
+    note_file("rubi", "e2", "{\"v\":1,\"id\":\"e2\",\"notetype\":{\"name\":\"Case\",\"definition\":\"case.json\"},"
+                            "\"deck\":\"D\",\"fields\":{\"Word\":\"x\"},\"created\":1792399231}");
+    note_file("rubi", "e3", "{\"v\":1,\"id\":\"e3\",\"notetype\":{\"name\":\"WithId\",\"id\":6,\"definition\":\"withid.json\"},"
+                            "\"deck\":\"D\",\"fields\":{\"A\":\"x\"},\"created\":1792399232}");
+    /* Anki refuses a note for a filtered deck: that note only */
+    note_file("rubi", "f1", "{\"v\":1,\"id\":\"f1\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Filtered\","
+                            "\"fields\":{\"Front\":\"f\"},\"created\":1792399233}");
+    /* nested over 64 levels: malformed whatever its v */
+    {
+        char deep[400];
+        size_t at = (size_t)snprintf(deep, sizeof(deep), "{\"v\":2,\"x\":");
+        for (int i = 0; i < 70; i++)
+            deep[at++] = '[';
+        for (int i = 0; i < 70; i++)
+            deep[at++] = ']';
+        deep[at++] = '}';
+        deep[at] = 0;
+        note_file("rubi", "g1", deep);
+    }
     /* a later version of the interface: left in place, whatever its shape */
     note_file("rubi", "v2", "{\"v\":2,\"id\":\"v2\",\"whatever\":[1,2,3]}");
     note_file("rubi", "t1", "{\"v\":1,\"id\":\"t1\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
@@ -546,6 +582,8 @@ static void test_inbox(void)
     CHECK(inbox_has("rubi", "media/taken.jpg")); /* (the client's: the app never removes inbox media) */
     CHECK(result_is("rubi", "d1", "rejected", 0) && result_is("rubi", "d2", "rejected", 0) && result_is("rubi", "d3", "rejected", 0));
     CHECK(f.n_nts == 3); /* (only Mining was added: no stray note type) */
+    CHECK(result_is("rubi", "e1", "rejected", 0) && result_is("rubi", "e2", "rejected", 0) && result_is("rubi", "e3", "rejected", 0));
+    CHECK(result_is("rubi", "f1", "rejected", 0) && result_is("rubi", "g1", "rejected", 0));
     CHECK(!result_is("rubi", "v2", "rejected", 0) && !result_is("rubi", "v2", "added", 0) && inbox_has("rubi", "v2.json"));
     CHECK(result_is("rubi", "t1", "rejected", 0) && result_is("rubi", "t2", "rejected", 0) &&
           result_is("rubi", "t3", "rejected", 0) && result_is("rubi", "t4", "rejected", 0));

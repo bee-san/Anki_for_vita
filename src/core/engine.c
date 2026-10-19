@@ -393,7 +393,7 @@ static const char *sentence(int rsl)
     case RSL_E_CLIENT_TOO_OLD: return "The server wants a newer client.";
     case RSL_E_CLOCK: return "The Vita's clock is too far off: set the date and time in Settings.";
     case RSL_E_SANITY: return "The Vita's and the server's collections disagree: the next sync must be a full one.";
-    case RSL_E_TOO_LARGE: return "The collection is over the server's size limit.";
+    case RSL_E_TOO_LARGE: return "Too large: the collection is over the server's limit, or a reply or a media file is over what the Vita can hold.";
     case RSL_E_CANCELLED: return "Stopped.";
     case RSL_E_DB: return "The Vita's collection could not be read (damaged?).";
     case RSL_E_IO: return "The memory card could not be read or written (full?).";

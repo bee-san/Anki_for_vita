@@ -1339,10 +1339,10 @@ static void draw_about(void)
         {3, "Keeps a copy of your Anki collection on this Vita and syncs it with a sync server; it never reviews "
             "cards. Other apps hand it notes through its file interface, in ux0:data/Anki_for_vita/."},
 #ifdef AFV_WITH_NET
-        {2, "Copyright (C) 2026 the Anki for Vita contributors. Anki's sync code (rslib), which it links: "
+        {2, "Copyright (C) 2026 bee-san and the Anki for Vita contributors. Anki's sync code (rslib), which it links: "
             "Copyright (C) Ankitects Pty Ltd and contributors."},
 #else
-        {2, "Copyright (C) 2026 the Anki for Vita contributors. This build has no sync engine: Anki's code is "
+        {2, "Copyright (C) 2026 bee-san and the Anki for Vita contributors. This build has no sync engine: Anki's code is "
             "not in it."},
 #endif
         {2, "This program comes with ABSOLUTELY NO WARRANTY. It is free software: you may convey and modify it "

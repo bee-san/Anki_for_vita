@@ -202,8 +202,10 @@ Each row says PASS or FAIL and one sentence; each is logged. **Export logs** (â–
 
 ## The release
 
-`tools/make_release.sh LIB OUT` (CI's `app-vita-rslib` job runs it) builds both flavours with the rslib
-engine, each twice in two directories, and fails unless `eboot.bin` and the VPK are byte for byte the
+`tools/make_release.sh LIB TEST_LIB OUT` (CI's `app-vita-rslib` job runs it, after building the bridge
+twice: `engine/rslib/build.sh` with `AFV_APP_VERSION` 0.1.0 and 0.1.0-test.1, the client string a sync
+server sees) builds both flavours with the rslib engine, each with its bridge, each twice in two
+directories, and fails unless `eboot.bin` and the VPK are byte for byte the
 same (the VPK's times, modes and compression are fixed by `tools/repro_vpk.py`: audit-afv-deep N7). It
 writes `Anki_for_vita-<version>.vpk`, `Anki_for_vita-<version>-test.1.vpk`, the source archive each
 About page offers (the tree in a fixed order, owner and time: `SOURCE_DATE_EPOCH`) and `SHA256SUMS`.

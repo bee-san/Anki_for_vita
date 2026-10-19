@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# tools/make_release.sh LIB OUT: the release's files, built from this tree with the rslib engine (LIB: the
-# bridge's Vita staticlib, engine/rslib/build.sh setup vita), into OUT:
+# tools/make_release.sh LIB TEST_LIB OUT: the release's files, built from this tree with the rslib engine
+# (LIB and TEST_LIB: the bridge's Vita staticlib, engine/rslib/build.sh setup vita, built with
+# AFV_APP_VERSION <version> and <version>-<tag>: the client string a sync server sees carries it), into OUT:
 #   Anki_for_vita-<version>.vpk              the normal build (AFV_FLAVOUR=release)
 #   Anki_for_vita-<version>-<tag>.vpk        the owner's test build (AFV_FLAVOUR=test, AFV_TEST_TAG)
 #   Anki_for_vita-<version>[-<tag>]-source.tar.gz  this tree, the source each About page offers (AGPL-3.0)
@@ -9,8 +10,9 @@
 # tools/repro_vpk.py). Times come from SOURCE_DATE_EPOCH (the commit's time), else 1980-01-01.
 # Needs VitaSDK (vitasdk/vitasdk:2026.08) on PATH and libvita2d in AFV_VITA_DEPS (/opt/afv-vita-deps).
 set -euo pipefail
-LIB=${1:?usage: tools/make_release.sh LIB OUT}
-OUT=${2:?usage: tools/make_release.sh LIB OUT}
+LIB=${1:?usage: tools/make_release.sh LIB TEST_LIB OUT}
+TEST_LIB=${2:?usage: tools/make_release.sh LIB TEST_LIB OUT}
+OUT=${3:?usage: tools/make_release.sh LIB TEST_LIB OUT}
 cd "$(dirname "$0")/.."
 DEPS=${AFV_VITA_DEPS:-/opt/afv-vita-deps}
 TAG=${AFV_TEST_TAG:-test.1}
@@ -21,8 +23,10 @@ T=${TMPDIR:-/tmp}/afv-release
 rm -rf "$T" && mkdir -p "$T" "$OUT"
 
 build() { # flavour dir
+  local lib=$LIB
+  [ "$1" = test ] && lib=$TEST_LIB
   cmake -S vita -B "$2" -DCMAKE_BUILD_TYPE=Release -DAFV_VITA_DEPS="$DEPS" -DAFV_ENGINE=rslib \
-    -DAFV_RSLIB_VITA_LIB="$LIB" -DAFV_FLAVOUR="$1" -DAFV_TEST_TAG="$TAG" > "$2.cmake.log"
+    -DAFV_RSLIB_VITA_LIB="$lib" -DAFV_FLAVOUR="$1" -DAFV_TEST_TAG="$TAG" > "$2.cmake.log"
   cmake --build "$2" -j"${JOBS:-4}" > "$2.build.log" 2>&1 || { tail -30 "$2.build.log" >&2; return 1; }
   grep -h 'app imports' "$2.build.log"
 }

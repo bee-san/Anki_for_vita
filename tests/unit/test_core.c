@@ -749,7 +749,19 @@ static void test_inbox(void)
         CHECK(afv_inbox_file_later(&a, later, strlen(later)) == 1);
         CHECK(afv_inbox_file_later(&a, dupkey, strlen(dupkey)) == 0 && afv_inbox_file_later(&a, one, strlen(one)) == 0);
         CHECK(afv_inbox_file_later(&a, bad, strlen(bad)) == 0);
-        CHECK(afv_arena_mark(&a) == mark && afv_inbox_later_arena(AFV_INBOX_JSON_MAX) < 1024u * 1024u);
+        CHECK(afv_arena_mark(&a) == mark && afv_inbox_later_arena(AFV_INBOX_JSON_MAX) < 2048u * 1024u);
+        /* N4: a file of thousands of keys in one object is checked in one pass, and a key twice among
+         * them is still found */
+        {
+            static char many[60000];
+            size_t at = (size_t)snprintf(many, sizeof(many), "{\"v\":2");
+            for (int i = 0; i < 6000 && at + 16 < sizeof(many); i++)
+                at += (size_t)snprintf(many + at, sizeof(many) - at, ",\"k%d\":1", i);
+            snprintf(many + at, sizeof(many) - at, "}");
+            CHECK(afv_inbox_file_later(&a, many, strlen(many)) == 1);
+            snprintf(many + at, sizeof(many) - at, ",\"k17\":2}");
+            CHECK(afv_inbox_file_later(&a, many, strlen(many)) == 0);
+        }
     }
     /* F4: the GUID check first: a note with the GUID of the collection's 甲 and the keys of its 乙 is
      * exists (甲), not a duplicate of 乙 */

@@ -37,13 +37,21 @@ Names:
 - `<id>`: 1-64 characters of `[a-z0-9_-]`, chosen by the client and stable. The same id is the
   same note, so handing a note in twice is harmless. Lower case only: names that differ only in
   letter case may be one file on the memory card.
-- `<name>` of a media file: the name the note's fields use. Rules:
-  - at most 120 bytes of UTF-8, in NFC (Anki's own limit);
-  - no `/`, `\`, `:` or control character;
-  - not `.` or `..`.
+- `<name>` of a media file: the name the note's fields use. It must be a name that Anki stores as
+  it is, so the fields' references stay right; Anki 26.09.3's rslib (`media/files.rs`:
+  `normalize_filename`, `add_data_to_folder_uniquely`) changes any other. Rules:
+  - lower case: Anki stores a new file whose name has capitals under the lowercased name;
+  - at most 120 bytes of UTF-8, in NFC;
+  - none of `[ ] < > : " / ? * ^ \ |`, no control character, no no-break space (U+00A0) and
+    no unassigned code point: Anki removes or replaces them;
+  - not a Windows device name (`con`, `prn`, `aux`, `nul`, `com1`-`com9`, `lpt1`-`lpt9`), alone or
+    before a dot, and not ending in a space or a dot: Anki appends `_` to those;
+  - not `thumbs.db` or `.ds_store`, which Anki never syncs.
+
+  The app rejects a note that names a media file not in that form. Names of `[a-z0-9_.-]` made
+  from the file's own hash (Rubi's are `vitajp_<32 hex digits>.jpg`) meet every rule.
   - One name is one file. A client never reuses a name for other bytes; names made from the
     file's own hash avoid that.
-  - No two names of a client differ only in letter case.
 - `<file>` of a note type: like a media name, ending in `.json`.
 
 Every JSON file is UTF-8, has `"v": 1`, and holds at most 64 KiB (a note type definition at most

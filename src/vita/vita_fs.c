@@ -1,5 +1,5 @@
-/* Anki for Vita's files on the console (src/vita/fs.h): AfvFs over sceIo. */
-#include "fs.h"
+/* Anki for Vita's files on the console (src/vita/vita_fs.h): AfvFs over sceIo. */
+#include "vita_fs.h"
 
 #include <psp2/io/dirent.h>
 #include <psp2/io/fcntl.h>

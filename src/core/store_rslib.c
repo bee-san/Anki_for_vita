@@ -23,7 +23,7 @@ static int fill(rsl_ctx *ctx, int64_t id, const char *names, uint32_t count, Afv
     char *p;
     memset(out, 0, sizeof(*out));
     if (count < 1 || count > AFV_FIELDS_MAX || n >= sizeof(out->names))
-        return AFV_E_SYNC_TOO_LARGE;
+        return AFV_E_TOO_LARGE; /* (the note is rejected) */
     memset(&info, 0, sizeof(info));
     if (rsl_notetype_get(ctx, id, &info) != RSL_OK || info.field_count != count)
         return AFV_E_SYNC_LOCAL;
@@ -50,6 +50,8 @@ static int nt_find(void *ud, int64_t id, const char *name, AfvNotetype *out)
     int64_t found = 0;
     uint32_t count = 0;
     int rc = rsl_notetype_find(s->ctx, id, id ? NULL : name, &found, names, sizeof(names), &count);
+    if (rc == RSL_E_ARG && (id || (name && name[0])))
+        return AFV_E_TOO_LARGE; /* (the field names do not fit: the note is rejected) */
     if (rc != RSL_OK)
         return map(rc);
     return fill(s->ctx, found, names, count, out);

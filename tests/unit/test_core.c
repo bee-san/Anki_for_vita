@@ -25,7 +25,7 @@ static int failures, checks;
         }                                                                                         \
     } while (0)
 
-static unsigned char arena_mem[8u * 1024u * 1024u] __attribute__((aligned(64)));
+static unsigned char arena_mem[16u * 1024u * 1024u] __attribute__((aligned(64))); /* (the engine's 12 MiB and more) */
 
 /* ---------------- names ---------------- */
 
@@ -455,6 +455,12 @@ static void test_inbox(void)
     note_file("other", "b1", "{\"v\":1,\"id\":\"b1\",\"guid\":\"SAMEGUID\",\"notetype\":{\"name\":\"Basic\"},"
                              "\"deck\":\"Default\",\"fields\":{\"Front\":\"q\"},\"created\":1792399213}");
     note_file("Other", "b2", "{}"); /* a client name breaking the rules: left alone */
+    note_file("rubi", "n1", "{\"v\":1,\"id\":\"n1\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                            "\"fields\":{\"Front\":\"a\\u0000b\"},\"created\":1792399215}");
+    note_file("rubi", "n2", "{\"v\":1,\"id\":\"n2\\u0000x\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                            "\"fields\":{\"Front\":\"a\"},\"created\":1792399216}");
+    note_file("rubi", "n3", "{\"v\":1,\"id\":\"n3\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                            "\"fields\":{\"Front\":\"a\"},\"tags\":[\"x\\u0000y\"],\"created\":1792399217}");
     {
         /* a file over 64 KiB */
         char p[600];
@@ -466,7 +472,27 @@ static void test_inbox(void)
         fclose(fh);
     }
     CHECK(afv_inbox_add(&env, &a, &k) == 0);
-    CHECK(k.added == 3 && k.duplicate == 1);
+    CHECK(k.added == 3 && k.duplicate == 1 && k.inserted == 3);
+    CHECK(result_is("rubi", "n1", "rejected", 0) && result_is("rubi", "n2", "rejected", 0) && result_is("rubi", "n3", "rejected", 0));
+    {
+        char pth[600], buf[700];
+        FILE *fh;
+        size_t n;
+        snprintf(pth, sizeof(pth), "%s/outbox/rubi/n1.json", root);
+        fh = fopen(pth, "rb");
+        n = fh ? fread(buf, 1, sizeof(buf) - 1, fh) : 0;
+        if (fh)
+            fclose(fh);
+        buf[n] = 0;
+        CHECK(strstr(buf, "NUL character") != NULL);
+        snprintf(pth, sizeof(pth), "%s/outbox/rubi/a5.json", root);
+        fh = fopen(pth, "rb");
+        n = fh ? fread(buf, 1, sizeof(buf) - 1, fh) : 0;
+        if (fh)
+            fclose(fh);
+        buf[n] = 0;
+        CHECK(strstr(buf, "media file name") != NULL && !strstr(buf, "evil")); /* the rule, never the name */
+    }
     CHECK(result_is("rubi", "a1", "added", 0));
     CHECK(result_is("rubi", "a2", "duplicate", 0));
     CHECK(result_is("rubi", "a3", "rejected", 0));
@@ -488,7 +514,7 @@ static void test_inbox(void)
     /* a second run before any sync: the same notes, the store says they exist: still "added" */
     f.adds = 0;
     CHECK(afv_inbox_add(&env, &a, &k) == 0);
-    CHECK(f.adds == 0 && k.added == 3 && k.exists == 0);
+    CHECK(f.adds == 0 && k.added == 3 && k.exists == 0 && k.inserted == 0);
     CHECK(result_is("rubi", "a1", "added", 0));
     /* the sync went through: final, synced, files removed */
     CHECK(afv_inbox_finalize(&env, &a, &k) == 0);

@@ -19,6 +19,7 @@ enum {
     AFV_E_SYNC_STATE = -127,     /* the collections disagree after a sync: the next one is a full sync */
     AFV_E_SYNC_TOO_LARGE = -128, /* over a documented cap (a note type's JSON, a note, a zstd window) */
     AFV_E_SYNC_LOCAL = -129,     /* the Vita's collection or files: an SQLite error, a damaged file, the card full */
+    AFV_E_NO_ENGINE = -130,      /* this build has no sync engine (the UI's engine_none.c) */
 };
 
 #endif

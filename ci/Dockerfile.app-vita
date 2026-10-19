@@ -1,0 +1,4 @@
+# CI job app-vita (ci/jobs/app-vita.sh): vitasdk/vitasdk:2026.08 by digest, the image Rubi_for_vita's
+# CI builds with (it has CMake, Python and curl; the job installs its pinned package into a prefix
+# of its own, as it runs as the calling user).
+FROM docker.io/vitasdk/vitasdk@sha256:fd82d88ff456d118eef16533ebf9a3a6ae0e292684fb8a3a35f15f0707b4692d

@@ -774,6 +774,28 @@ static int all_zero(const char *p, size_t n)
     return 1;
 }
 
+/* audit-afv-app N2: a sign-in or a sync asked for while a job runs is refused before it touches the
+ * running job's inputs (its mode, its server); the password given is wiped. */
+static void a_job_asked_for_while_one_runs(void)
+{
+    AfvFakeStep gated = {0};
+    char msg[160];
+    boot_signed_in("");
+    gated.gate = 1;
+    afv_fake_script(&gated);
+    TEST_ASSERT(afv_job_sync(AFV_SYNC_NORMAL, msg, sizeof(msg)) == 0);
+    wait_gate();
+    TEST_CHECK(afv_job_sync(AFV_SYNC_FULL_UPLOAD, msg, sizeof(msg)) < 0 && strstr(msg, "Wait for the sync to end first."));
+    snprintf(afv_job_password(), AFV_PASSWORD_MAX, "%s", PASSWORD);
+    TEST_CHECK(afv_job_sign_in(OWN "/", USER, NULL, msg, sizeof(msg)) < 0 && strstr(msg, "Wait for the sync"));
+    TEST_CHECK(all_zero(afv_job_password(), AFV_PASSWORD_MAX));
+    afv_fake_open();
+    wait_idle();
+    TEST_CHECK_(afv_fake_ncalls == 1 && afv_fake_calls[0].kind == 2 && afv_fake_calls[0].mode == AFV_SYNC_NORMAL,
+                "%d calls, mode %d", afv_fake_ncalls, afv_fake_calls[0].mode);
+    nothing_held("a job asked for while one runs");
+}
+
 /* audit-afv-deep F6, M14a: the worker wipes the password as soon as the engine returns, before the
  * job is reaped (no frame runs here, so nothing reaps it). */
 static void the_password_is_wiped_when_the_engine_returns(void)
@@ -1736,6 +1758,7 @@ TEST_LIST = {
     {"the_worker_s_file_work_and_the_pages_overlap", the_worker_s_file_work_and_the_pages_overlap},
     {"the_password_is_wiped_when_the_engine_returns", the_password_is_wiped_when_the_engine_returns},
     {"the_reap_wipes_a_leftover_password", the_reap_wipes_a_leftover_password},
+    {"a_job_asked_for_while_one_runs", a_job_asked_for_while_one_runs},
 #ifdef AFV_TEST_BUILD
     {"the_test_build_s_version", the_test_build_s_version},
     {"the_self_test_page", the_self_test_page},

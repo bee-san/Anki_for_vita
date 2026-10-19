@@ -177,6 +177,11 @@ static int start(int what, char *msg, size_t cap)
 int afv_job_sign_in(const char *ep, const char *u, const char *trust_sha256, char *msg, size_t cap)
 {
     int rc;
+    if (running) { /* (the running job's inputs stay as they are: audit-afv-app N2) */
+        rc = start(AFV_JOB_SIGN_IN, msg, cap);
+        afv_job_password_wipe();
+        return rc;
+    }
     snprintf(endpoint, sizeof(endpoint), "%s", ep ? ep : "");
     snprintf(user, sizeof(user), "%s", u ? u : "");
     snprintf(trust, sizeof(trust), "%s", trust_sha256 ? trust_sha256 : "");
@@ -188,6 +193,8 @@ int afv_job_sign_in(const char *ep, const char *u, const char *trust_sha256, cha
 
 int afv_job_sync(int m, char *msg, size_t cap)
 {
+    if (running)
+        return start(AFV_JOB_SYNC, msg, cap); /* (says which job runs; mode stays the running one's) */
     mode = m;
     return start(AFV_JOB_SYNC, msg, cap);
 }

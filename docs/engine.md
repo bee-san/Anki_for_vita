@@ -1,0 +1,178 @@
+# The engine: `src/core/engine.h`
+
+The app's sync engine is two layers:
+
+- **the bridge**, Anki's own rslib behind a C ABI (`engine/rslib/`, [engine-rslib.md](engine-rslib.md)), which
+  syncs the collection and its media;
+- **the C layer** (`src/core/`), which the app's screens call through `engine.h`. It keeps the account, runs a
+  sync, takes the file interface's inbox ([interface.md](interface.md)), writes the outbox, `status.json` and
+  `interface.json`, and writes the duplicate indexes ([duplicate-index.md](duplicate-index.md)).
+
+`engine.h` includes only `<stddef.h>`, `<stdint.h>`, `arena.h`, `errors.h` and `fs.h`, so a screen compiles
+without the bridge's header.
+
+## The API
+
+| Call | What it does |
+| --- | --- |
+| `afv_engine_start(&platform)` | Once. The platform is ROOT, its file calls (`AfvFs`: `afv_fs_posix`, `afv_vita_fs`), the log, the clock and the network start (`afv_vita_net_start`). Writes `interface.json`. |
+| `afv_sync_account_load` | The account as the Account screen shows it (never the host key), and whether the extra-roots pin holds. |
+| `afv_sync_sign_in`, `afv_sync_sign_in_trusting` | The password goes to `/sync/hostKey` once and is wiped. Only the endpoint, the user name and the host key are kept, in `private/account.json`, plus the extra-roots pin (below). |
+| `afv_sync_sign_out` | Removes `account.json` and its `.tmp` and `.old` copies. The collection stays. |
+| `afv_sync_extra_roots_info`, `afv_sync_trust` | The extra-roots file for the Account screen; the pin on or off. |
+| `afv_sync_run(arena, mode, ui, &result)` | One sync: `AFV_SYNC_NORMAL`, or after the user's choice `AFV_SYNC_FULL_DOWNLOAD` or `AFV_SYNC_FULL_UPLOAD`. The arena holds at least `afv_sync_arena_bytes()`. `ui` reports stages and can stop the sync (`AFV_E_CANCELLED`). |
+| `afv_sync_stats` | The last run's peaks: the arena's, the bridge's heap and SQLite's. |
+
+Every call returns 0 or an `AFV_E_*` code (`errors.h`), with a sentence for the screen in the result or `msg`.
+
+## A sync
+
+AnkiDroid's `Sync.kt` is the reference for the flow; no code is taken from it.
+
+1. A normal sync, media after the collection (`rsl_sync`, `RSL_SYNC_MEDIA`). It brings the collection up to
+   date before anything changes it.
+   - When the server needs a full sync, the outcome is `AFV_SYNC_FULL_REQUIRED`, with `upload_ok` and
+     `download_ok`. The user chooses, and the next run is a full download or upload (`rsl_full_sync`); rslib
+     refuses a direction it would not offer, such as an empty collection over the server's.
+   - A refused host key (`RSL_E_AUTH`) signs out: the user is asked to sign in again.
+   - A `new_endpoint` from the server is stored. When its host is not the pinned one, the pin is dropped.
+2. The inbox, into the collection the server has just given. GUIDs and `duplicate_check` are checked against
+   that fresh copy.
+   - The inbox is never taken before a sync succeeded. So a new or stale collection is never made non-empty,
+     and rslib never offers it as an upload over the server's (`meta.rs`: `upload_ok = !local.empty ||
+     remote.empty`).
+3. A second normal sync sends what the inbox changed. It is skipped when `col.mod` did not move
+   (`rsl_collection_info`).
+4. The results: added and exists become final (`synced: true`) only after a sync's own success. Usn is never
+   used: rslib clears the pending usns before a full upload is accepted.
+5. The duplicate indexes, for every `index/<client>.request.json` (`src/core/index_rslib.c`).
+   - The collection is pushed to `feat/dup-index`'s builder: `rsl_notetypes_foreach`, then
+     `rsl_notes_foreach` for each note type the index takes, pass by pass.
+   - Each index is published by the `.old` rule.
+   - A failure is logged and leaves the client its old index. It never fails the sync.
+6. `status.json`.
+
+**A full download needs no backup.** The inbox files stay until their result is final. A download that
+replaces the collection loses no note the server did not have yet: the same sync adds it again from the
+inbox (step 2).
+
+## The file interface
+
+`src/core/inbox.c` follows [interface.md](interface.md). It holds a few things of its own:
+
+- **Names** (`names.c`):
+  - a client is 1-32 of `[a-z0-9_-]`, an id 1-64;
+  - a media or note type file name is 1-120 of `[a-z0-9._-]`, with no dot first or last, no Windows device
+    name and not `thumbs.db`.
+
+  A rejection names the rule it broke, never the name.
+- **Malformed files**: not UTF-8, a NUL anywhere, a key twice in any object, depth over 64 or over the size.
+  Any of these rejects the note.
+- **A later `v`** leaves the file in place. It is counted in `status.json`'s `unknown`, not in `pending`.
+- **Definitions**: checked before rslib sees them, so that a note type the app cannot use is never added.
+  A definition must be:
+  - a standard note type (`"type": 0`);
+  - 1-64 fields with unique names;
+  - 1-32 templates.
+
+  rslib keeps the file's id unless one of the collection's note types has it. It sets the modification time
+  and marks the note type for the next normal sync.
+- **The app's own record** of each note is `private/inbox/<client>/<id>.json`. It is written before the
+  outbox copy, and later syncs decide by it, never by the outbox. A client that removes an outbox file early
+  loses the report, not the note.
+- **The add journal.** Before a batch's adds, `private/inbox/<client>/.adding.json` lists their ids. It goes
+  once their records are written.
+  - A run that stopped in between leaves it. The next run then reports a note whose GUID it finds as
+    `added`, not `exists`, when the note's id is the one rslib gives a note added with its `created`
+    (`created * 1000`, or the next free id).
+  - A note the app added never becomes `exists`.
+- **Media files** stay in the inbox: they are the client's. A media name the collection has with other bytes
+  rejects the note (`rsl_media_status`). rslib stores names of `[a-z0-9._-]` unchanged, and the engine
+  checks that `rsl_add_media`'s final name is the name asked for.
+- **One bad note** is only that note's rejection. A problem that is not the note's stops the sync, and every
+  note stays where it was:
+  - the card, the collection, memory, or the bridge refusing a call.
+- **Readers** of a file another program replaces (an index request) try again 3 times, 100 ms apart, when
+  neither the file nor its `.old` is there.
+
+## Memory
+
+| What | Bytes | Source |
+| --- | --- | --- |
+| The C layer's arena (`afv_sync_arena_bytes`) | 12 MiB | `engine.c`: the inbox's batches, kept under `HEADROOM`, and the index build. |
+| `HEADROOM`, within the arena | 9.25 MiB | One media file (≤ 8 MiB, read whole to compare and add), one definition (≤ 256 KiB) and 1 MiB for the duplicate pass and a result. |
+| The bridge's heap (newlib's malloc), beside the arena | about 8 MiB at 50,000 notes (`AFV_BRIDGE_HEAP_ESTIMATE`) | Host-measured at 7.56 MiB at 50,000 notes with `sqlite_cache_kib` 2048 and `sqlite_soft_heap_kib` 4096 (the bridge's `vita-abi2/README.txt`, `engine/rslib/tests/ram.sh`). |
+| SceNet's pool | 256 KiB, static | `src/vita/vita_net.h`: the bridge's Vita driver's value [estimate: not measured on a console]. |
+| The index build | the arena's free part | A build that does not fit takes more passes (a range of keys a pass). |
+
+These figures add to about 20.3 MiB: the 12 MiB arena, the 8 MiB bridge heap and the 256 KiB SceNet pool.
+That is under AGENTS.md's 64 MiB for a sync of 50,000 notes and 20 MB of media [estimate: the sum of the
+figures above, not measured together on a console]. The app's own heap and stacks are the app's
+(`feat/app-ui`).
+
+## Caps
+
+| Cap | Value | Where |
+| --- | --- | --- |
+| A note's file | 64 KiB | interface.md |
+| A definition | 256 KiB | interface.md |
+| A media file | 8 MiB | `AFV_INBOX_MEDIA_MAX`; over it, the note is rejected |
+| A batch | 128 notes, or less when the arena's free space drops under `HEADROOM` | `AFV_INBOX_BATCH` |
+| Per note | 64 fields; 32 media; 32 tags of 1-100 bytes; 1-4 `duplicate_check` fields; `created` from 2006-01-01 to 2100-01-01 | interface.md |
+| A `duplicate_check` field | longer than 4096 bytes never matches | `AFV_INDEX_FIELD_MAX` |
+| The extra-roots file | 64 KiB | `AFV_EXTRA_ROOTS_MAX` |
+| Index requests in one sync | 64 | `index_rslib.c`; the rest wait for the next sync, and are logged |
+
+## Security
+
+These rules follow AGENTS.md's Security section.
+
+**HTTPS, verified by rustls in the bridge.** Mozilla's roots are compiled in.
+
+**The extra-roots file** (`private/extra_roots.pem`) is a self-hosted server's own CA. It is never trusted
+because it is there.
+- The Account screen shows the file's first certificate: its subject and SHA-256 fingerprint
+  (`afv_sync_extra_roots_info`).
+- When the user confirms it for one server, `account.json` pins the file's SHA-256 and that server's host
+  name.
+- The bridge gets the file only:
+  - for that host;
+  - never for AnkiWeb (`afv_host_is_ankiweb`: `ankiweb.net` and every name under it);
+  - and only while the file's SHA-256 is the pinned one.
+- A changed file is refused until the user confirms it again.
+- A known limit: the bridge gets the file for the whole sync. A server that moves the account to another
+  host during that sync is trusted with the pinned CA for that sync. The engine then drops the pin for the
+  new host.
+
+**What is never written.** No log line, outbox file or `status.json` holds:
+- a password, a host key or a user name;
+- a field, or a media or note type file name.
+
+The bridge's messages name no file (`rsl_last_error`).
+
+## Tests
+
+**`tests/unit/test_core.c`**: C, under ASan and UBSan. It checks:
+- names and JSON limits;
+- the `.old` rule on the host's file system (whose rename refuses an existing name, as `sceIoRename` does);
+- the inbox and outbox over a fake store: every rejection, duplicates, the journal, the records, a later
+  `v`;
+- the extra-roots reader and the AnkiWeb rule.
+
+**`tests/engine/test_engine.py`**: the engine at its interfaces, through the host CLI `afv-sync`. It runs
+against `tests/infra`'s local official sync server, with `refclient.py` as the desktop. It checks:
+- accounts, and the pin;
+- two clients' inboxes, with every rejection and hostile names;
+- the desktop's dump;
+- a full download re-adding;
+- a sync cut at every request (`--drop-after-requests N`, N = 1, 2, … until one completes);
+- SIGKILLs at random times;
+- the duplicate index, byte for byte against `tools/afv_index.py`;
+- no secret in any report.
+
+**CI jobs:**
+- `ci/jobs/engine-host.sh` builds the bridge and the C layer and runs both suites.
+- `ci/jobs/engine-vita.sh` links the C layer and the bridge into a smoke SELF (`vita/build.sh`) and runs the
+  bridge's Vita checks: the only network libraries imported are SceNet and SceNetCtl.
+
+Nothing here has run on a console. Vita3K is not evidence.

@@ -51,6 +51,23 @@ Anki is cloned at its tag and its commit is checked; the toolchain is installed 
 | protoc (x86_64 Linux; compiles Anki's `.proto` files) | 31.1 | https://github.com/protocolbuffers/protobuf/releases/download/v31.1/protoc-31.1-linux-x86_64.zip | SHA-256 `96553041f1a91ea0efee963cb16f462f5985b4d65365f3907414c360044d8065` (the hash Anki's build pins) | BSD-3-Clause |
 | The anki Python package (the tests' sync server and reference client, `tests/infra`) | 26.9.3 | PyPI | `ci/requirements-anki.txt` (hashes) | AGPL-3.0-or-later |
 
+## The engine's C layer (`src/core/`, `src/vita/`, `host/`, `vita/`; docs/engine.md)
+
+| Path | From | Licence | Changes |
+| --- | --- | --- | --- |
+| `src/core/arena.c`, `src/core/arena.h` | bee-san/Rubi_for_vita, commit `297530c`, `core/arena.c` and `core/arena.h` | GPL-3.0 (bee-san's own code), combined with this AGPL-3.0-or-later app as GPL-3.0's section 13 allows | the prefixes only: `vjo_` → `afv_`, `VJO_` → `AFV_`, `Vjo` → `Afv` |
+
+The rest of the C layer was written for this project, under AGPL-3.0-or-later:
+
+- `src/core/` (`engine`, `inbox`, `names`, `fs`, `jstream`, `roots`, `store_rslib`, `index_rslib`,
+  `errors.h`, `port.h`, `store.h`), first on this repository's `exp/engine-c` and then over the bridge;
+- `src/vita/`, `host/`, `vita/`;
+- `tests/unit/` and `tests/engine/`. The test CA in `tests/unit/test_core.c` was generated for that test
+  with `openssl req -x509`.
+
+It calls `src/index/` (written for this project on `feat/dup-index`). AnkiDroid's `Sync.kt` was read as
+a reference for the sync flow; no code was copied from it.
+
 ## Written for this project
 
 `engine/rslib/bridge/` (the bridge and its C ABI; `csrc/sqlite_vfs.c`, the SQLite VFS for the

@@ -181,18 +181,20 @@ fingerprint or the host.
 ## The test build
 
 `vita/CMakeLists.txt` `AFV_FLAVOUR=test` (tag `AFV_TEST_TAG`, `test.1`) is the owner's debug build
-(`src/app/flavour.h`): its version is `0.1.0-test.1` in the header and on About (param.sfo keeps
-APP_VER 00.10); it logs verbosely to `ux0:data/Anki_for_vita/log.txt` (the pages, the questions by
+(`src/app/flavour.h`): the whole build, the engine's C layer included, gets `AFV_APP_VERSION`
+`0.1.0-test.1` (engine.h's `0.1.0` with the tag), so the header, About and `interface.json`'s
+`app_version` say it (param.sfo keeps APP_VER 00.10; the bridge's client string is rslib's own until
+`rsl_config` has a field for the app's version); it logs verbosely to `ux0:data/Anki_for_vita/log.txt` (the pages, the questions by
 number, the keyboards' fixed titles, each job's stages; never typed text, a user name, a key, card text
 or vocabulary); and it has a fifth page, **Self-test** (`src/app/selftest.c`). Enter runs the checks
 on the worker, with the job's block and the PS button held as for a sync:
 
 - **Storage**: `ux0:data/Anki_for_vita/` and `private/` written, read back and cleaned; `inbox/` and
   `outbox/` folders (or absent);
-- the engine's five, through `afv_sync_self_test` (anki-sync-c's): **TLS** (a handshake to
-  `sync.ankiweb.net` with the certificate check, no request), **Roots** (the bundled roots' count and
-  pin), **Collection** (a scratch one opened), **Inbox dry run**, **Index dry run**. An engine without
-  them yet gets `src/app/selftest_none.c`, and each says so and fails;
+- the engine's five, through `afv_sync_self_test` (anki-sync-c's): **TLS** (the bridge's
+  `rsl_tls_probe`: a handshake to `sync.ankiweb.net` with the certificate check, no request), **Roots**
+  (`rsl_builtin_roots`: the bundled roots' count and pin), **Collection** (a scratch one opened),
+  **Inbox dry run**, **Index dry run**; the build with no engine says it has none;
 - **Memory**: `sceKernelGetFreeMemorySize`, with the block taken.
 
 Each row says PASS or FAIL and one sentence; each is logged. **Export logs** (□) copies the log,

@@ -185,6 +185,7 @@ class Rules(unittest.TestCase):
         "holds a NUL (U+0000) anywhere or a string that is not Unicode (an escaped lone surrogate",
         "holds a duplicate key in any object, or breaks its size or depth",
         "These rules hold for every version, so the app checks them before it reads `v`.",
+        "except a note type definition, which is Anki's own schema-11 note type JSON as Anki writes it and holds no `v` of this interface",
         "A media file is 1 byte to 8 MiB.",
         "most significant digit first, of the first 64 bits (big-endian) of the SHA-256 of `<client>:<id>`; a value of 0 gives `a`",
         "1-32 characters from 0x21 to 0x7E",
@@ -276,7 +277,7 @@ class Rules(unittest.TestCase):
 
 # The whole document, pinned: its SHA-256 with runs of white space folded to one space. A change to
 # the interface changes this number in the same pull request, and is listed in issue #1.
-INTERFACE_SHA256 = "3e1f3206d80a083c7fbaa74963a7da4f276c8b7d13e2d29e1ec254db666b9442"
+INTERFACE_SHA256 = "929848f9b6f1bde1b4034fff520d73227c549fc23a8d513dbc8ebb35feecd904"
 
 
 class Pinned(unittest.TestCase):

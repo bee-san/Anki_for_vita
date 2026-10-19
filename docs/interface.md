@@ -60,8 +60,9 @@ never writes into `outbox/` or `index/<client>.idx`. A client creates its own `i
 ## Files
 
 Every JSON file of the interface (all but the media files and the binary index) is a JSON object
-in valid UTF-8 with `"v": 1`, at most 65,536 bytes (a note type definition at most 262,144 bytes),
-nested at most 64 levels. A JSON file is malformed when it is not valid UTF-8, holds a NUL (U+0000)
+in valid UTF-8, at most 65,536 bytes (a note type definition at most 262,144 bytes), nested at most
+64 levels. Each has `"v": 1`, except a note type definition, which is Anki's own schema-11 note type
+JSON as Anki writes it and holds no `v` of this interface (a key `v` in it is Anki's to ignore). A JSON file is malformed when it is not valid UTF-8, holds a NUL (U+0000)
 anywhere or a string that is not Unicode (an escaped lone surrogate such as `"\ud800"`), holds a
 duplicate key in any object, or breaks its size or depth. These rules hold for every version, so the
 app checks them before it reads `v`. Keys a reader does not know are ignored.

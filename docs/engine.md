@@ -128,9 +128,11 @@ with a 100 KB file, and an index request. Each figure is the call's own peak:
 "All malloc'd bytes" is what `engine/rslib/driver/heapcount.so` counted: the bridge's Rust, SQLite, zstd,
 rustls and libc. RSS also counts the binary's pages and the stacks.
 
-**The Vita build** (CI's engine-vita job, VitaSDK 2026.08, `-Os`, before `--gc-sections`):
-- the C layer's objects, the index included, are 40,989 B of text;
-- the smoke SELF with the bridge is `eboot.bin` 2,893,786 B;
+**The Vita build** (CI's engine-vita job at feat/engine 54ad8e6, VitaSDK 2026.08, `-Os`, before
+`--gc-sections`). The bridge was built in the job: 14,715,356 B, sha256 `ad4c335c…2071`, the same bytes
+as the bridge's own reproducible build of exp/engine-rslib 7d5715c.
+- the C layer's objects, the index included, are 41,896 B of text;
+- the smoke SELF with the bridge is `eboot.bin` 2,898,301 B;
 - its static memory is 13,149,588 B of bss: the 12 MiB arena, the 256 KiB SceNet pool and the bridge's own.
 
 ## Caps

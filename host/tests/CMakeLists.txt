@@ -43,6 +43,10 @@ add_executable(afv-account-tests ${AFV_ROOT}/host/tests/test_account.c)
 target_link_libraries(afv-account-tests afv_app_common)
 add_test(NAME account COMMAND afv-account-tests)
 
+add_executable(afv-applog-tests ${AFV_ROOT}/host/tests/test_applog.c)
+target_link_libraries(afv-applog-tests afv_app_common)
+add_test(NAME applog COMMAND afv-applog-tests)
+
 add_executable(afv-inbox-tests ${AFV_ROOT}/host/tests/test_inbox.c)
 target_link_libraries(afv-inbox-tests afv_app_common)
 add_test(NAME inbox COMMAND afv-inbox-tests)

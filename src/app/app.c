@@ -559,6 +559,8 @@ static void sync_done(const AfvJobResult *r)
     refresh_account();
     pending = afv_inbox_pending();
     counts_valid = 0;
+    if (page == AFV_PAGE_INBOX) /* the results changed: counted again */
+        start_count();
     note_counts(s, extra, sizeof(extra));
     if (r->rc == AFV_OK && s->outcome == AFV_SYNC_FULL_REQUIRED) {
         last_result = "full_sync_needed";
@@ -817,7 +819,7 @@ static void draw_question(void)
 static void draw_account(const AfvJobState *s)
 {
     char line[300], host[AFV_ENDPOINT_MAX], when[24];
-    int signing_in = s->kind == AFV_JOB_SIGN_IN, busy = signing_in || s->kind == AFV_JOB_SYNC;
+    int signing_in = s->kind == AFV_JOB_SIGN_IN;
     afv_card(ACTION_Y, ACTION_H, 1);
     if (account_rc < 0)
         snprintf(line, sizeof(line), "The account file cannot be read");
@@ -827,7 +829,7 @@ static void draw_account(const AfvJobState *s)
         snprintf(line, sizeof(line), "Not signed in");
     afv_wrapped(CARD_X, ACTION_Y + 36, 700, account_rc < 0 ? AFV_OFF : AFV_WHITE, 28, 30, 1, line);
     afv_badge(BADGE_X, ACTION_Y + 10, BADGE_W, BADGE_H,
-              signing_in ? "Signing in…" : account.signed_in || account_rc < 0 ? "Sign out" : "Sign in", busy);
+              signing_in ? "Signing in…" : account.signed_in || account_rc < 0 ? "Sign out" : "Sign in", signing_in);
     if (account_rc < 0)
         snprintf(line, sizeof(line), "Sign out removes it and its copies; then sign in again.");
     else if (account.signed_in) {
@@ -863,10 +865,10 @@ static void draw_account(const AfvJobState *s)
 static void draw_sync(const AfvJobState *s)
 {
     char line[300], when[24];
-    int syncing = s->kind == AFV_JOB_SYNC, busy = syncing || s->kind == AFV_JOB_SIGN_IN;
+    int syncing = s->kind == AFV_JOB_SYNC;
     afv_card(ACTION_Y, ACTION_H, 1);
     afv_text(CARD_X, ACTION_Y + 36, AFV_WHITE, 28, "Sync now");
-    afv_badge(BADGE_X, ACTION_Y + 10, BADGE_W, BADGE_H, syncing ? (s->cancelling ? "Stopping…" : "Syncing…") : "Sync", busy);
+    afv_badge(BADGE_X, ACTION_Y + 10, BADGE_W, BADGE_H, syncing ? (s->cancelling ? "Stopping…" : "Syncing…") : "Sync", syncing);
     if (syncing)
         stage_words(s, line, sizeof(line));
     else if (account_rc < 0)

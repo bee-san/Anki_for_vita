@@ -508,6 +508,16 @@ static void the_keyboard_cancelled_at_each_step(void)
     press(CROSS);
     press(CROSS);
     TEST_CHECK_(strstr(footer(), "Type the password.") != NULL, "%s", footer());
+    /* an answer longer than its room (100 kana are 300 bytes; a user name has 127) */
+    {
+        char kana[400] = "";
+        for (int i = 0; i < 100; i++)
+            strcat(kana, "\xe3\x81\x82");
+        afv_test_ime_reply(ENTER_IME, kana, 0);
+        press(CROSS);
+        press(CROSS);
+        TEST_CHECK_(strstr(footer(), "That user name is too long. Nothing was changed.") != NULL, "%s", footer());
+    }
     /* the keyboard cannot open */
     afv_test_ime_reply(ENTER_IME, USER, (int)0x80020001u);
     press(CROSS);

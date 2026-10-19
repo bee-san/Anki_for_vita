@@ -1,11 +1,10 @@
-/* Wrapped text for the Rubi app (settings/main.c's wrapped_text), laid
- * out once and drawn many times. A layout is where each drawn row starts in
- * the source string, how many bytes it takes and whether it ends in "...";
- * it is computed by the app's own measurement rule (fit_line: the widest
- * prefix whose PVF width fits, cut back to its last space when the text goes
- * on), so drawing from it gives exactly the rows wrapped_text always drew.
- * Measuring is what costs: every prefix of a row is measured, one glyph run
- * each, so a row of n characters costs about n * n / 2 glyph measurements. */
+/* Wrapped text for the pages (src/app/draw.c afv_wrapped), laid out once and drawn many times. A
+ * layout is where each drawn row starts in the source string, how many bytes it takes and whether it
+ * ends in "..."; it is computed by the measurement rule of Rubi_for_vita's app (the widest prefix
+ * whose PVF width fits, cut back to its last space when the text goes on). Measuring is what costs:
+ * every prefix of a row is measured, so a row of n characters costs about n * n / 2 glyph
+ * measurements, and the memo keeps the layouts of the texts drawn every frame. From Rubi_for_vita's
+ * settings/text_layout.h (third_party/README.md). */
 #ifndef AFV_SETTINGS_TEXT_LAYOUT_H
 #define AFV_SETTINGS_TEXT_LAYOUT_H
 #include <stdint.h>

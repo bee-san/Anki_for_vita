@@ -1,10 +1,6 @@
-/* Where the overlay's own wrapping may break a line (owner, 2026-10-16, item
- * 4: "VNs normally don't split a word down the middle. We shouldn't either"):
- * between phrases, and by Japanese line-breaking rules (kinsoku). Used where
- * text is wrapped for the screen: the Shell's paf texts (the recognized text,
- * the popup, the subtitle strip: shell/wrap_fix.h moves a break paf put where
- * this forbids it back to the last place allowed here) and the Rubi app's
- * rows (settings/text_layout.c).
+/* Where wrapped text may break a line: between phrases, and by Japanese line-breaking rules
+ * (kinsoku), so that the pages never split a word down the middle (src/app/text_layout.c). From
+ * Rubi_for_vita's core/linebreak.h (third_party/README.md).
  *
  * A line may break before a character, after the one before it, when:
  *   - neither forbids it: no line starts with a closing mark, a small kana,

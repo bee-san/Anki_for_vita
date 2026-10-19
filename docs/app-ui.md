@@ -123,8 +123,9 @@ ASan and UBSan. CI's job is `ci/jobs/app-host.sh`; `ci/jobs/app-vita.sh` builds 
 | Suite | What it covers |
 | --- | --- |
 | `account` | the account file: a round trip, 40 malformed files and every cut of a valid one, a failure and a power cut at each of a save's calls, sign out with leftovers and failed removals, the host name, the log |
+| `applog` | a line with the local time, a line cut at its cap, the rotation at 1 MiB (one older file kept), nothing while off |
 | `inbox` | every result status, what a reader skips, results under their `.old` name, unreadable results, more clients than listed, a stop, an unreadable folder |
-| `app` | the pages' layout and tabs; sign-in to AnkiWeb and to one's own server, an `http://` address, bad addresses, the keyboard cancelled at each step, a wrong password, a stop; sign out confirmed, cancelled and failed; an unreadable account; syncs with no changes and synced, stopped half way, every error, the clock, a refused key; the full-sync question both ways, one way and none, Upload's confirmation; no memory, no thread; the keep-awake tick; leaving during a sync, a sign-in and a count; the Inbox page's rows, touch and stick; the log; the PS button lock, the block and the thread released after every job |
+| `app` | the pages' layout and tabs; sign-in to AnkiWeb and to one's own server, an `http://` address, bad addresses, the keyboard cancelled at each step, an answer too long for its room, a wrong password, a stop; sign out confirmed, cancelled and failed; an unreadable account; syncs with no changes and synced, stopped half way, every error, the clock, a refused key; the full-sync question both ways, one way and none, Upload's confirmation; no memory, no thread; the keep-awake tick; leaving during a sync, a sign-in and a count; the Inbox page's rows, touch and stick; the log; the PS button lock, the block and the thread released after every job |
 | `app_http` | the same app built with `AFV_SYNC_ALLOW_HTTP`: an `http://` address is used |
 | `main` | the Vita entry's loop until Cancel, its exit, the platform it gives the engine, no font |
 | `engine_none` | the Vita build's engine stand-in |

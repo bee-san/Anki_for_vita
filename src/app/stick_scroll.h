@@ -1,19 +1,10 @@
-/* Scrolling a list with the left stick, as VitaShell does (TheOfficialFloW/
- * VitaShell utils.c readPad, browser.c): the stick pushed more than
- * AFV_STICK_THRESHOLD from its centre counts as up or down; it moves one row
- * as it crosses, then, held, nothing for AFV_STICK_HOLD_US and then a row
- * every AFV_STICK_ROW_US while it stays out. VitaShell counts frames ("hold2":
- * nine quiet frames, then a row every frame); at its 60 Hz that is 166.7 ms,
- * then 60 rows a second. The Rubi app likely draws at 30 Hz as a system
- * application (libvita2d's vita2d_end_drawing waits for a vblank there and the
- * loop for another: an inference, not measured; the app logs its frame
- * interval once at start), so the stick goes by the clock instead of the
- * frame: held, it moves two rows a frame at 30 Hz, one at 60 Hz, at the same
- * speed. Up wins over down, as there; the stick's other axis is unused.
- *
- * One call per frame, with the frame's clock (sceKernelGetProcessTimeWide's
- * microseconds), and no SDK calls: host/tests/test_stick_scroll.c drives it
- * at 20 to 60 Hz. */
+/* Scrolling a list with the left stick, as VitaShell does (TheOfficialFloW/VitaShell utils.c
+ * readPad, browser.c): the stick pushed more than AFV_STICK_THRESHOLD from its centre counts as up or
+ * down; it moves one row as it crosses, then, held, nothing for AFV_STICK_HOLD_US and then a row every
+ * AFV_STICK_ROW_US while it stays out. It goes by the clock, not the frame, so a list moves as fast at
+ * 30 Hz as at 60. Up wins over down; the stick's other axis is unused. One call per frame, with the
+ * frame's clock (sceKernelGetProcessTimeWide's microseconds), and no SDK calls. From Rubi_for_vita's
+ * core/stick_scroll.h (third_party/README.md). */
 #ifndef AFV_STICK_SCROLL_H
 #define AFV_STICK_SCROLL_H
 

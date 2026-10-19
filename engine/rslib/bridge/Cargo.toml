@@ -1,0 +1,44 @@
+[package]
+name = "afv_rslib"
+version = "0.2.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+publish = false
+description = "Anki's rslib behind a small C ABI: the rslib engine of Anki for Vita"
+# Built as a member of Anki's own workspace (engine/rslib/build.sh links this directory as
+# <anki>/afv_bridge), so every shared dependency keeps the version Anki 26.09.3's Cargo.lock pins.
+
+[lib]
+crate-type = ["staticlib"]
+path = "src/lib.rs"
+
+[features]
+default = ["roots-builtin"]
+# Mozilla's roots compiled in (webpki-roots, the version Cargo.lock pins); without it the client
+# trusts only rsl_config.extra_ca_pem (a PEM bundle the app ships and can update on the card).
+roots-builtin = ["reqwest/rustls-tls-webpki-roots"]
+# A counting global allocator, for the RAM measurements (rsl_heap_stats).
+heap-stats = []
+# Host tests only: allow http:// endpoints. Never in a Vita build.
+insecure-http = []
+# The Vita's SQLite VFS (csrc/sqlite_vfs.c) on the host too: needs LIBSQLITE3_FLAGS with
+# SQLITE_OS_OTHER=1 (build.sh host-vfs). Always on for the Vita.
+vfs = []
+# For a size comparison only: AMGI's and AnkiDroid's entry point, Backend::run_service_method
+# (protobuf in and out, every service of rslib reachable), as rsl_backend_* (src/lib.rs).
+backend-abi = []
+
+[dependencies]
+anki = { workspace = true }
+anki_proto = { workspace = true }
+futures = { workspace = true }
+libsqlite3-sys = { version = "0.34.0" }
+reqwest = { workspace = true, features = ["rustls-tls-manual-roots"] }
+rusqlite = { workspace = true }
+serde_json = { workspace = true }
+sha1 = { workspace = true }
+tokio = { workspace = true, features = ["rt", "time", "macros"] }
+unicode-normalization = { workspace = true }
+
+[build-dependencies]
+cc = "1"

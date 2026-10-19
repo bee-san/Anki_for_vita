@@ -14,6 +14,7 @@
 #include "inbox.h"
 #include "jstream.h"
 #include "names.h"
+#include "roots.h"
 
 static int failures, checks;
 #define CHECK(c)                                                                                  \
@@ -51,7 +52,7 @@ static void test_names(void)
     }
 #define M(s) afv_name_media(s, sizeof(s) - 1)
     CHECK(M("shot_9f0c2e41.jpg"));
-    CHECK(M("一緒.mp3"));
+    CHECK(!M("一緒.mp3"));                     /* (only a-z 0-9 . _ -) */
     CHECK(!M("."));
     CHECK(!M(".."));
     CHECK(!M("../x.jpg"));
@@ -64,7 +65,9 @@ static void test_names(void)
     CHECK(!M("Shot.jpg"));                      /* capitals: rslib would store shot.jpg */
     CHECK(!M("a[1].jpg"));
     CHECK(!M("x.jpg."));
-    CHECK(M(" x.jpg")); /* (the interface forbids only a trailing space or dot) */
+    CHECK(!M(" x.jpg"));
+    CHECK(!M(".hidden.jpg"));
+    CHECK(M("a-b_c.d.jpg"));
     CHECK(!M("a\xC0\xAF.jpg"));                 /* overlong '/' */
     CHECK(!M("a\xE0\x80\xAF.jpg"));             /* overlong, three bytes */
     CHECK(!M("a\xED\xA0\x80.jpg"));             /* a surrogate */
@@ -72,7 +75,7 @@ static void test_names(void)
     CHECK(!M("a\xC2" ".jpg"));                     /* cut short */
     CHECK(!M("e\xCC\x81.jpg"));                 /* e + U+0301: NFD */
     CHECK(!M("\xE3\x81\x8B\xE3\x82\x99.jpg"));  /* ka + U+3099: NFD of ga */
-    CHECK(M("\xE3\x81\x8C.jpg"));               /* ga, NFC */
+    CHECK(!M("\xE3\x81\x8C.jpg"));              /* (not a-z 0-9 . _ -) */
     CHECK(!M("con"));
     CHECK(!M("con.txt"));
     CHECK(!M("lpt9.jpg"));
@@ -82,12 +85,12 @@ static void test_names(void)
     CHECK(!M(".ds_store"));
     CHECK(!M("a\xC2\xA0" "b.jpg"));               /* no-break space */
     CHECK(!M("\xC3\x89t\xC3\xA9.jpg"));       /* capital E acute */
-    CHECK(M("\xC3\xA9t\xC3\xA9.jpg"));        /* lower case e acute, NFC */
+    CHECK(!M("\xC3\xA9t\xC3\xA9.jpg"));
     CHECK(!M("a\xEF\xBF\xBE.jpg"));            /* U+FFFE */
     CHECK(!M("a<b>.jpg"));
     CHECK(!M("a^b.jpg"));
     CHECK(M("vitajp_0123456789abcdef0123456789abcdef.jpg"));
-    CHECK(afv_name_media_why("Shot.jpg", 8) && strstr(afv_name_media_why("Shot.jpg", 8), "lower case"));
+    CHECK(afv_name_media_why("Shot.jpg", 8) && strstr(afv_name_media_why("Shot.jpg", 8), "a-z"));
     {
         char n[122];
         memset(n, 'a', 121);
@@ -439,7 +442,37 @@ static void test_inbox(void)
     note_file("rubi", "a4", "{\"v\":1,\"id\":\"a4\",\"notetype\":{\"name\":\"Mining\",\"definition\":\"mining.json\"},"
                             "\"deck\":\"Mining\",\"fields\":{\"Word\":\"猫\",\"Picture\":\"<img src=\\\"p1.jpg\\\">\"},"
                             "\"media\":[\"p1.jpg\"],\"created\":1792399210}");
-    client_file("rubi", "notetypes", "mining.json", "{\"name\":\"Mining\",\"flds\":[{\"name\":\"Word\"}]}");
+    client_file("rubi", "notetypes", "mining.json",
+                "{\"name\":\"Mining\",\"flds\":[{\"name\":\"Word\"},{\"name\":\"Reading\"},{\"name\":\"Picture\"}],"
+                "\"tmpls\":[{\"name\":\"Card 1\",\"qfmt\":\"{{Word}}\",\"afmt\":\"{{Reading}}\"}]}");
+    /* definitions the app refuses before rslib sees them: no templates, a field twice, 65 fields */
+    client_file("rubi", "notetypes", "notmpl.json", "{\"name\":\"N1\",\"flds\":[{\"name\":\"A\"}],\"tmpls\":[]}");
+    client_file("rubi", "notetypes", "twice.json",
+                "{\"name\":\"N2\",\"flds\":[{\"name\":\"A\"},{\"name\":\"A\"}],\"tmpls\":[{}]}");
+    {
+        char big[4096];
+        size_t at = (size_t)snprintf(big, sizeof(big), "{\"name\":\"N3\",\"tmpls\":[{}],\"flds\":[");
+        for (int i = 0; i < 65; i++)
+            at += (size_t)snprintf(big + at, sizeof(big) - at, "%s{\"name\":\"f%d\"}", i ? "," : "", i);
+        snprintf(big + at, sizeof(big) - at, "]}");
+        client_file("rubi", "notetypes", "many.json", big);
+    }
+    note_file("rubi", "d1", "{\"v\":1,\"id\":\"d1\",\"notetype\":{\"name\":\"N1\",\"definition\":\"notmpl.json\"},"
+                            "\"deck\":\"D\",\"fields\":{\"A\":\"x\"},\"created\":1792399220}");
+    note_file("rubi", "d2", "{\"v\":1,\"id\":\"d2\",\"notetype\":{\"name\":\"N2\",\"definition\":\"twice.json\"},"
+                            "\"deck\":\"D\",\"fields\":{\"A\":\"x\"},\"created\":1792399221}");
+    note_file("rubi", "d3", "{\"v\":1,\"id\":\"d3\",\"notetype\":{\"name\":\"N3\",\"definition\":\"many.json\"},"
+                            "\"deck\":\"D\",\"fields\":{\"f0\":\"x\"},\"created\":1792399222}");
+    /* a later version of the interface: left in place, whatever its shape */
+    note_file("rubi", "v2", "{\"v\":2,\"id\":\"v2\",\"whatever\":[1,2,3]}");
+    note_file("rubi", "t1", "{\"v\":1,\"id\":\"t1\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                            "\"fields\":{\"Front\":\"a\"},\"tags\":[\"a\\u3000b\"],\"created\":1792399223}");
+    note_file("rubi", "t2", "{\"v\":1,\"id\":\"t2\",\"notetype\":{\"name\":\"Basic\",\"name\":\"Basic\"},\"deck\":\"Default\","
+                            "\"fields\":{\"Front\":\"a\"},\"created\":1792399224}");
+    note_file("rubi", "t3", "{\"v\":1,\"id\":\"t3\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                            "\"fields\":{\"Front\":\"a\"},\"created\":1000000000}");
+    note_file("rubi", "t4", "{\"v\":1,\"id\":\"t4\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                            "\"fields\":{\"Front\":\"a\"},\"duplicate_check\":{\"fields\":[]},\"created\":1792399225}");
     client_file("rubi", "media", "p1.jpg", "JPEGBYTES");
     note_file("rubi", "a5", "{\"v\":1,\"id\":\"a5\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
                             "\"fields\":{\"Front\":\"y\"},\"media\":[\"../evil.jpg\"],\"created\":1792399211}");
@@ -510,7 +543,12 @@ static void test_inbox(void)
     CHECK(inbox_has("rubi", "a1.json") && inbox_has("rubi", "a4.json") && inbox_has("rubi", "media/p1.jpg"));
     CHECK(!inbox_has("rubi", "a2.json") && !inbox_has("rubi", "a3.json") && !inbox_has("rubi", "a6.json"));
     CHECK(inbox_has("rubi", "Upper.json"));
-    CHECK(!inbox_has("rubi", "media/taken.jpg")); /* (only the rejected a6 named it) */
+    CHECK(inbox_has("rubi", "media/taken.jpg")); /* (the client's: the app never removes inbox media) */
+    CHECK(result_is("rubi", "d1", "rejected", 0) && result_is("rubi", "d2", "rejected", 0) && result_is("rubi", "d3", "rejected", 0));
+    CHECK(f.n_nts == 3); /* (only Mining was added: no stray note type) */
+    CHECK(!result_is("rubi", "v2", "rejected", 0) && !result_is("rubi", "v2", "added", 0) && inbox_has("rubi", "v2.json"));
+    CHECK(result_is("rubi", "t1", "rejected", 0) && result_is("rubi", "t2", "rejected", 0) &&
+          result_is("rubi", "t3", "rejected", 0) && result_is("rubi", "t4", "rejected", 0));
     /* a second run before any sync: the same notes, the store says they exist: still "added" */
     f.adds = 0;
     CHECK(afv_inbox_add(&env, &a, &k) == 0);
@@ -520,14 +558,96 @@ static void test_inbox(void)
     CHECK(afv_inbox_finalize(&env, &a, &k) == 0);
     CHECK(k.final_now == 3 && k.pending == 0);
     CHECK(result_is("rubi", "a1", "added", 1) && result_is("rubi", "a4", "added", 1) && result_is("other", "b1", "added", 1));
-    CHECK(!inbox_has("rubi", "a1.json") && !inbox_has("rubi", "a4.json") && !inbox_has("rubi", "media/p1.jpg"));
+    CHECK(!inbox_has("rubi", "a1.json") && !inbox_has("rubi", "a4.json") && inbox_has("rubi", "media/p1.jpg"));
     /* a client hands the same GUID in again under a new id: exists (the GUID decides) */
     note_file("other", "b3", "{\"v\":1,\"id\":\"b3\",\"guid\":\"SAMEGUID\",\"notetype\":{\"name\":\"Basic\"},"
                              "\"deck\":\"Default\",\"fields\":{\"Front\":\"q\"},\"created\":1792399214}");
     CHECK(afv_inbox_add(&env, &a, &k) == 0 && k.exists == 1 && result_is("other", "b3", "exists", 0));
     {
         int pending = -1;
-        CHECK(afv_inbox_pending(&env, &a, &pending) == 0 && pending == 1);
+        {
+            int unknown = -1;
+            CHECK(afv_inbox_pending(&env, &a, &pending, &unknown) == 0 && pending == 1 && unknown == 1);
+        }
+    }
+    /* a run that stopped between its adds and their records left its journal: j1 was added by it
+     * (its note id is created * 1000), j2's GUID is a desktop note's: added, exists */
+    {
+        char p[600];
+        snprintf(p, sizeof(p), "%s/private/inbox/rubi", root);
+        mkdir(p, 0755);
+        snprintf(p, sizeof(p), "%s/private/inbox/rubi/.adding.json", root);
+        put(p, "{\"v\":1,\"ids\":[\"j1\",\"j2\"]}");
+        f.notes[f.n_notes].nid = 1792399300000LL;
+        f.notes[f.n_notes].ntid = 1001;
+        snprintf(f.notes[f.n_notes].guid, sizeof(f.notes[0].guid), "GUID-J1");
+        f.n_notes++;
+        f.notes[f.n_notes].nid = 1600000000123LL;
+        f.notes[f.n_notes].ntid = 1001;
+        snprintf(f.notes[f.n_notes].guid, sizeof(f.notes[0].guid), "GUID-J2");
+        f.n_notes++;
+        note_file("rubi", "j1", "{\"v\":1,\"id\":\"j1\",\"guid\":\"GUID-J1\",\"notetype\":{\"name\":\"Basic\"},"
+                                "\"deck\":\"Default\",\"fields\":{\"Front\":\"j\"},\"created\":1792399300}");
+        note_file("rubi", "j2", "{\"v\":1,\"id\":\"j2\",\"guid\":\"GUID-J2\",\"notetype\":{\"name\":\"Basic\"},"
+                                "\"deck\":\"Default\",\"fields\":{\"Front\":\"k\"},\"created\":1792399301}");
+        CHECK(afv_inbox_add(&env, &a, &k) == 0);
+        CHECK(result_is("rubi", "j1", "added", 0) && result_is("rubi", "j2", "exists", 0));
+        CHECK(!exists(p)); /* (the journal goes once the records are written) */
+        /* the client removes an outbox report early: the app's own record still decides */
+        snprintf(p, sizeof(p), "%s/outbox/rubi/j1.json", root);
+        remove(p);
+        CHECK(afv_inbox_finalize(&env, &a, &k) == 0 && result_is("rubi", "j1", "added", 1) && !inbox_has("rubi", "j1.json"));
+    }
+}
+
+/* ---------------- the extra roots (AGENTS.md, Security) ---------------- */
+
+/* a test CA made for this test (openssl req -x509, P-256): its subject and SHA-256 fingerprint are
+ * what openssl x509 -subject -fingerprint -sha256 printed */
+static const char test_ca[] =
+    "-----BEGIN CERTIFICATE-----\n"
+    "MIIB0zCCAXmgAwIBAgIUTxQ89XtsOq6Engh/D8BrNilsDnowCgYIKoZIzj0EAwIw\n"
+    "PzEUMBIGA1UECgwLRXhhbXBsZSBPcmcxDTALBgNVBAsMBFN5bmMxGDAWBgNVBAMM\n"
+    "D0V4YW1wbGUgVGVzdCBDQTAeFw0yNjEwMTkxMjM5MTFaFw0zNjEwMTYxMjM5MTFa\n"
+    "MD8xFDASBgNVBAoMC0V4YW1wbGUgT3JnMQ0wCwYDVQQLDARTeW5jMRgwFgYDVQQD\n"
+    "DA9FeGFtcGxlIFRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAR3kI8C\n"
+    "HryAZJJdJW+U9V2kgmCjtsS4V0J3tWSwaDsF1XTmqsymzKOnjraHG7G4Pls05udH\n"
+    "KSq1qvjhSA17Dr7Io1MwUTAdBgNVHQ4EFgQUpifpEBFatsoKG5E8VwcqbInj4FMw\n"
+    "HwYDVR0jBBgwFoAUpifpEBFatsoKG5E8VwcqbInj4FMwDwYDVR0TAQH/BAUwAwEB\n"
+    "/zAKBggqhkjOPQQDAgNIADBFAiEApYxuc+5ZA8ZtwHe1lDKV6yhNHgnIdKNT2SSq\n"
+    "YB0vjw8CIH6huGd+3FGvnKy3+kuMB7JxLPHcE1xva9tSZaGNLJO/\n"
+    "-----END CERTIFICATE-----\n";
+
+static void test_roots(void)
+{
+    AfvArena a;
+    AfvExtraRoots er;
+    char two[2048], sha[65];
+    afv_arena_init(&a, arena_mem, sizeof(arena_mem));
+    CHECK(afv_host_is_ankiweb("sync.ankiweb.net") && afv_host_is_ankiweb("ankiweb.net") &&
+          afv_host_is_ankiweb("SYNC.AnkiWeb.NET") && afv_host_is_ankiweb("sync.ankiweb.net.") &&
+          afv_host_is_ankiweb("a.b.ankiweb.net"));
+    CHECK(!afv_host_is_ankiweb("ankiweb.net.example.org") && !afv_host_is_ankiweb("myankiweb.net") &&
+          !afv_host_is_ankiweb("anki.example.org") && !afv_host_is_ankiweb("localhost"));
+    CHECK(afv_roots_info(test_ca, sizeof(test_ca) - 1, &a, &er) == 0);
+    CHECK(er.present == 1 && er.certs == 1);
+    CHECK(!strcmp(er.subject, "O=Example Org, OU=Sync, CN=Example Test CA"));
+    CHECK(!strcmp(er.fingerprint, "20:FD:04:0B:5F:5E:2C:47:7E:2A:F7:F6:90:94:BE:CA:B6:9C:90:BC:07:19:76:B8:15:6D:F6:83:A0:96:7D:1D"));
+    afv_roots_sha256_hex(test_ca, sizeof(test_ca) - 1, sha);
+    CHECK(!strcmp(er.file_sha256, sha) && strlen(sha) == 64);
+    snprintf(two, sizeof(two), "%s%s", test_ca, test_ca);
+    CHECK(afv_roots_info(two, strlen(two), &a, &er) == 0 && er.certs == 2 && strcmp(er.file_sha256, sha));
+    CHECK(afv_roots_info("not a pem", 9, &a, &er) == 0 && !er.present && !er.certs);
+    {
+        /* a damaged body: no crash, nothing read past it */
+        char bad[sizeof(test_ca)];
+        memcpy(bad, test_ca, sizeof(test_ca));
+        memset(bad + 40, '!', 20);
+        CHECK(afv_roots_info(bad, sizeof(bad) - 1, &a, &er) == 0 && !er.present && er.certs == 1);
+        memcpy(bad, test_ca, sizeof(test_ca));
+        bad[100] = 'A';
+        bad[101] = 'A';
+        CHECK(afv_roots_info(bad, sizeof(bad) - 1, &a, &er) == 0); /* (a valid base64, a wrong DER: walked safely) */
     }
 }
 
@@ -540,6 +660,7 @@ int main(void)
     test_json();
     test_old_rule();
     test_inbox();
+    test_roots();
     rm_rf(tmpdir);
     printf("unit: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

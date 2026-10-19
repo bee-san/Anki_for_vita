@@ -122,7 +122,7 @@ and its size is exactly `128 + 4 (2^B + 1) + 8 N` bytes.
 | 28 | 4 | flags: bit 0 set when every keyed note's key was considered (the builder held them all) |
 | 32 | 8 | the collection's modification time (`col.mod`, ms since 1970; 0 unknown) |
 | 40 | 8 | when the index was built (ms since 1970; 0 unknown) |
-| 48 | 4 | the notes read |
+| 48 | 4 | the notes of the index's note types read (those the request names, or every note type, that have the key field) |
 | 52 | 4 | the notes that gave a key ("keyed") |
 | 56 | 4 | distinct keys left out by the cap on N |
 | 60 | 4 | keys left out by the cap on a bucket |
@@ -144,10 +144,15 @@ smallest keys (a lookup reads at most 512 bytes of keys); of the keys left, the 
 ### Looking a word up
 
 1. Open `<client>.idx`, or, when there is none, `<client>.idx.old` (the previous index, which a
-   publish stopped between its two renames leaves: docs/interface.md); read its 128-byte header.
+   publication stopped between its two renames leaves: [docs/interface.md](interface.md)). When
+   neither is there, try again up to 3 times, 100 ms apart, before taking the index as absent, if
+   the client can run while Anki for Vita writes it (a reader can fall between the writer's steps).
+   Read its 128-byte header.
 2. Refuse the file unless the magic, version 1, the header's size, B <= 16, N <= 1,048,576, the
-   largest bucket <= 64, the check, the request's hash (the one the client asked with) and the size
-   all hold.
+   largest bucket <= 64, the check and the size all hold, **and the request hash in the header is the
+   hash of the client's own request** (the request it wrote, hashed as above). An index made for
+   another request (other fields, other note types) answers another question: a client trusts it
+   only when the hashes are equal.
 3. Read `dir[b]` and `dir[b + 1]` (8 bytes at `128 + 4 b`) for the form key's bucket b. Refuse unless
    `dir[b] <= dir[b + 1] <= N` and the bucket has at most the largest bucket's keys.
 4. Read the bucket's keys (at `128 + 4 (2^B + 1) + 8 dir[b]`). Refuse unless each is in bucket b and
@@ -186,25 +191,48 @@ rebuilds this example, the hashes and the keys above with the reference.
 
 ## Building it (the app)
 
-`afv_index_build` (`src/index/afv_index.h`) takes the notes one at a time from a callback (the note
-type's ID and name, its field names, the note's `flds`), so it fits any engine, and writes the file
-through a callback. It allocates nothing: it works in a block of memory the app gives it. When every
-key fits, it reads the notes once, sorts the keys (heapsort, in place) and writes the directory and
-the keys in 4 KiB pieces, the header last. When they do not fit and the source can start again, it
-counts the keys by their top 8 bits in the first pass and then reads the notes again once per run
-of those 256 ranges that fits, writing the same file; without a restart it keeps the keys that fit
-and says so (flag bit 0 clear, the header's count of keys it could not hold). The memory it needs:
+The builder (`src/index/afv_index.h`) is pushed the collection's note types and notes, so it fits an
+engine whose iteration calls back, as the rslib bridge's `rsl_notetypes_foreach` and
+`rsl_notes_foreach` do. It allocates nothing: the build, its state at the start, lives in a block of
+memory the app gives it. The engine's loop:
 
-| | bytes |
+```c
+AfvIndexBuild *b = afv_index_publish_begin(mem, mem_size, &params, &fs, AFV_INDEX_DIR, client);
+int rc;
+do {
+    /* every note type: its id, name and field names joined by 0x1F; 1 when its notes are indexed */
+    rsl_notetypes_foreach(ctx, notetype_fn, b);         /* notetype_fn calls afv_index_notetype */
+    for (int i = 0; afv_index_indexed(b, i, &id); i++)  /* the note types it said 1 to */
+        rsl_notes_foreach(ctx, id, note_fn, &state);    /* note_fn calls afv_index_note(b, id, flds, len) */
+} while ((rc = afv_index_end_pass(b, 0, &stats)) == AFV_INDEX_AGAIN);
+/* rc 0: published; < 0: failed, the .tmp removed. If the engine's own iteration fails: afv_index_abort(b). */
+```
+
+The note types need only be given in the first pass (later passes may give them again: a lookup).
+The order of the notes does not matter. When every key fits, the first pass is the only one: the
+builder sorts the keys (heapsort, in place), writes the directory and the keys in 4 KiB pieces and
+the header last. When they do not fit, `afv_index_end_pass` returns `AFV_INDEX_AGAIN`: it counted
+the keys by their top 8 bits in the first pass, and wants the same notes again once per run of those
+256 ranges that fits, writing the same file. A pass whose notes differ from the first's fails the
+build. With `last` set (the caller cannot give the notes again) it writes the keys it has and says
+so (flag bit 0 clear, the header's count of keys it could not hold). `afv_index_begin` builds into
+any sink instead of a publication; `afv_index_build` and `afv_index_publish` take the notes from a
+source that is read again for each pass (the host tool and the tests).
+
+The header counts the notes of the index's note types, so an engine that gives only those (as the
+loop above does) and one that gives every note write the same file.
+
+| memory | bytes |
 | --- | ---: |
-| the least, `afv_index_min_mem()` (two fields' copies, the output's two pieces, the pass plan, room for 1,024 keys) | 26,000 (about; the function gives it exactly) |
+| the least, `afv_index_min_mem()`: the build's state (256 note types), two fields' copies, the output's two 4 KiB pieces, the pass plan, room for 1,024 keys | 30,816 on the host (x86-64), 30,728 on 32-bit ARM (the function gives it exactly) |
 | every key in one pass, `afv_index_mem_for(keyed)` | that + 8 per key, in steps of 1,024 keys |
 
-`afv_index_publish` replaces the index the way [docs/interface.md](interface.md) has a file that
-replaces one written, because the Vita's `sceIoRename` refuses an existing name:
+A publication (`afv_index_publish_begin`, or `afv_index_publish` from a source) replaces the index
+the way [docs/interface.md](interface.md) has a file that replaces one written, because the Vita's
+`sceIoRename` refuses an existing name:
 
-1. a leftover of an earlier publish is finished (`<client>.idx` and `<client>.idx.old`: the `.old`
-   goes) or undone (only the `.old`: it is renamed back);
+1. a leftover of an earlier publication is finished (`<client>.idx` and `<client>.idx.old`: the
+   `.old` goes) or undone (only the `.old`: it is renamed back);
 2. the new index is written to `<client>.idx.tmp`, flushed, closed, read back and checked whole
    (`afv_index_check`, as a lookup would read any part of it);
 3. `<client>.idx` is renamed to `<client>.idx.old`, the `.tmp` to `<client>.idx`, and the memory card
@@ -213,7 +241,7 @@ replaces one written, because the Vita's `sceIoRename` refuses an existing name:
 
 A failure at any step removes the `.tmp` and leaves a client the old index or the new one (none only
 when there was none before), never a file that does not check (`tests/index`, with every file system
-call failing in turn, and a publish stopped between the renames).
+call failing in turn, a publication stopped between the renames, and one the engine aborts).
 
 ## Measured
 

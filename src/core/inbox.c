@@ -14,6 +14,7 @@
  * note type definition, the duplicate pass's keys and a result). */
 #define HEADROOM (AFV_INBOX_MEDIA_MAX + AFV_INBOX_NOTETYPE_MAX + 1024u * 1024u)
 #define DUP_GROUPS 8
+#define AFV_PRIVATE_INBOX "private/inbox" /* the app's own record of each inbox note */
 
 /* A note handed in. */
 typedef struct {
@@ -43,6 +44,9 @@ typedef struct {
     int same_guid;         /* the duplicate pass met its own GUID: it is in the collection */
     int64_t dup_nid;       /* a note of the collection, with another GUID, with the same keys */
     int written;   /* its result is in the outbox already (this run) */
+    int unknown_v;         /* "v" is not 1: an interface version this app does not know (left in place) */
+    int recovering;        /* in the journal of a run that stopped while adding it, without a record */
+    const char *nt_why;    /* the rule its note type definition breaks, or NULL */
 } Note;
 
 enum { S_NONE, S_ADDED, S_EXISTS, S_DUPLICATE, S_REJECTED };
@@ -106,6 +110,24 @@ static int has_nul(const AfvJp *p)
 }
 
 /* The current string, copied (NULL: out of memory, or a NUL inside it). */
+/* A tag as docs/interface.md has it: 1-100 bytes, no space, no U+3000 (Anki's other tag separator),
+ * no control character. */
+static int tag_ok(const char *s, size_t n)
+{
+    if (n < 1 || n > AFV_INBOX_TAG_MAX)
+        return 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 || c == 0x7F || c == ' ')
+            return 0;
+        if (c == 0xC2 && i + 1 < n && (unsigned char)s[i + 1] >= 0x80 && (unsigned char)s[i + 1] <= 0x9F)
+            return 0; /* C1 controls */
+        if (c == 0xE3 && i + 2 < n && (unsigned char)s[i + 1] == 0x80 && (unsigned char)s[i + 2] == 0x80)
+            return 0; /* U+3000 */
+    }
+    return 1;
+}
+
 static char *dup_str(AfvArena *a, const AfvJp *p)
 {
     return has_nul(p) ? NULL : afv_arena_strndup(a, p->str, p->str_len);
@@ -119,15 +141,121 @@ static int printable_ascii(const char *s, size_t n)
     return 1;
 }
 
+/* A file of the interface as docs/interface.md has it ("Files"): valid UTF-8 and JSON, no NUL (as a
+ * byte or an escape) anywhere, no key twice in any object. 0; 1 with *why (malformed: the note is
+ * rejected); AFV_E_OOM. */
+typedef struct {
+    uint64_t h;
+    const char *s;
+    size_t n;
+} KeyRec;
+
+static uint64_t key_fnv(const char *s, size_t n)
+{
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t i = 0; i < n; i++)
+        h = (h ^ (unsigned char)s[i]) * 1099511628211ULL;
+    return h;
+}
+
+static int file_check(AfvArena *a, const char *json, size_t n, const char **why)
+{
+    size_t mark = afv_arena_mark(a), start[AFV_JP_DEPTH + 2], nk = 0, used = 0;
+    char *str = (char *)afv_arena_alloc(a, n + 64), *copy = (char *)afv_arena_alloc(a, n + 1);
+    KeyRec *keys = (KeyRec *)afv_arena_alloc(a, sizeof(KeyRec) * (n / 4 + 1));
+    int depth = 0, is_obj[AFV_JP_DEPTH + 2];
+    AfvJpTok t;
+    AfvJp p;
+    *why = NULL;
+    if (!str || !copy || !keys) {
+        afv_arena_release(a, mark);
+        return AFV_E_OOM;
+    }
+    if (!afv_utf8_valid(json, n)) {
+        *why = "the file is not valid UTF-8";
+        goto out;
+    }
+    afv_jp_init_mem(&p, json, n, str, n + 64);
+    while ((t = afv_jp_next(&p)) != AFV_JP_EOF) {
+        if (t == AFV_JP_ERROR) {
+            *why = p.err == AFV_E_TOO_LARGE ? "the file is nested too deeply" : "the file is not valid JSON";
+            break;
+        }
+        if ((t == AFV_JP_STR || t == AFV_JP_KEY) && has_nul(&p)) {
+            *why = "a string in the file holds a NUL character";
+            break;
+        }
+        if ((t == AFV_JP_OBJ || t == AFV_JP_ARR) && depth <= AFV_JP_DEPTH) {
+            start[depth] = nk;
+            is_obj[depth++] = t == AFV_JP_OBJ;
+        } else if ((t == AFV_JP_OBJ_END || t == AFV_JP_ARR_END) && depth > 0) {
+            depth--;
+            if (is_obj[depth])
+                nk = start[depth]; /* (the closed object's keys) */
+        } else if (t == AFV_JP_KEY && depth > 0 && nk < n / 4 + 1) {
+            uint64_t h = key_fnv(p.str, p.str_len);
+            for (size_t i = start[depth - 1]; i < nk; i++)
+                if (keys[i].h == h && keys[i].n == p.str_len && !memcmp(keys[i].s, p.str, p.str_len)) {
+                    *why = "an object in the file has a key twice";
+                    goto out;
+                }
+            memcpy(copy + used, p.str, p.str_len);
+            keys[nk].s = copy + used;
+            keys[nk].n = p.str_len;
+            keys[nk++].h = h;
+            used += p.str_len;
+        }
+    }
+out:
+    afv_arena_release(a, mark);
+    return *why ? 1 : 0;
+}
+
+/* The file's top-level "v", read before anything else (a later version may look different): 0
+ * when there is none or the file is not a JSON object. */
+static int64_t top_v(const char *json, size_t n, char *str, size_t cap)
+{
+    AfvJp p;
+    int64_t v = 0;
+    afv_jp_init_mem(&p, json, n, str, cap);
+    if (afv_jp_next(&p) != AFV_JP_OBJ)
+        return 0;
+    for (;;) {
+        if (afv_jp_next(&p) != AFV_JP_KEY)
+            return v;
+        if (afv_jp_str_is(&p, "v")) {
+            if (afv_jp_next(&p) != AFV_JP_NUM || afv_jp_int(&p, &v))
+                return 0;
+        } else if (afv_jp_skip(&p)) {
+            return v;
+        }
+    }
+}
+
 /* The note's file into nt (its strings in a). 0 (nt->status S_REJECTED with a message when the
  * file is not a valid note), or AFV_E_OOM. */
 static int parse(AfvArena *a, Note *nt, const char *json, size_t n)
 {
     AfvJp p;
     char *str = (char *)afv_arena_alloc(a, n + 64);
-    int v = 0, seen_id = 0, seen_created = 0, rc = 0;
+    int v = 0, seen_id = 0, seen_created = 0, rc = 0, n_tags = 0, seen_dup = 0;
     if (!str)
         return AFV_E_OOM;
+    if (afv_utf8_valid(json, n) && top_v(json, n, str, n + 64) >= 2) {
+        nt->unknown_v = 1;
+        return 0;
+    }
+    {
+        const char *why;
+        int fc = file_check(a, json, n, &why);
+        if (fc < 0)
+            return fc;
+        if (fc) {
+            nt->status = S_REJECTED;
+            nt->message = why;
+            return 0;
+        }
+    }
     afv_jp_init_mem(&p, json, n, str, n + 64);
     if (!afv_utf8_valid(json, n) || afv_jp_next(&p) != AFV_JP_OBJ)
         goto bad;
@@ -139,7 +267,7 @@ static int parse(AfvArena *a, Note *nt, const char *json, size_t n)
             goto bad;
         if (afv_jp_str_is(&p, "v")) {
             int64_t x;
-            if (afv_jp_next(&p) != AFV_JP_NUM || afv_jp_int(&p, &x))
+            if (afv_jp_next(&p) != AFV_JP_NUM || afv_jp_int(&p, &x) || x < 1 || x > 1000000)
                 goto bad;
             v = (int)x;
         } else if (afv_jp_str_is(&p, "id")) {
@@ -207,8 +335,8 @@ static int parse(AfvArena *a, Note *nt, const char *json, size_t n)
                 goto bad;
             afv_arena_sink_init(&tags, a, AFV_INBOX_JSON_MAX);
             while ((more = afv_jp_array_next(&p)) == 1) {
-                if (afv_jp_next(&p) != AFV_JP_STR || !p.str_len || has_nul(&p) || strpbrk(p.str, " \t\r\n\x1f"))
-                    goto bad;
+                if (++n_tags > AFV_INBOX_TAGS_MAX || afv_jp_next(&p) != AFV_JP_STR || has_nul(&p) || !tag_ok(p.str, p.str_len))
+                    goto bad_tag;
                 if (tags.len)
                     afv_sink_put(&tags.sink, " ", 1);
                 afv_sink_put(&tags.sink, p.str, p.str_len);
@@ -234,8 +362,13 @@ static int parse(AfvArena *a, Note *nt, const char *json, size_t n)
             if (more < 0)
                 goto bad;
         } else if (afv_jp_str_is(&p, "created")) {
-            if (afv_jp_next(&p) != AFV_JP_NUM || afv_jp_int(&p, &nt->created) || nt->created <= 0)
+            if (afv_jp_next(&p) != AFV_JP_NUM || afv_jp_int(&p, &nt->created))
                 goto bad;
+            if (nt->created < AFV_INBOX_CREATED_MIN || nt->created > AFV_INBOX_CREATED_MAX) {
+                nt->status = S_REJECTED;
+                nt->message = "created is not between 2006-01-01 and 2100-01-01 (seconds)";
+                return 0;
+            }
             seen_created = 1;
         } else if (afv_jp_str_is(&p, "duplicate_check")) {
             t = afv_jp_next(&p);
@@ -255,6 +388,7 @@ static int parse(AfvArena *a, Note *nt, const char *json, size_t n)
                         goto bad;
                     continue;
                 }
+                seen_dup = 1;
                 if (afv_jp_next(&p) != AFV_JP_ARR)
                     goto bad;
                 while ((more = afv_jp_array_next(&p)) == 1)
@@ -271,11 +405,20 @@ static int parse(AfvArena *a, Note *nt, const char *json, size_t n)
     if (afv_jp_next(&p) != AFV_JP_EOF || v != 1 || !seen_id || !seen_created || !nt->deck ||
         (!nt->nt_name && !nt->nt_id))
         goto bad;
+    if (seen_dup && nt->n_dup < 1) {
+        nt->status = S_REJECTED;
+        nt->message = "duplicate_check lists no field (it takes 1-4)";
+        return 0;
+    }
     if (!nt->tags)
         nt->tags = "";
     if (!nt->guid[0])
         afv_inbox_derive_guid(nt->client, nt->id, nt->guid);
     return rc;
+bad_tag:
+    nt->status = S_REJECTED;
+    nt->message = "a tag is empty, over 100 bytes, or holds a space, U+3000 or a control character, or there are over 32 tags";
+    return 0;
 bad_id:
     nt->status = S_REJECTED;
     nt->message = "the file's id is not its file name's";
@@ -317,19 +460,34 @@ static void fixed_init(Fixed *f, char *buf, size_t cap)
     buf[0] = '\0';
 }
 
+/* A note's result: first the app's own record, private/inbox/<client>/<id>.json (what later syncs
+ * decide by), then its report for the client, outbox/<client>/<id>.json (docs/interface.md: the
+ * outbox is a report; a client that removes one early loses the report, not the note). Both by the
+ * .old rule. */
+static int write_one(const AfvInboxEnv *env, const char *top, const char *client, const char *id, const char *buf,
+                     size_t len)
+{
+    char dir[AFV_PATH_MAX], p[AFV_PATH_MAX];
+    int rc;
+    if (!strncmp(top, "private/", 8) && !path(dir, sizeof(dir), "%s/private", env->root))
+        env->fs->mkdir(env->fs->ud, dir);
+    if ((rc = path(dir, sizeof(dir), "%s/%s", env->root, top)))
+        return rc;
+    env->fs->mkdir(env->fs->ud, dir);
+    if ((rc = path(dir, sizeof(dir), "%s/%s/%s", env->root, top, client)) || (rc = path(p, sizeof(p), "%s/%s.json", dir, id)))
+        return rc;
+    env->fs->mkdir(env->fs->ud, dir);
+    return afv_fs_replace(env->fs, p, buf, len);
+}
+
 static int write_result(const AfvInboxEnv *env, const char *client, const char *id, int status, int synced,
                         int64_t nid, const char *message)
 {
-    char buf[640], dir[AFV_PATH_MAX], p[AFV_PATH_MAX];
+    char buf[640];
     Fixed f;
     int rc;
-    if ((rc = path(dir, sizeof(dir), "%s/outbox", env->root)))
-        return rc;
-    env->fs->mkdir(env->fs->ud, dir);
-    if ((rc = path(dir, sizeof(dir), "%s/outbox/%s", env->root, client)) ||
-        (rc = path(p, sizeof(p), "%s/%s.json", dir, id)))
-        return rc;
-    env->fs->mkdir(env->fs->ud, dir);
+    if (status == S_REJECTED)
+        nid = 0; /* (docs/interface.md: 0 for rejected) */
     fixed_init(&f, buf, sizeof(buf));
     afv_sink_puts(&f.sink, "{\"v\":1,\"id\":");
     afv_sink_jstr(&f.sink, id, strlen(id));
@@ -340,14 +498,19 @@ static int write_result(const AfvInboxEnv *env, const char *client, const char *
     afv_sink_puts(&f.sink, ",\"time\":");
     afv_sink_i64(&f.sink, env->now);
     afv_sink_puts(&f.sink, ",\"message\":");
-    afv_sink_jstr(&f.sink, message ? message : "", message ? strlen(message) : 0);
+    if (status == S_REJECTED && message)
+        afv_sink_jstr(&f.sink, message, strlen(message));
+    else
+        afv_sink_puts(&f.sink, "\"\"");
     afv_sink_puts(&f.sink, "}\n");
     if (f.sink.err)
         return f.sink.err;
-    return afv_fs_replace(env->fs, p, buf, f.len);
+    if ((rc = write_one(env, AFV_PRIVATE_INBOX, client, id, buf, f.len)))
+        return rc;
+    return write_one(env, "outbox", client, id, buf, f.len);
 }
 
-/* The note's earlier result: its status (S_*) and whether it was synced; S_NONE when there is none. */
+/* The note's earlier result (the app's own record): its status (S_*) and whether it was synced; S_NONE when there is none. */
 static int read_result(const AfvInboxEnv *env, AfvArena *a, const char *client, const char *id, int *synced,
                        int64_t *nid)
 {
@@ -357,7 +520,7 @@ static int read_result(const AfvInboxEnv *env, AfvArena *a, const char *client, 
     int status = S_NONE;
     *synced = 0;
     *nid = 0;
-    if (path(p, sizeof(p), "%s/outbox/%s/%s.json", env->root, client, id) ||
+    if (path(p, sizeof(p), "%s/" AFV_PRIVATE_INBOX "/%s/%s.json", env->root, client, id) ||
         afv_fs_read(env->fs, a, p, 4096, 1, &json, &len))
         return S_NONE;
     afv_jp_init_mem(&jp, json, len, str, sizeof(str));
@@ -385,73 +548,16 @@ static int read_result(const AfvInboxEnv *env, AfvArena *a, const char *client, 
     return status;
 }
 
-/* ---------------- the media files a client's inbox still names ---------------- */
-
-typedef struct {
-    const AfvInboxEnv *env;
-    AfvArena *a;
-    const char *client;
-    const char *skip;       /* the note being removed */
-    const char *const *want;
-    int n_want;
-    int *named;             /* named[i]: another note names want[i] */
-} Names;
-
-static int names_note(void *ctx, const char *name, int is_dir)
-{
-    Names *nm = (Names *)ctx;
-    size_t len = strlen(name), mark = afv_arena_mark(nm->a), n;
-    char p[AFV_PATH_MAX], *json;
-    Note note;
-    if (is_dir || len < 6 || strcmp(name + len - 5, ".json") || !afv_name_id(name, len - 5) ||
-        (len - 5 == strlen(nm->skip) && !memcmp(name, nm->skip, len - 5)))
-        return 0;
-    if (path(p, sizeof(p), "%s/inbox/%s/%s", nm->env->root, nm->client, name) ||
-        afv_fs_read(nm->env->fs, nm->a, p, AFV_INBOX_JSON_MAX, 0, &json, &n))
-        return 0;
-    memset(&note, 0, sizeof(note));
-    memcpy(note.client, nm->client, strlen(nm->client) + 1);
-    memcpy(note.id, name, len - 5);
-    note.id[len - 5] = '\0';
-    if (!parse(nm->a, &note, json, n))
-        for (int i = 0; i < note.n_media; i++)
-            for (int k = 0; k < nm->n_want; k++)
-                if (!strcmp(note.media[i], nm->want[k]))
-                    nm->named[k] = 1;
-    afv_arena_release(nm->a, mark);
-    return 0;
-}
-
-/* The note's file goes, then the media files no other note of the client names. */
+/* The note's file goes once its result is final. Its media files stay: they are the client's
+ * (docs/interface.md), which may name them again in a later note. */
 static int remove_note(const AfvInboxEnv *env, AfvArena *a, const Note *nt)
 {
-    char p[AFV_PATH_MAX], dir[AFV_PATH_MAX];
-    size_t mark = afv_arena_mark(a);
-    int named[AFV_INBOX_MEDIA_PER_NOTE], rc;
-    Names nm;
-    if ((rc = path(p, sizeof(p), "%s/inbox/%s/%s.json", env->root, nt->client, nt->id)) ||
-        (rc = env->fs->remove(env->fs->ud, p)))
+    char p[AFV_PATH_MAX];
+    int rc;
+    (void)a;
+    if ((rc = path(p, sizeof(p), "%s/inbox/%s/%s.json", env->root, nt->client, nt->id)))
         return rc;
-    if (!nt->n_media)
-        return 0;
-    memset(named, 0, sizeof(named));
-    nm.env = env;
-    nm.a = a;
-    nm.client = nt->client;
-    nm.skip = nt->id;
-    nm.want = nt->media;
-    nm.n_want = nt->n_media;
-    nm.named = named;
-    if ((rc = path(dir, sizeof(dir), "%s/inbox/%s", env->root, nt->client)) ||
-        (rc = env->fs->list(env->fs->ud, dir, names_note, &nm))) {
-        afv_arena_release(a, mark);
-        return rc;
-    }
-    afv_arena_release(a, mark);
-    for (int i = 0; i < nt->n_media; i++)
-        if (!named[i] && !path(p, sizeof(p), "%s/inbox/%s/media/%s", env->root, nt->client, nt->media[i]))
-            env->fs->remove(env->fs->ud, p);
-    return 0;
+    return env->fs->remove(env->fs->ud, p);
 }
 
 /* ---------------- a batch ---------------- */
@@ -473,7 +579,110 @@ typedef struct {
     AfvInboxCounts *k;
     int rc;
     const char *client;
+    const char *adding;    /* the client's journal of an earlier run: ids joined by \n, or NULL */
 } Batch;
+
+/* A client's note type definition, checked before rslib sees it, so that a note type the app
+ * cannot use is never added to the collection: a JSON object with a "name", 1-64 "flds" with
+ * distinct names, and at least one of "tmpls". 0; AFV_E_PARSE or AFV_E_TOO_LARGE (each rejects the
+ * note); AFV_E_OOM. rslib then gives it a free id if its own is taken, and marks it for the sync
+ * (usn -1, mod now: docs/engine.md). */
+static int check_definition(AfvArena *a, const char *json, size_t n, const char **why)
+{
+    size_t mark = afv_arena_mark(a);
+    char *str = (char *)afv_arena_alloc(a, n + 64);
+    const char *names[AFV_FIELDS_MAX];
+    int n_f = 0, n_t = 0, has_name = 0, more, rc = AFV_E_PARSE;
+    AfvJpTok t;
+    AfvJp p;
+    if (!str)
+        return AFV_E_OOM;
+    *why = NULL;
+    {
+        int fc = file_check(a, json, n, why);
+        if (fc) {
+            afv_arena_release(a, mark);
+            return fc < 0 ? fc : AFV_E_PARSE;
+        }
+    }
+    afv_jp_init_mem(&p, json, n, str, n + 64);
+    if (afv_jp_next(&p) != AFV_JP_OBJ)
+        goto out;
+    while ((t = afv_jp_next(&p)) != AFV_JP_OBJ_END) {
+        if (t != AFV_JP_KEY)
+            goto out;
+        if (afv_jp_str_is(&p, "name")) {
+            if (afv_jp_next(&p) != AFV_JP_STR || !p.str_len || has_nul(&p))
+                goto out;
+            has_name = 1;
+        } else if (afv_jp_str_is(&p, "type")) {
+            int64_t type = -1;
+            if (afv_jp_next(&p) != AFV_JP_NUM || afv_jp_int(&p, &type) || type != 0) {
+                *why = "the note type definition is not a standard one (\"type\": 0); cloze note types are not taken";
+                goto out;
+            }
+        } else if (afv_jp_str_is(&p, "flds")) {
+            if (afv_jp_next(&p) != AFV_JP_ARR)
+                goto out;
+            while ((more = afv_jp_array_next(&p)) == 1) {
+                if (afv_jp_next(&p) != AFV_JP_OBJ)
+                    goto out;
+                if (n_f >= AFV_FIELDS_MAX) {
+                    rc = AFV_E_TOO_LARGE;
+                    *why = "the note type definition has over 64 fields";
+                    goto out;
+                }
+                names[n_f] = NULL;
+                while ((t = afv_jp_next(&p)) != AFV_JP_OBJ_END) {
+                    if (t != AFV_JP_KEY)
+                        goto out;
+                    if (afv_jp_str_is(&p, "name")) {
+                        if (afv_jp_next(&p) != AFV_JP_STR || !p.str_len)
+                            goto out;
+                        if (!(names[n_f] = dup_str(a, &p))) {
+                            rc = has_nul(&p) ? AFV_E_PARSE : AFV_E_OOM;
+                            goto out;
+                        }
+                    } else if (afv_jp_skip(&p)) {
+                        goto out;
+                    }
+                }
+                if (!names[n_f])
+                    goto out;
+                for (int i = 0; i < n_f; i++)
+                    if (!strcmp(names[i], names[n_f]))
+                        goto out;
+                n_f++;
+            }
+            if (more < 0)
+                goto out;
+        } else if (afv_jp_str_is(&p, "tmpls")) {
+            if (afv_jp_next(&p) != AFV_JP_ARR)
+                goto out;
+            while ((more = afv_jp_array_next(&p)) == 1) {
+                if (afv_jp_skip(&p))
+                    goto out;
+                if (++n_t > AFV_INBOX_TEMPLATES_MAX) {
+                    *why = "the note type definition has over 32 templates";
+                    goto out;
+                }
+            }
+            if (more < 0)
+                goto out;
+        } else if (afv_jp_skip(&p)) {
+            goto out;
+        }
+    }
+    if (afv_jp_next(&p) == AFV_JP_EOF && has_name && n_f >= 1 && n_t >= 1)
+        rc = 0;
+    else if (!*why)
+        *why = "the note type definition needs a name, 1-64 fields with unique non-empty names and 1-32 templates";
+out:
+    if (rc == AFV_E_PARSE && p.err == AFV_E_TOO_LARGE)
+        rc = AFV_E_TOO_LARGE;
+    afv_arena_release(a, mark);
+    return rc;
+}
 
 static int resolve_notetype(Batch *b, Note *nt)
 {
@@ -502,7 +711,8 @@ static int resolve_notetype(Batch *b, Note *nt)
         if ((rc = path(p, sizeof(p), "%s/inbox/%s/notetypes/%s", b->env->root, nt->client, nt->definition)) == 0) {
             rc = afv_fs_read(b->env->fs, b->a, p, AFV_INBOX_NOTETYPE_MAX, 0, &json, &len);
             if (rc == 0) {
-                rc = afv_utf8_valid(json, len) ? st->notetype_add(st->ud, json, len, out) : AFV_E_PARSE;
+                if (!(rc = check_definition(b->a, json, len, &nt->nt_why)))
+                    rc = st->notetype_add(st->ud, json, len, out);
                 if (rc == 0)
                     say(b->env, "inbox: a client's note type definition added as a new note type");
             } else if (rc > 0 || rc == AFV_E_TOO_LARGE) {
@@ -669,6 +879,97 @@ static int read_media(Batch *b, const Note *nt, const char *name, char **data, s
     return rc;
 }
 
+/* ---------------- the journal of the notes being added ---------------- */
+
+/* Before a batch's adds, private/inbox/<client>/.adding.json lists their ids; it goes after their
+ * records are written. A run that stopped between an add and its record leaves the journal: the next
+ * run knows those notes may be in the collection by its own add (docs/interface.md: a note this app
+ * added keeps the result added). ".adding" is no note's id (ids have no dot). */
+static int journal_write(const Batch *b)
+{
+    size_t mark = afv_arena_mark(b->a), cap = 64u + (size_t)b->n * (AFV_ID_MAX + 4u);
+    char *buf = (char *)afv_arena_alloc(b->a, cap);
+    Fixed f;
+    int rc, any = 0;
+    if (!buf)
+        return AFV_E_OOM;
+    fixed_init(&f, buf, cap);
+    afv_sink_puts(&f.sink, "{\"v\":1,\"ids\":[");
+    for (int i = 0; i < b->n; i++) {
+        const Note *nt = &b->notes[i];
+        if (nt->status || nt->dup_of >= 0)
+            continue;
+        if (any++)
+            afv_sink_puts(&f.sink, ",");
+        afv_sink_jstr(&f.sink, nt->id, strlen(nt->id));
+    }
+    afv_sink_puts(&f.sink, "]}\n");
+    rc = f.sink.err ? f.sink.err : any ? write_one(b->env, AFV_PRIVATE_INBOX, b->client, ".adding", buf, f.len) : 0;
+    afv_arena_release(b->a, mark);
+    return rc;
+}
+
+static void journal_remove(const Batch *b)
+{
+    char p[AFV_PATH_MAX];
+    if (!path(p, sizeof(p), "%s/" AFV_PRIVATE_INBOX "/%s/.adding.json", b->env->root, b->client))
+        afv_fs_remove_all(b->env->fs, p);
+}
+
+/* The client's journal, if an earlier run left one: its ids joined by \n (in the arena), or NULL. */
+static const char *journal_read(const AfvInboxEnv *env, AfvArena *a, const char *client)
+{
+    char p[AFV_PATH_MAX], *json, *out, *str;
+    size_t len, at = 0;
+    AfvJp jp;
+    int more;
+    if (path(p, sizeof(p), "%s/" AFV_PRIVATE_INBOX "/%s/.adding.json", env->root, client) ||
+        afv_fs_read(env->fs, a, p, AFV_INBOX_JSON_MAX, 1, &json, &len) || !(out = (char *)afv_arena_alloc(a, len + 2)) ||
+        !(str = (char *)afv_arena_alloc(a, len + 64)))
+        return NULL;
+    out[0] = '\n';
+    at = 1;
+    afv_jp_init_mem(&jp, json, len, str, len + 64);
+    if (afv_jp_next(&jp) != AFV_JP_OBJ)
+        return NULL;
+    while (afv_jp_next(&jp) == AFV_JP_KEY) {
+        if (!afv_jp_str_is(&jp, "ids")) {
+            if (afv_jp_skip(&jp))
+                return NULL;
+            continue;
+        }
+        if (afv_jp_next(&jp) != AFV_JP_ARR)
+            return NULL;
+        while ((more = afv_jp_array_next(&jp)) == 1) {
+            if (afv_jp_next(&jp) != AFV_JP_STR || !afv_name_id(jp.str, jp.str_len) || at + jp.str_len + 2 > len + 2)
+                return NULL;
+            memcpy(out + at, jp.str, jp.str_len);
+            at += jp.str_len;
+            out[at++] = '\n';
+        }
+        if (more < 0)
+            return NULL;
+    }
+    out[at] = '\0';
+    return out;
+}
+
+static int journal_has(const char *journal, const char *id)
+{
+    size_t n = strlen(id);
+    for (const char *p = journal; p && (p = strstr(p, id)) != NULL; p += n)
+        if (p[-1] == '\n' && p[n] == '\n')
+            return 1;
+    return 0;
+}
+
+/* The note this app added for this id before it stopped: rslib gives a note added with "created" the
+ * id created * 1000, or the next free one. */
+static int ours(const Note *nt)
+{
+    return nt->nid >= nt->created * 1000 && nt->nid < nt->created * 1000 + 1000;
+}
+
 static int process(Batch *b)
 {
     const AfvStore *st = b->env->store;
@@ -683,8 +984,9 @@ static int process(Batch *b)
             if (rc < 0 && rc != AFV_E_PARSE && rc != AFV_E_TOO_LARGE)
                 return rc;
             nt->status = S_REJECTED;
-            nt->message = rc == AFV_E_PARSE       ? "the note type definition is not one Anki accepts"
-                          : rc == AFV_E_TOO_LARGE ? "the note type has more fields than the app handles (64)"
+            nt->message = nt->nt_why ? nt->nt_why
+                          : rc == AFV_E_PARSE     ? "the note type definition is not one Anki accepts"
+                          : rc == AFV_E_TOO_LARGE ? "the note type is too large for the app (over 64 fields, or nested too deeply)"
                                                   : "the note type is not in the collection, and no definition came with it";
             rc = 0;
             continue;
@@ -749,7 +1051,9 @@ static int process(Batch *b)
     /* 2. the duplicate check (the GUID check is the store's, at the add) */
     if (!rc)
         rc = duplicate_pass(b);
-    /* 3. media, then the notes */
+    /* 3. media, then the notes, the journal first */
+    if (!rc)
+        rc = journal_write(b);
     for (int i = 0; i < b->n && !rc; i++) {
         Note *nt = &b->notes[i];
         AfvStoreNote sn;
@@ -791,8 +1095,9 @@ static int process(Batch *b)
         sn.created = nt->created;
         if ((rc = st->add_note(st->ud, &sn, &nt->nid, &existed)))
             break;
-        /* added before but never synced: still "added" (docs/interface.md) */
-        nt->status = existed && !nt->prev_added ? S_EXISTS : S_ADDED;
+        /* added before but never synced, or added by a run that stopped before its record: still
+         * "added" (docs/interface.md) */
+        nt->status = existed && !nt->prev_added && !(nt->recovering && ours(nt)) ? S_EXISTS : S_ADDED;
         if (!existed)
             b->k->inserted++;
         /* its result at once, so that an interruption between an add and its result is one note
@@ -821,6 +1126,8 @@ static int process(Batch *b)
         if (nt->status == S_DUPLICATE || nt->status == S_REJECTED) /* final */
             remove_note(b->env, b->a, nt);
     }
+    if (!rc)
+        journal_remove(b);
     return rc;
 }
 
@@ -877,6 +1184,7 @@ static int scan_note(void *ctx, const char *name, int is_dir)
             return 0;
         }
         nt->prev_added = prev == S_ADDED;
+        nt->recovering = prev == S_NONE && journal_has(b->adding, nt->id);
     }
     if ((rc = path(p, sizeof(p), "%s/inbox/%s/%s", b->env->root, nt->client, name)))
         return 0;
@@ -890,6 +1198,10 @@ static int scan_note(void *ctx, const char *name, int is_dir)
         return rc;
     } else if ((rc = parse(b->a, nt, json, n))) {
         return rc;
+    }
+    if (nt->unknown_v) {
+        say(b->env, "inbox: a note of an interface version this app does not know is left in place");
+        return 0;
     }
     b->n++;
     return 0;
@@ -915,6 +1227,7 @@ static int scan_client(void *ctx, const char *name, int is_dir)
         return 0;
     c->b->client = name;
     s.b = c->b;
+    c->b->adding = journal_read(c->env, c->a, name);
     s.base = afv_arena_mark(c->a);
     rc = c->env->fs->list(c->env->fs->ud, dir, scan_note, &s);
     if (!rc && c->b->n)
@@ -962,6 +1275,7 @@ typedef struct {
     const char *client;
     int finalize;
     int pending;
+    int unknown; /* files of a later version, left alone */
 } Final;
 
 static int final_note(void *ctx, const char *name, int is_dir)
@@ -980,7 +1294,16 @@ static int final_note(void *ctx, const char *name, int is_dir)
     nt.id[len - 5] = '\0';
     status = read_result(f->env, f->a, nt.client, nt.id, &synced, &nid);
     if (status != S_ADDED && status != S_EXISTS) {
-        f->pending += status == S_NONE; /* (not handed in yet: the next sync's) */
+        if (status == S_NONE) { /* not handed in yet: the next sync's, unless of a later version */
+            char *str;
+            int later = 0;
+            if (!path(p, sizeof(p), "%s/inbox/%s/%s", f->env->root, nt.client, name) &&
+                !afv_fs_read(f->env->fs, f->a, p, AFV_INBOX_JSON_MAX, 0, &json, &n) &&
+                (str = (char *)afv_arena_alloc(f->a, n + 64)) != NULL)
+                later = afv_utf8_valid(json, n) && top_v(json, n, str, n + 64) >= 2;
+            f->pending += !later;
+            f->unknown += later;
+        }
         afv_arena_release(f->a, mark);
         return 0;
     }
@@ -1012,7 +1335,7 @@ static int final_client(void *ctx, const char *name, int is_dir)
     return f->env->fs->list(f->env->fs->ud, dir, final_note, f);
 }
 
-static int walk_final(const AfvInboxEnv *env, AfvArena *a, AfvInboxCounts *k, int finalize, int *pending)
+static int walk_final(const AfvInboxEnv *env, AfvArena *a, AfvInboxCounts *k, int finalize, int *pending, int *unknown)
 {
     char dir[AFV_PATH_MAX];
     Final f;
@@ -1025,22 +1348,25 @@ static int walk_final(const AfvInboxEnv *env, AfvArena *a, AfvInboxCounts *k, in
     f.client = NULL;
     f.finalize = finalize;
     f.pending = 0;
+    f.unknown = 0;
     if ((rc = path(dir, sizeof(dir), "%s/inbox", env->root)))
         return rc;
     rc = env->fs->list(env->fs->ud, dir, final_client, &f);
     *pending = f.pending;
+    if (unknown)
+        *unknown = f.unknown;
     return rc;
 }
 
 int afv_inbox_finalize(const AfvInboxEnv *env, AfvArena *a, AfvInboxCounts *k)
 {
-    int rc = walk_final(env, a, k, 1, &k->pending);
+    int rc = walk_final(env, a, k, 1, &k->pending, &k->unknown);
     if (k->final_now)
         say(env, "inbox: %d notes final: the server has them", k->final_now);
     return rc;
 }
 
-int afv_inbox_pending(const AfvInboxEnv *env, AfvArena *a, int *pending)
+int afv_inbox_pending(const AfvInboxEnv *env, AfvArena *a, int *pending, int *unknown)
 {
-    return walk_final(env, a, NULL, 0, pending);
+    return walk_final(env, a, NULL, 0, pending, unknown);
 }

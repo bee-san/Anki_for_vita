@@ -4,6 +4,7 @@
 #include <psp2/io/dirent.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
+#include <psp2/kernel/threadmgr.h>
 #include <string.h>
 
 #include "errors.h"
@@ -149,6 +150,19 @@ static int v_list(void *ud, const char *dir, int (*fn)(void *ctx, const char *na
     return rc < 0 ? rc : 0;
 }
 
+static int v_seek(void *ud, void *fh, uint64_t off)
+{
+    VitaFile *f = (VitaFile *)fh;
+    (void)ud;
+    return sceIoLseek(f->fd, (SceOff)off, SCE_SEEK_SET) == (SceOff)off ? 0 : AFV_E_SYNC_LOCAL;
+}
+
+static void v_sleep_ms(void *ud, unsigned ms)
+{
+    (void)ud;
+    sceKernelDelayThread((SceUInt)ms * 1000u);
+}
+
 static int v_mkdir(void *ud, const char *dir)
 {
     int rc = sceIoMkdir(dir, 0777);
@@ -169,4 +183,6 @@ void afv_vita_fs(AfvFs *fs)
     fs->sync = v_sync;
     fs->list = v_list;
     fs->mkdir = v_mkdir;
+    fs->seek = v_seek;
+    fs->sleep_ms = v_sleep_ms;
 }

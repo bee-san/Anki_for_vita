@@ -1,12 +1,9 @@
 /* The file interface's names (docs/interface.md, "Names"), checked before any of them becomes part
  * of a path: a client's name and a note's id ([a-z0-9_-], lower case only: names that differ only
- * in case may be one file on the memory card), and a media file's name and a note type file's: a
- * name Anki 26.09.3 stores as it is (rslib media/files.rs normalize_filename,
- * add_data_to_folder_uniquely), so the fields' references stay right: well-formed UTF-8, at most 120
- * bytes, lower case, NFC, none of [ ] < > : " / ? * ^ \ |, no control character, no-break space or
- * unassigned code point, not a Windows device name, not ending in a space or a dot, not thumbs.db or
- * .ds_store, not . or ... The checks of case, NFC and assignment are conservative stand-ins for
- * Unicode's tables (names.c says which scripts and ranges). */
+ * in case may be one file on the memory card), and a media file's name and a note type file's:
+ * 1-120 characters of [a-z0-9._-] (so that Anki 26.09.3's rslib, media/files.rs, stores it
+ * unchanged), not starting or ending with a dot, not a Windows device name alone or before a dot,
+ * not thumbs.db. */
 #ifndef AFV_NAMES_H
 #define AFV_NAMES_H
 

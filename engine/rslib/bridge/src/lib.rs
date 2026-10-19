@@ -286,7 +286,36 @@ impl From<AnkiError> for Fail {
             AnkiError::DatabaseCheckRequired => RSL_E_SANITY,
             _ => RSL_E_INTERNAL,
         };
-        let mut msg = e.message(&tr);
+        let mut msg = match &e {
+            // AGENTS.md: messages name no media file. rslib's file errors carry the path, and some
+            // of its input errors put a media file's name after a colon ("bad media checksum:
+            // NAME"): a file error says only what failed, an input error only its first part.
+            AnkiError::FileIoError { source } => {
+                // FileOp is anki_io's (not re-exported): its variant's name, without CopyFrom's path
+                let op = format!("{:?}", source.op);
+                let what = match op.split('(').next().unwrap_or("") {
+                    "Open" => "open",
+                    "Read" => "read",
+                    "Create" => "create",
+                    "Write" => "write",
+                    "Remove" => "remove",
+                    "CopyFrom" => "copy",
+                    "Persist" | "Sync" => "save",
+                    "Metadata" => "read the size of",
+                    "SetFileTimes" => "set the time of",
+                    _ => "use",
+                };
+                format!("file system: could not {what} a file ({})", source.source.kind())
+            }
+            AnkiError::InvalidInput { .. } => {
+                let m = e.message(&tr);
+                match m.split_once(':') {
+                    Some((head, _)) if !head.trim().is_empty() => head.trim().to_string(),
+                    _ => m,
+                }
+            }
+            _ => e.message(&tr),
+        };
         if let AnkiError::NetworkError { source } = &e {
             if !source.info.is_empty() && !msg.contains(&source.info) {
                 msg = format!("{msg} ({})", source.info);

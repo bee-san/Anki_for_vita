@@ -6,7 +6,9 @@
 # device against tests/infra's local official sync server (TLS front, test CA), refclient.py as the
 # desktop. Never AnkiWeb.
 set -euo pipefail
-export AFV_TOOLCHAIN=/opt/afv-toolchain JOBS=${JOBS:-5}
-export WORK=${TMPDIR:-/tmp}/rslib-host CARGO_HOME=${TMPDIR:-/tmp}/rslib-cargo
+# No network: the image has the toolchain and every download (AFV_PREFETCH, engine/rslib/ci/prefetch.sh);
+# the suite talks only to the local server on the loopback interface.
+export AFV_TOOLCHAIN=/opt/afv-toolchain AFV_PREFETCH=/opt/afv-prefetch JOBS=${JOBS:-5}
+export WORK=${TMPDIR:-/tmp}/rslib-host
 bash engine/rslib/build.sh setup host host-vfs
 bash engine/rslib/build.sh test

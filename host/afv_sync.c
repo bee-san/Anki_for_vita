@@ -3,7 +3,11 @@
  * interface.json, status.json, inbox/, outbox/, index/ and private/ (account.json, collection.anki2,
  * collection.media/, log.txt, extra_roots.pem).
  *
- *   afv-sync --root ROOT sign-in --server URL --user USER   (the password from $ANKI_SYNC_PASS)
+ *   afv-sync --root ROOT sign-in --server URL --user USER [--trust-roots SHA256]
+ *                                          (the password from $ANKI_SYNC_PASS; SHA256: the extra
+ *                                          roots file's, as `roots` shows it, trusted for this host)
+ *   afv-sync --root ROOT roots              what private/extra_roots.pem holds (the Account screen's)
+ *   afv-sync --root ROOT trust SHA256|off   the signed-in account's extra-roots pin
  *   afv-sync --root ROOT sync [--download | --upload]
  *   afv-sync --root ROOT sign-out | account
  *
@@ -97,7 +101,7 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++) {
         if (argv[i][0] == '-') {
             if (!strcmp(argv[i], "--root") || !strcmp(argv[i], "--server") || !strcmp(argv[i], "--user") ||
-                !strcmp(argv[i], "--stop-after"))
+                !strcmp(argv[i], "--stop-after") || !strcmp(argv[i], "--trust-roots"))
                 i++;
             continue;
         }
@@ -133,7 +137,7 @@ int main(int argc, char **argv)
             fprintf(stderr, "afv-sync: sign-in needs --server, --user and $ANKI_SYNC_PASS\n");
             return 2;
         }
-        rc = afv_sync_sign_in(&a, server, user, pass, &ui, msg, sizeof(msg));
+        rc = afv_sync_sign_in_trusting(&a, server, user, pass, arg_value(argc, argv, "--trust-roots"), &ui, msg, sizeof(msg));
         printf("{\"rc\":%d,\"message\":", rc);
         json_out(msg);
         printf("}\n");
@@ -143,8 +147,21 @@ int main(int argc, char **argv)
     } else if (!strcmp(cmd, "account")) {
         AfvSyncAccount acc;
         rc = afv_sync_account_load(&acc);
-        printf("{\"rc\":%d,\"signed_in\":%d,\"extra_roots\":%d,\"last_sync\":%lld}\n", rc, acc.signed_in,
-               acc.extra_roots, (long long)acc.last_sync);
+        printf("{\"rc\":%d,\"signed_in\":%d,\"extra_roots\":%d,\"extra_roots_changed\":%d,\"last_sync\":%lld}\n", rc,
+               acc.signed_in, acc.extra_roots, acc.extra_roots_changed, (long long)acc.last_sync);
+    } else if (!strcmp(cmd, "roots")) {
+        AfvExtraRoots er;
+        rc = afv_sync_extra_roots_info(&a, &er);
+        printf("{\"rc\":%d,\"present\":%d,\"certs\":%d,\"subject\":", rc, er.present, er.certs);
+        json_out(er.subject);
+        printf(",\"fingerprint\":\"%s\",\"file_sha256\":\"%s\"}\n", er.fingerprint, er.file_sha256);
+    } else if (!strcmp(cmd, "trust")) {
+        const char *sha = NULL;
+        for (int i = 1; i < argc; i++)
+            if (!strcmp(argv[i], "trust") && i + 1 < argc)
+                sha = argv[i + 1];
+        rc = !sha ? 2 : afv_sync_trust(&a, strcmp(sha, "off") ? sha : NULL);
+        printf("{\"rc\":%d}\n", rc);
     } else if (!strcmp(cmd, "sync")) {
         AfvSyncResult r;
         int mode = has_arg(argc, argv, "--download") ? AFV_SYNC_FULL_DOWNLOAD

@@ -137,3 +137,13 @@ int afv_fs_remove_all(const AfvFs *fs, const char *path)
         rc = fs->sync(fs->ud, path);
     return rc;
 }
+
+int afv_fs_read_shared(const AfvFs *fs, AfvArena *a, const char *path, size_t max, char **data, size_t *len)
+{
+    int rc = afv_fs_read(fs, a, path, max, 1, data, len);
+    for (int i = 0; i < 3 && rc == AFV_FS_ABSENT && fs->sleep_ms; i++) {
+        fs->sleep_ms(fs->ud, 100);
+        rc = afv_fs_read(fs, a, path, max, 1, data, len);
+    }
+    return rc;
+}

@@ -22,12 +22,18 @@
 #define AFV_INBOX_BATCH 128
 #define AFV_INBOX_MEDIA_PER_NOTE 32
 #define AFV_INBOX_DUP_FIELDS 4
+#define AFV_INBOX_TAGS_MAX 32
+#define AFV_INBOX_TAG_MAX 100              /* bytes of one tag */
+#define AFV_INBOX_CREATED_MIN 1136073600LL /* 2006-01-01 */
+#define AFV_INBOX_CREATED_MAX 4102444800LL /* 2100-01-01 */
+#define AFV_INBOX_TEMPLATES_MAX 32
 
 typedef struct {
     int added, exists, duplicate, rejected; /* this run's results */
     int inserted;                           /* notes the collection took in this run (new to it) */
     int final_now;                          /* results made final by afv_inbox_finalize */
     int pending;                            /* inbox notes whose result is not final */
+    int unknown;                            /* inbox files of a later version, left alone */
 } AfvInboxCounts;
 
 typedef struct {
@@ -48,8 +54,9 @@ int afv_inbox_add(const AfvInboxEnv *env, AfvArena *a, AfvInboxCounts *k);
  * inbox note whose result is added or exists becomes final (synced), its file and the media files no
  * other inbox note names removed. Also counts what is still pending. */
 int afv_inbox_finalize(const AfvInboxEnv *env, AfvArena *a, AfvInboxCounts *k);
-/* The inbox notes not final yet (for status.json), without changing anything. */
-int afv_inbox_pending(const AfvInboxEnv *env, AfvArena *a, int *pending);
+/* The inbox notes not final yet, and the files of a later version left alone (status.json's pending
+ * and unknown), without changing anything. unknown may be NULL. */
+int afv_inbox_pending(const AfvInboxEnv *env, AfvArena *a, int *pending, int *unknown);
 /* The interface's GUID of a note without one: base91 (Anki's alphabet), most significant digit
  * first, of the first 64 bits (big-endian) of the SHA-256 of "<client>:<id>". */
 void afv_inbox_derive_guid(const char *client, const char *id, char out[16]);

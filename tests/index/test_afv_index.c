@@ -147,16 +147,43 @@ typedef struct {
     int rewinds, shrink_on_rewind;
 } Source;
 
+/* A note type's field names joined by 0x1F, as afv_index_notetype takes them (one buffer per array). */
+static const char *joined(const char *const *names, int n)
+{
+    static struct {
+        const char *const *names;
+        char text[1024];
+    } cache[8];
+    for (int i = 0; i < 8; i++) {
+        size_t len = 0;
+        if (cache[i].names == names)
+            return cache[i].text;
+        if (cache[i].names)
+            continue;
+        cache[i].names = names;
+        for (int k = 0; k < n; k++) {
+            size_t m = strlen(names[k]);
+            if (k)
+                cache[i].text[len++] = 0x1F;
+            memcpy(cache[i].text + len, names[k], m);
+            len += m;
+        }
+        cache[i].text[len] = '\0';
+        return cache[i].text;
+    }
+    return "";
+}
+
 static int src_next(void *ud, AfvIndexNote *out)
 {
     Source *s = ud;
+    const Note *n;
     if (s->fail_at && (int)s->i + 1 == s->fail_at)
         return -1;
     if (s->i >= s->n)
         return 0;
-    *out = (AfvIndexNote){s->notes[s->i].type, type_name(s->notes[s->i].type), s->notes[s->i].names,
-                          s->notes[s->i].n_names, s->notes[s->i].flds, s->notes[s->i].len};
-    s->i++;
+    n = &s->notes[s->i++];
+    *out = (AfvIndexNote){n->type, type_name(n->type), joined(n->names, n->n_names), n->flds, n->len};
     return 1;
 }
 
@@ -705,14 +732,15 @@ static void test_every_key_is_found_and_absent_ones_are_not(void)
     for (unsigned i = 0; i < N; i++)
         kind[i] = word_note(i, &notes[i], forms[i], readings[i]);
     REQUIRE(build(notes, N, 0, 1, &p, &out, &st) == 0);
-    CHECK(st.notes == N && st.passes == 1 && st.exact && !st.lost && !st.over_cap && !st.over_bucket);
-    CHECK(st.keyed == N - N / 8, "%u", st.keyed); /* the Basic notes have no Expression */
+    CHECK(st.notes == N - N / 8 && st.passes == 1 && st.exact && !st.lost && !st.over_cap && !st.over_bucket);
+    CHECK(st.keyed == N - N / 8, "%u", st.keyed); /* the Basic notes' type has no Expression: not of the index */
     CHECK(st.keys == st.keyed);                     /* every word is distinct */
     CHECK(st.bits == 11 && st.largest <= AFV_INDEX_MAX_BUCKET, "%u %u", st.bits, st.largest);
     CHECK(out.size == st.bytes && st.bytes == AFV_INDEX_HEADER + 4u * ((1u << st.bits) + 1) + 8u * st.keys);
     REQUIRE(check_file(&out, &info) == 0);
     CHECK(info.keys == st.keys && info.bits == st.bits && info.flags == AFV_INDEX_F_EXACT && info.request_hash == h);
-    CHECK(info.notes == N && info.keyed == st.keyed && info.source_mod_ms == p.source_mod_ms && info.built_ms == p.built_ms);
+    CHECK(info.notes == N - N / 8 && info.keyed == st.keyed && info.source_mod_ms == p.source_mod_ms &&
+          info.built_ms == p.built_ms);
     CHECK(!strcmp(info.key_name, "Expression") && !strcmp(info.reading_name, "ExpressionReading"));
     for (unsigned i = 0; i < N; i++) {
         int want = kind[i] == AS_PAIR ? AFV_INDEX_PAIR : kind[i] == AS_FORM ? AFV_INDEX_FORM : AFV_INDEX_NONE;
@@ -967,6 +995,216 @@ static void test_errors(void)
     memset(&out, 0, sizeof(out));
     CHECK(afv_index_build(mem, afv_index_min_mem() + 8 * 1024, &p, &s, &k, &st) < 0);
     free(out.data);
+    free_notes(notes, N);
+}
+
+/* ---------------- the push API, as the engine drives it ---------------- */
+
+/* The engine's way (docs/duplicate-index.md, "Building it"): every note type first, then the notes of
+ * each type the build said 1 to, type after type, in passes. */
+typedef struct {
+    Note *notes;
+    size_t n;
+    int64_t types[8];
+    const char *names[8];
+    int n_types;
+} Collection;
+
+static void collection_of(Collection *c, Note *notes, size_t n)
+{
+    memset(c, 0, sizeof(*c));
+    c->notes = notes;
+    c->n = n;
+    for (size_t i = 0; i < n; i++) {
+        int k = 0;
+        while (k < c->n_types && c->types[k] != notes[i].type)
+            k++;
+        if (k == c->n_types && k < 8) {
+            c->types[k] = notes[i].type;
+            c->names[k] = joined(notes[i].names, notes[i].n_names);
+            c->n_types++;
+        }
+    }
+}
+
+/* One pass as the engine makes it; the note types given again only when again_types. */
+static int engine_pass(AfvIndexBuild *b, const Collection *c, int again_types, int *given)
+{
+    int64_t id;
+    *given = 0;
+    if (again_types)
+        for (int k = 0; k < c->n_types; k++)
+            if (afv_index_notetype(b, c->types[k], type_name(c->types[k]), c->names[k]) < 0)
+                return -1;
+    for (int i = 0; afv_index_indexed(b, i, &id); i++)
+        for (size_t j = 0; j < c->n; j++)
+            if (c->notes[j].type == id) {
+                if (afv_index_note(b, id, c->notes[j].flds, c->notes[j].len) < 0)
+                    return -1;
+                ++*given;
+            }
+    return 0;
+}
+
+static void test_push_api_per_note_type(void)
+{
+    enum { N = 20000 };
+    Note *notes = calloc(N, sizeof(Note));
+    char form[128], reading[128];
+    Collection col;
+    AfvIndexParams p = params();
+    AfvIndexStats pulled, pushed;
+    Sink a, b;
+    REQUIRE(notes != NULL);
+    for (unsigned i = 0; i < N; i++)
+        word_note(i, &notes[i], form, reading);
+    collection_of(&col, notes, N);
+    REQUIRE(col.n_types == 3); /* Lapis, Vocab, Basic */
+    REQUIRE(build(notes, N, 0, 1, &p, &a, &pulled) == 0);
+    for (int small = 0; small <= 1; small++) {
+        size_t size = small ? afv_index_min_mem() + 8u * 2048u : afv_index_mem_for(N);
+        uint8_t *mem = xmalloc(size + 3);
+        AfvIndexSink sink = {&b, sink_write};
+        AfvIndexBuild *build_ = afv_index_begin(mem + 3, size, &p, &sink); /* any alignment */
+        int passes = 0, rc, given, n_indexed = 0;
+        int64_t id;
+        memset(&b, 0, sizeof(b));
+        REQUIRE(build_ != NULL);
+        /* the first pass's note types: Basic has no Expression field, so its notes are skipped */
+        for (int k = 0; k < col.n_types; k++)
+            CHECK(afv_index_notetype(build_, col.types[k], type_name(col.types[k]), col.names[k]) ==
+                  (col.types[k] != BASIC));
+        CHECK(afv_index_notetype(build_, LAPIS, "Lapis", col.names[0]) == 1); /* again: a lookup */
+        while (afv_index_indexed(build_, n_indexed, &id))
+            n_indexed++;
+        CHECK(n_indexed == 2 && !afv_index_indexed(build_, -1, &id));
+        /* a Basic note given all the same is ignored and not counted */
+        CHECK(afv_index_note(build_, BASIC, notes[6].flds, notes[6].len) == 0);
+        CHECK(afv_index_note(build_, 999, "x", 1) == 0);
+        do {
+            CHECK(engine_pass(build_, &col, passes > 0 && passes % 2, &given) == 0);
+            CHECK(given == N - N / 8);
+            passes++;
+        } while ((rc = afv_index_end_pass(build_, 0, &pushed)) == AFV_INDEX_AGAIN && passes < 300);
+        CHECK(rc == 0 && pushed.exact && pushed.passes == (uint32_t)passes && (small ? passes > 2 : passes == 1),
+              "small %d: rc %d, %d passes", small, rc, passes);
+        CHECK(pushed.notes == N - N / 8 && pushed.keyed == pulled.keyed && pushed.keys == pulled.keys);
+        CHECK(b.size == a.size && !memcmp(a.data, b.data, a.size), "small %d: the same file", small);
+        CHECK(pushed.mem_peak <= size + 3);
+        /* over: every call says so */
+        CHECK(afv_index_note(build_, LAPIS, notes[0].flds, notes[0].len) < 0);
+        CHECK(afv_index_notetype(build_, LAPIS, "Lapis", col.names[0]) < 0);
+        CHECK(afv_index_end_pass(build_, 0, &pushed) < 0);
+        afv_index_abort(build_); /* (nothing to do) */
+        if (small)
+            printf("measure: the engine's way, per note type, in %zu B: %d passes, the same %zu B as one pass\n", size,
+                   passes, b.size);
+        free(b.data);
+        free(mem);
+    }
+    free(a.data);
+    free_notes(notes, N);
+}
+
+static void test_push_api_errors(void)
+{
+    enum { N = 6000 };
+    Note *notes = calloc(N, sizeof(Note));
+    char form[128], reading[128];
+    Collection col;
+    AfvIndexParams p = params();
+    AfvIndexStats st;
+    Sink out;
+    AfvIndexSink sink = {&out, sink_write};
+    size_t size = afv_index_min_mem() + 8u * 1024u;
+    uint8_t *mem = xmalloc(afv_index_mem_for(N));
+    AfvIndexBuild *b;
+    int given, rc;
+    REQUIRE(notes != NULL);
+    for (unsigned i = 0; i < N; i++)
+        word_note(i, &notes[i], form, reading);
+    collection_of(&col, notes, N);
+    /* no memory, no request, no sink, no build */
+    CHECK(!afv_index_begin(mem, afv_index_min_mem() - 1, &p, &sink));
+    CHECK(!afv_index_begin(NULL, size, &p, &sink) && !afv_index_begin(mem, size, NULL, &sink));
+    CHECK(!afv_index_begin(mem, size, &p, NULL));
+    CHECK(afv_index_note(NULL, 1, "x", 1) < 0 && afv_index_notetype(NULL, 1, "a", "b") < 0 &&
+          afv_index_end_pass(NULL, 0, &st) < 0);
+    afv_index_abort(NULL);
+    /* a note type of the index that the first pass did not have: the build fails */
+    memset(&out, 0, sizeof(out));
+    REQUIRE((b = afv_index_begin(mem, size, &p, &sink)) != NULL);
+    CHECK(afv_index_notetype(b, LAPIS, "Lapis", col.names[0]) == 1);
+    CHECK(engine_pass(b, &col, 0, &given) == 0);
+    REQUIRE(afv_index_end_pass(b, 0, &st) == AFV_INDEX_AGAIN);
+    CHECK(afv_index_notetype(b, VOCAB, "Vocab", "expression\x1fMeaning") < 0);
+    CHECK(afv_index_note(b, LAPIS, notes[0].flds, notes[0].len) < 0 && afv_index_end_pass(b, 0, &st) < 0);
+    free(out.data);
+    /* notes that changed between two passes: the build fails */
+    memset(&out, 0, sizeof(out));
+    REQUIRE((b = afv_index_begin(mem, size, &p, &sink)) != NULL);
+    for (int k = 0; k < col.n_types; k++)
+        afv_index_notetype(b, col.types[k], type_name(col.types[k]), col.names[k]);
+    CHECK(engine_pass(b, &col, 0, &given) == 0);
+    REQUIRE(afv_index_end_pass(b, 0, &st) == AFV_INDEX_AGAIN);
+    col.n--; /* one note fewer */
+    CHECK(engine_pass(b, &col, 0, &given) == 0);
+    CHECK(afv_index_end_pass(b, 0, &st) < 0);
+    col.n++;
+    free(out.data);
+    /* last: at the first pass, the keys that fitted; at a later one, the cells left counted as lost */
+    for (int at = 0; at <= 1; at++) {
+        memset(&out, 0, sizeof(out));
+        REQUIRE((b = afv_index_begin(mem, size, &p, &sink)) != NULL);
+        for (int k = 0; k < col.n_types; k++)
+            afv_index_notetype(b, col.types[k], type_name(col.types[k]), col.names[k]);
+        CHECK(engine_pass(b, &col, 0, &given) == 0);
+        if (at) {
+            REQUIRE(afv_index_end_pass(b, 0, &st) == AFV_INDEX_AGAIN);
+            CHECK(engine_pass(b, &col, 0, &given) == 0);
+        }
+        rc = afv_index_end_pass(b, 1, &st);
+        CHECK(rc == 0 && !st.exact && st.lost > 0 && st.keys + st.lost == st.keyed, "last at pass %d: %d %u %u %u",
+              at + 1, rc, st.keys, st.lost, st.keyed);
+        {
+            AfvIndexInfo info;
+            CHECK(check_file(&out, &info) == 0 && info.flags == 0 && info.lost == st.lost);
+        }
+        free(out.data);
+    }
+    /* more than AFV_INDEX_TYPES_MAX note types of the index */
+    memset(&out, 0, sizeof(out));
+    REQUIRE((b = afv_index_begin(mem, size, &p, &sink)) != NULL);
+    for (int k = 0; k < (int)AFV_INDEX_TYPES_MAX; k++)
+        if (afv_index_notetype(b, 1000 + k, "t", "Expression") != 1)
+            break;
+    CHECK(afv_index_notetype(b, 5000, "t", "Expression") < 0);
+    CHECK(afv_index_end_pass(b, 0, &st) < 0);
+    free(out.data);
+    /* a note type the request does not name, one without the key field, a field named in other case */
+    {
+        static const char *const types[] = {"Lapis"};
+        AfvIndexRequest r = request_of("expression", "EXPRESSIONREADING", types, 1);
+        AfvIndexParams q = params();
+        q.request = &r;
+        memset(&out, 0, sizeof(out));
+        REQUIRE((b = afv_index_begin(mem, size, &q, &sink)) != NULL);
+        CHECK(afv_index_notetype(b, 1, "LAPIS", "Front\x1f" "Expression\x1f" "ExpressionReading") == 1);
+        CHECK(afv_index_notetype(b, 2, "Vocab", "Expression") == 0);
+        CHECK(afv_index_notetype(b, 3, "Lapis", "Front\x1f" "Back") == 0);
+        CHECK(afv_index_notetype(b, 4, NULL, "Expression") == 0);
+        CHECK(afv_index_notetype(b, 5, "Lapis", NULL) == 0 && afv_index_notetype(b, 6, "Lapis", "") == 0);
+        CHECK(afv_index_notetype(b, 7, "Lapis", "Expressio\x1f" "ExpressionX\x1f" "Expression") == 1);
+        CHECK(afv_index_note(b, 1, "x\x1f猫\x1fねこ", strlen("x\x1f猫\x1fねこ")) == 0);
+        CHECK(afv_index_note(b, 7, "a\x1f" "b\x1f" "犬", strlen("a\x1f" "b\x1f" "犬")) == 0);
+        CHECK(afv_index_note(b, 2, "鳥", strlen("鳥")) == 0);
+        CHECK(afv_index_end_pass(b, 0, &st) == 0 && st.notes == 2 && st.keys == 2);
+        CHECK(find(&out, afv_index_request_hash(&r), "猫", "ねこ") == AFV_INDEX_PAIR);
+        CHECK(find(&out, afv_index_request_hash(&r), "犬", NULL) == AFV_INDEX_FORM);
+        CHECK(find(&out, afv_index_request_hash(&r), "鳥", NULL) == AFV_INDEX_NONE);
+        free(out.data);
+    }
+    free(mem);
     free_notes(notes, N);
 }
 
@@ -1339,6 +1577,33 @@ static void test_publish(void)
         fclose(f);
     }
     CHECK(publish(notes, N, 0, &st) == 0 && index_at(idx) == new_keys && access(old, F_OK) != 0);
+    /* the push API: an aborted publication leaves the index as it was and no .tmp; a finished one
+     * replaces it */
+    {
+        Collection col;
+        AfvIndexBuild *b;
+        int given, rc;
+        collection_of(&col, notes, OLD);
+        fs_fail_at = 0;
+        CHECK(!afv_index_publish_begin(mem, sizeof(mem), &p, &fs, dir, "Rubi") &&
+              !afv_index_publish_begin(mem, afv_index_min_mem() - 1, &p, &fs, dir, "rubi"));
+        REQUIRE((b = afv_index_publish_begin(mem, sizeof(mem), &p, &fs, dir, "rubi")) != NULL);
+        CHECK(access(tmp, F_OK) == 0);
+        for (int t = 0; t < col.n_types; t++)
+            afv_index_notetype(b, col.types[t], type_name(col.types[t]), col.names[t]);
+        CHECK(engine_pass(b, &col, 0, &given) == 0);
+        afv_index_abort(b);
+        CHECK(access(tmp, F_OK) != 0 && index_at(idx) == new_keys);
+        CHECK(afv_index_end_pass(b, 0, &st) < 0);
+        REQUIRE((b = afv_index_publish_begin(mem, sizeof(mem), &p, &fs, dir, "rubi")) != NULL);
+        for (int t = 0; t < col.n_types; t++)
+            afv_index_notetype(b, col.types[t], type_name(col.types[t]), col.names[t]);
+        do
+            CHECK(engine_pass(b, &col, 0, &given) == 0);
+        while ((rc = afv_index_end_pass(b, 0, &st)) == AFV_INDEX_AGAIN);
+        CHECK(rc == 0 && index_at(idx) == old_keys && st.keys == (uint32_t)old_keys && access(tmp, F_OK) != 0 &&
+              access(old, F_OK) != 0);
+    }
     unlink(idx);
     unlink(tmp);
     unlink(old);
@@ -1362,6 +1627,8 @@ static const struct {
     {"caps", test_caps},
     {"empty_and_odd_notes", test_empty_and_odd_notes},
     {"errors", test_errors},
+    {"push_api_per_note_type_gives_the_same_file", test_push_api_per_note_type},
+    {"push_api_errors", test_push_api_errors},
     {"damaged_files_never_match_never_read_out_of_bounds", test_damaged_files},
     {"publish_leaves_the_old_index_or_none_never_a_partial_one", test_publish},
 };

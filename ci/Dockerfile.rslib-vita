@@ -1,7 +1,15 @@
 # The image of CI's rslib-vita job (ci/jobs/rslib-vita.sh): VitaSDK 2026.08 (vitasdk/vitasdk, by digest;
-# Ubuntu 24.04 with gcc, git, curl, python3 and patch), plus the bridge's pinned toolchain
-# (engine/rslib/ci/install-toolchain.sh: rustup-init by SHA-256, Rust 1.97.1, nightly-2026-10-11 with
-# rust-src, protoc 31.1 by SHA-256) in /opt/afv-toolchain.
+# Ubuntu 24.04 with gcc, git, curl, python3 and patch), plus the bridge's pinned toolchain in
+# /opt/afv-toolchain (engine/rslib/ci/install-toolchain.sh: rustup-init by SHA-256, Rust 1.97.1,
+# nightly-2026-10-11 with rust-src, protoc 31.1 by SHA-256), and everything the build downloads in
+# /opt/afv-prefetch (engine/rslib/ci/prefetch.sh: Anki 26.09.3 at its commit, ring 0.17.14 by
+# SHA-256, every crate of engine/rslib/Cargo.lock by its SHA-256, and the standard library's own
+# dependencies for -Z build-std, as rust-src locks them), so that the job itself runs with no network.
 FROM vitasdk/vitasdk@sha256:fd82d88ff456d118eef16533ebf9a3a6ae0e292684fb8a3a35f15f0707b4692d
 COPY engine/rslib/ci/install-toolchain.sh /tmp/install-toolchain.sh
 RUN bash /tmp/install-toolchain.sh /opt/afv-toolchain && chmod -R a+rX /opt/afv-toolchain
+COPY engine/rslib/ci/prefetch.sh /tmp/afv/ci/prefetch.sh
+COPY engine/rslib/Cargo.lock /tmp/afv/Cargo.lock
+COPY engine/rslib/bridge/Cargo.toml /tmp/afv/bridge/Cargo.toml
+COPY engine/rslib/patches/ /tmp/afv/patches/
+RUN AFV_TOOLCHAIN=/opt/afv-toolchain bash /tmp/afv/ci/prefetch.sh /opt/afv-prefetch && rm -rf /tmp/afv

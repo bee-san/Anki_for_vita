@@ -25,6 +25,8 @@ typedef struct {
      * that is not there has no entries. */
     int (*list)(void *ud, const char *dir, int (*fn)(void *ctx, const char *name, int is_dir), void *ctx);
     int (*mkdir)(void *ud, const char *dir);                     /* an existing one is 0 */
+    int (*seek)(void *ud, void *fh, uint64_t off);               /* the next read or write at off */
+    void (*sleep_ms)(void *ud, unsigned ms);                     /* a reader's wait (may be NULL) */
 } AfvFs;
 
 #define AFV_PATH_MAX 512
@@ -35,6 +37,10 @@ typedef struct {
 #define AFV_FS_ABSENT 1
 int afv_fs_read(const AfvFs *fs, AfvArena *a, const char *path, size_t max, int old_too, char **data,
                 size_t *len);
+/* A file another program replaces by the .old rule (an index request): afv_fs_read with old_too, and
+ * when neither <path> nor <path>.old is there, up to 3 more tries 100 ms apart (docs/interface.md:
+ * a reader can fall between a writer's steps 2 and 4). */
+int afv_fs_read_shared(const AfvFs *fs, AfvArena *a, const char *path, size_t max, char **data, size_t *len);
 /* A new file: <path>.tmp written, flushed, closed, renamed to path, the storage synced. */
 int afv_fs_write_new(const AfvFs *fs, const char *path, const void *data, size_t len);
 /* A file that replaces one (docs/interface.md): <path>.tmp written; a leftover <path>.old

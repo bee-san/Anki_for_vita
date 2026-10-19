@@ -66,7 +66,9 @@ typedef struct {
     char endpoint[AFV_ENDPOINT_MAX];
     char user[AFV_USER_MAX];  /* shown on the page; never logged */
     int64_t last_sync;        /* seconds UTC of the last successful sync, 0 = never */
-    int extra_roots;          /* AFV_EXTRA_ROOTS is in use (the Account screen says so) */
+    int extra_roots;          /* the account trusts AFV_EXTRA_ROOTS for its server (the screen says so) */
+    int extra_roots_changed;  /* it does, but the file is not the one the user confirmed: refused until
+                                 confirmed again (afv_sync_trust) */
 } AfvSyncAccount;
 
 int afv_sync_account_load(AfvSyncAccount *a);
@@ -87,9 +89,36 @@ typedef struct {
 
 /* Signs in: the password goes to /sync/hostKey once; only the host key, the endpoint ("": AnkiWeb)
  * and the user name are stored. 0, or AFV_E_* with a sentence for the screen in msg. The caller
- * wipes its copy of the password. */
+ * wipes its copy of the password. Mozilla's roots only (afv_sync_sign_in_trusting for a self-hosted
+ * server's own CA). */
 int afv_sync_sign_in(AfvArena *a, const char *endpoint, const char *user, const char *password, const AfvSyncUi *ui,
                      char *msg, size_t cap);
+
+/* A self-hosted server's own CA, AFV_EXTRA_ROOTS (AGENTS.md, Security): any app can write that file,
+ * so it is never trusted because it is there. It is off by default; the user turns it on for one
+ * server after the Account screen showed what afv_sync_extra_roots_info read, and account.json then
+ * pins the file's SHA-256 and that server's host name. It is used for that host only, never for
+ * sync.ankiweb.net (nor any *.ankiweb.net), and a file whose SHA-256 has changed is refused until the
+ * user confirms it again. */
+typedef struct {
+    int present;              /* the file is there and holds at least one PEM certificate */
+    int certs;                /* the certificates in it (at most AFV_EXTRA_ROOTS_MAX bytes of file) */
+    char subject[160];        /* the first one's subject: "CN=..., O=..., OU=..." (printable ASCII; others '?') */
+    char fingerprint[96];     /* the first one's SHA-256 (of its DER), hex pairs joined by ':' */
+    char file_sha256[65];     /* the file's SHA-256, lower-case hex: what afv_sync_trust pins */
+} AfvExtraRoots;
+#define AFV_EXTRA_ROOTS_MAX (64u * 1024u)
+int afv_sync_extra_roots_info(AfvArena *a, AfvExtraRoots *out);
+/* afv_sync_sign_in that also trusts AFV_EXTRA_ROOTS for this endpoint's host, when the file's
+ * SHA-256 is trust_sha256 (what the user confirmed); the pin is stored with the account. NULL: the
+ * same as afv_sync_sign_in. AFV_E_TLS without any network call for an AnkiWeb host, a file that is
+ * not there or not the one confirmed. */
+int afv_sync_sign_in_trusting(AfvArena *a, const char *endpoint, const char *user, const char *password,
+                              const char *trust_sha256, const AfvSyncUi *ui, char *msg, size_t cap);
+/* The signed-in account's pin: trust_sha256 (the file as it is now, confirmed again) or NULL (off). */
+int afv_sync_trust(AfvArena *a, const char *trust_sha256);
+/* 1 when host is AnkiWeb's (sync.ankiweb.net, ankiweb.net or under it, any letter case): never a pin. */
+int afv_host_is_ankiweb(const char *host);
 
 enum { AFV_SYNC_NORMAL, AFV_SYNC_FULL_DOWNLOAD, AFV_SYNC_FULL_UPLOAD };
 enum { AFV_SYNC_NO_CHANGES, AFV_SYNC_SYNCED, AFV_SYNC_FULL_REQUIRED };

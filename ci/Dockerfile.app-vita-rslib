@@ -1,0 +1,14 @@
+# CI job app-vita-rslib (ci/jobs/app-vita-rslib.sh): ci/Dockerfile.engine-vita's steps (vitasdk/vitasdk:2026.08
+# by digest, the bridge's pinned toolchain in /opt/afv-toolchain and every download of its build in
+# /opt/afv-prefetch), plus the app's pinned libvita2d in /opt/afv-vita-deps (tools/setup_vita_deps.py),
+# so that the job runs with no network.
+FROM vitasdk/vitasdk@sha256:fd82d88ff456d118eef16533ebf9a3a6ae0e292684fb8a3a35f15f0707b4692d
+COPY engine/rslib/ci/install-toolchain.sh /tmp/install-toolchain.sh
+RUN bash /tmp/install-toolchain.sh /opt/afv-toolchain && chmod -R a+rX /opt/afv-toolchain
+COPY engine/rslib/ci/prefetch.sh /tmp/afv/ci/prefetch.sh
+COPY engine/rslib/Cargo.lock /tmp/afv/Cargo.lock
+COPY engine/rslib/bridge/Cargo.toml /tmp/afv/bridge/Cargo.toml
+COPY engine/rslib/patches/ /tmp/afv/patches/
+RUN AFV_TOOLCHAIN=/opt/afv-toolchain bash /tmp/afv/ci/prefetch.sh /opt/afv-prefetch && rm -rf /tmp/afv
+COPY tools/setup_vita_deps.py /tmp/setup_vita_deps.py
+RUN python3 /tmp/setup_vita_deps.py --prefix /opt/afv-vita-deps && chmod -R a+rX /opt/afv-vita-deps

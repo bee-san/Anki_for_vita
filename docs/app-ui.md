@@ -18,7 +18,8 @@ opens on the Sync page when an account is stored, else on Account.
 | **Account** | "Not signed in", "Signed in as *user*" or "The account file cannot be read"; the server (AnkiWeb with its host, or one's own server's host name); the last sync. Below: the AnkiWeb note (signed out, or signed in to AnkiWeb): *Anki for Vita is not an approved AnkiWeb client yet: AnkiWeb may refuse it. A self-hosted Anki sync server works.* Then the extra-roots card (below). | Sign in, or Sign out; △: the extra-roots pin |
 | **Sync** | "Sync now"; the inbox's notes waiting (a listing of `inbox/<client>/*.json`), the last sync's time and how the last try ended; while it runs, its stage and progress (bytes for a full download or upload, counts otherwise) and a bar; a short "How it works". | Sync now |
 | **Inbox** | One row per client (an app that hands in notes), four rows in view: *n waiting, n added, n not synced yet, n duplicate, n rejected*, and beside the client's name *n for a newer app* (notes of a `v` this app does not know: the page says to update it) and *n unreadable*, counted on the worker from the inbox and the outbox (`src/app/counts.c`, docs/interface.md). Up/Down (they wrap), the left stick (it stops at the ends) and a touch choose a row; Start counts again. | none |
-| **About** | The version; what the app does; the file interface; the AnkiWeb note; the licence, **AGPL-3.0-or-later** (the app links Anki's rslib), and where the source is. | none |
+| **About** | The version; what the app does; the file interface; the AnkiWeb note; the licence, **AGPL-3.0-or-later** (the app links Anki's rslib), and its source offer: `Anki_for_vita-<version>-source.tar.gz`, released beside the VPK, and github.com/bee-san/Anki_for_vita. | none |
+| **Self-test** (the test build only) | The checks (below) and their results, a row each. | Enter: run; □: Export logs |
 
 `build/app-host/afv-render-pages DIR > frames.jsonl` (`host/tests/render_pages.c`) drives the app into
 each page and question with the fake engine and writes each frame's drawing calls;
@@ -76,6 +77,10 @@ added to the downloaded collection again.
 
 ## The worker, its memory, the PS button
 
+While a sign-in, a sync or a self-test runs, the engine is the worker's: no page calls it (engine.h: one
+call at a time; audit-afv-deep F1). The pages keep the account and the extra-roots file as they last
+read them, and read them again when the job ends; the triangle and the questions wait for the end.
+
 `src/app/job.c` runs one job at a time: a sign-in, a sync, or the Inbox page's count. For a sign-in
 or a sync, for the whole job:
 
@@ -129,7 +134,8 @@ ASan and UBSan. CI's job is `ci/jobs/app-host.sh`; `ci/jobs/app-vita.sh` builds 
 | --- | --- |
 | `applog` | a line with the local time, a line cut at its cap, the rotation at 1 MiB (one older file kept), nothing while off |
 | `counts` | every result status, what a reader skips, results under their `.old` name, unreadable results, more clients than listed, a stop, an unreadable folder |
-| `app` | the pages' layout and tabs; sign-in to AnkiWeb and to one's own server, an `http://` address, bad addresses, the keyboard cancelled at each step, an answer too long for its room, a wrong password, a stop; sign out confirmed, cancelled and failed; an unreadable account; syncs with no changes and synced, stopped half way, every error, the clock, a refused key; the full-sync question both ways, one way and none, Upload's confirmation; no memory, no thread; the keep-awake tick; leaving during a sync, a sign-in and a count; the Inbox page's rows, touch and stick; the log; the PS button lock, the block and the thread released after every job |
+| `app` | the pages' layout and tabs; sign-in to AnkiWeb and to one's own server, an `http://` address, bad addresses, the keyboard cancelled at each step, an answer too long for its room, a wrong password, a stop; sign out confirmed, cancelled and failed; an unreadable account; syncs with no changes and synced, stopped half way, every error, the clock, a refused key; the full-sync question both ways, one way and none, Upload's confirmation; no memory, no thread; the keep-awake tick; leaving during a sync, a sign-in and a count; the Inbox page's rows, touch and stick; the log; the PS button lock, the block and the thread released after every job; the extra-roots pin (the question, a file of several certificates refused, the triangle in every state, AnkiWeb); no engine call while a sync runs (F1); each password wipe on its own (F6 M14a, M14b) |
+| `app_testbuild` | the test build (`AFV_TEST_BUILD`): its version and five tabs, the Self-test page and its rows, a failing and a stopped run, Export logs (nothing secret in any file), the verbose log |
 | `app_http` | the same app built with `AFV_SYNC_ALLOW_HTTP`: an `http://` address is used |
 | `main` | the Vita entry's loop until Cancel, its exit, the platform it gives the engine, no font |
 | `engine_none` | the Vita build's engine stand-in |
@@ -139,6 +145,11 @@ and options on firmware, `sceShellUtilLock` from a normal unsafe application, th
 every console figure above marked as an estimate.
 
 ## The extra-roots file
+
+A file of more than one certificate is never trusted (audit-afv-deep F5: the bridge would trust each of
+them, and a question can show one): the sign-in's question says how many it holds and that only a file
+of one, the server's own CA, is trusted ("Sign in without it", Cancel); the card says so in red; the
+triangle only turns off a pin made before.
 
 `private/extra_roots.pem` is a self-hosted server's own CA (AGENTS.md, Security; docs/engine.md). Any
 app can write it, so it is trusted only when the user turns it on for one server, never for AnkiWeb
@@ -164,6 +175,34 @@ The file is read on the main thread for the Account page and the questions, with
 taken for the call (`ROOTS_ARENA`: the file, at most 64 KiB, and its first certificate's DER, with
 room; `src/core/roots.c`). The log says only that the pin went on or off, never the subject, the
 fingerprint or the host.
+
+## The test build
+
+`vita/CMakeLists.txt` `AFV_FLAVOUR=test` (tag `AFV_TEST_TAG`, `test.1`) is the owner's debug build
+(`src/app/flavour.h`): its version is `0.1.0-test.1` in the header and on About (param.sfo keeps
+APP_VER 00.10); it logs verbosely to `ux0:data/Anki_for_vita/log.txt` (the pages, the questions by
+number, the keyboards' fixed titles, each job's stages; never typed text, a user name, a key, card text
+or vocabulary); and it has a fifth page, **Self-test** (`src/app/selftest.c`). Enter runs the checks
+on the worker, with the job's block and the PS button held as for a sync:
+
+- **Storage**: `ux0:data/Anki_for_vita/` and `private/` written, read back and cleaned; `inbox/` and
+  `outbox/` folders (or absent);
+- the engine's five, through `afv_sync_self_test` (anki-sync-c's): **TLS** (a handshake to
+  `sync.ankiweb.net` with the certificate check, no request), **Roots** (the bundled roots' count and
+  pin), **Collection** (a scratch one opened), **Inbox dry run**, **Index dry run**. An engine without
+  them yet gets `src/app/selftest_none.c`, and each says so and fails;
+- **Memory**: `sceKernelGetFreeMemorySize`, with the block taken.
+
+Each row says PASS or FAIL and one sentence; each is logged. **Export logs** (□) copies the log,
+`status.json`, the outbox's counts and the last self-test into `ux0:data/Anki_for_vita/export/`.
+
+## The release
+
+`tools/make_release.sh LIB OUT` (CI's `app-vita-rslib` job runs it) builds both flavours with the rslib
+engine, each twice in two directories, and fails unless `eboot.bin` and the VPK are byte for byte the
+same (the VPK's times, modes and compression are fixed by `tools/repro_vpk.py`: audit-afv-deep N7). It
+writes `Anki_for_vita-<version>.vpk`, `Anki_for_vita-<version>-test.1.vpk`, the source archive each
+About page offers (the tree in a fixed order, owner and time: `SOURCE_DATE_EPOCH`) and `SHA256SUMS`.
 
 ## The engine
 

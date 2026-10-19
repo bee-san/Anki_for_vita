@@ -44,7 +44,7 @@
  * request, means "unknown": a client must treat it as "not known to be there".
  *
  * tools/afv_index.py is the reference implementation of all of it; this C code's
- * file equals its file byte for byte (tests/test_afv_index.py). */
+ * file equals its file byte for byte (tests/index/test_afv_index.py). */
 #ifndef AFV_INDEX_H
 #define AFV_INDEX_H
 
@@ -189,11 +189,14 @@ size_t afv_index_mem_for(uint32_t keyed);
  *
  * and afv_index_abort(b) when its own iteration fails. The first pass reads every key and holds them
  * while the memory has room; when they all fit it writes the file and end_pass returns 0. When they do
- * not, end_pass returns AFV_INDEX_AGAIN and wants the same notes again, once for each range of keys
- * that fits (keys by their top 8 bits): the same file in bounded memory. The build keeps the first
- * pass's note types: a later pass may give them again (a lookup) or only the notes. Nothing is allocated: the
- * build, its state at the start, lives in the mem_size bytes at mem (any alignment), which the caller
- * keeps until the end. The order of the notes does not matter. */
+ * not, end_pass returns AFV_INDEX_AGAIN and wants the same notes again, once for each run of the
+ * 256 ranges of keys (keys by their top 8 bits) that fits: up to 257 passes. The file is the same as
+ * one pass's when each range's keyed notes fit the key array; when one does not, the file holds what
+ * fitted and says so (flag bit 0 clear, `lost` counted). The build keeps the first pass's note types:
+ * a later pass may give them again (a lookup) or only the notes. Nothing is allocated: the build, its
+ * state at the start, lives in the mem_size bytes at mem, which the caller keeps until the end (at any
+ * alignment: an address not aligned to 8 bytes needs 7 bytes more than afv_index_min_mem()). The
+ * order of the notes does not matter. */
 typedef struct AfvIndexBuild AfvIndexBuild;
 typedef struct AfvIndexFs AfvIndexFs; /* a publication's file system calls (below) */
 #define AFV_INDEX_AGAIN 1

@@ -396,55 +396,83 @@ static int key_again(const uint8_t *first, const uint8_t *k)
     return 0;
 }
 
-/* Any JSON value, skipped (depth: the containers it is in). 0, or -1. */
-static int jskip(Json *j, int depth)
+/* A member's key in the object whose first key is first (NULL: this is the first key): read, checked
+ * not to be given twice, and its ':' passed; *key is where it starts. 0, or -1. */
+static int jmember_key(Json *j, const uint8_t *first, const uint8_t **key)
 {
     ws(j);
-    if (j->p >= j->end)
+    *key = j->p;
+    if (jstring(j, NULL, 0, NULL) < 0 || (first && key_again(first, *key)))
         return -1;
-    switch (*j->p) {
-    case '"':
-        return jstring(j, NULL, 0, NULL) < 0 ? -1 : 0;
-    case '{':
-    case '[': {
-        uint8_t close = *j->p == '{' ? '}' : ']';
-        if (depth >= JSON_DEPTH)
-            return -1;
-        j->p++;
+    ws(j);
+    if (j->p >= j->end || *j->p++ != ':')
+        return -1;
+    return 0;
+}
+
+/* Any JSON value, skipped (depth: the containers it is in). 0, or -1. Without recursion (AGENTS.md:
+ * no recursion on data from the memory card): an explicit stack holds each open container's closing
+ * byte and, for an object, its first key, so that a key given twice is found at any depth. At most
+ * JSON_DEPTH containers are open, so the stack is JSON_DEPTH entries. */
+static int jskip(Json *j, int depth)
+{
+    struct {
+        uint8_t close;
+        const uint8_t *first; /* an object's first key (NULL for an array) */
+    } open[JSON_DEPTH];
+    int top = 0; /* containers open in this call */
+    for (;;) {
+        /* a value at j->p */
         ws(j);
-        if (j->p < j->end && *j->p == close) {
-            j->p++;
-            return 0;
-        }
-        for (const uint8_t *first = NULL;;) {
-            if (close == '}') {
-                const uint8_t *k;
-                ws(j);
-                k = j->p;
-                if (jstring(j, NULL, 0, NULL) < 0 || (first && key_again(first, k)))
-                    return -1;
-                first = first ? first : k;
-                ws(j);
-                if (j->p >= j->end || *j->p++ != ':')
-                    return -1;
-            }
-            if (jskip(j, depth + 1) < 0)
+        if (j->p >= j->end)
+            return -1;
+        if (*j->p == '{' || *j->p == '[') {
+            uint8_t close = *j->p == '{' ? '}' : ']';
+            if (depth + top >= JSON_DEPTH)
                 return -1;
+            j->p++;
+            ws(j);
+            if (j->p < j->end && *j->p == close) {
+                j->p++; /* an empty container: a whole value */
+            } else {
+                open[top].close = close;
+                open[top].first = NULL;
+                if (close == '}' && jmember_key(j, NULL, &open[top].first) < 0)
+                    return -1;
+                top++;
+                continue; /* its first member's value */
+            }
+        } else {
+            int rc;
+            switch (*j->p) {
+            case '"': rc = jstring(j, NULL, 0, NULL) < 0 ? -1 : 0; break;
+            case 't': rc = word(j, "true"); break;
+            case 'f': rc = word(j, "false"); break;
+            case 'n': rc = word(j, "null"); break;
+            default: rc = jnumber(j) < 0 ? -1 : 0; break;
+            }
+            if (rc < 0)
+                return -1;
+        }
+        /* after a whole value: close the containers it ends, then the next member */
+        for (;;) {
+            const uint8_t *key;
+            if (!top)
+                return 0;
             ws(j);
             if (j->p >= j->end)
                 return -1;
-            if (*j->p == close) {
+            if (*j->p == open[top - 1].close) {
                 j->p++;
-                return 0;
+                top--;
+                continue;
             }
             if (*j->p++ != ',')
                 return -1;
+            if (open[top - 1].close == '}' && jmember_key(j, open[top - 1].first, &key) < 0)
+                return -1;
+            break; /* the next member's value */
         }
-    }
-    case 't': return word(j, "true");
-    case 'f': return word(j, "false");
-    case 'n': return word(j, "null");
-    default: return jnumber(j) < 0 ? -1 : 0;
     }
 }
 

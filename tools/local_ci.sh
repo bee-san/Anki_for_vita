@@ -43,8 +43,10 @@ OUT=${OUT:-$ROOT/build/local-ci/${commit:0:12}}
 mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
 work=$(mktemp -d)
 current=   # the running job's container
+jobpid=    # and the process that runs it
 cleanup() {
   [ -n "$current" ] && "$engine" rm -f "$current" >/dev/null 2>&1 || true
+  [ -n "$jobpid" ] && kill "$jobpid" 2>/dev/null || true
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -117,11 +119,16 @@ for job in "${JOBS[@]}"; do
   net=$(network_for "$job")
   start=$(date +%s)
   current=afv-ci-$job-$$
+  # in the background, waited for: bash runs a trap at once during `wait`, but only after a
+  # foreground command has ended, which would leave the container running after Ctrl-C or a kill
   set +e
-  git -C "$ROOT" archive --format=tar "$commit" | timeout "${AFV_CI_TIMEOUT:-3600}" "$engine" run --rm -i --init \
-    --name "$current" --network "$net" --user "$(id -u):$(id -g)" -e HOME=/tmp "$image" \
-    bash -c 'mkdir -p /tmp/w && cd /tmp/w && tar -x && bash ci/run.sh "$1"' ci-job "$job" > "$OUT/$job.log" 2>&1
+  ( git -C "$ROOT" archive --format=tar "$commit" | timeout "${AFV_CI_TIMEOUT:-3600}" "$engine" run --rm -i --init \
+      --name "$current" --network "$net" --user "$(id -u):$(id -g)" -e HOME=/tmp "$image" \
+      bash -c 'mkdir -p /tmp/w && cd /tmp/w && tar -x && bash ci/run.sh "$1"' ci-job "$job" ) > "$OUT/$job.log" 2>&1 &
+  jobpid=$!
+  wait "$jobpid"
   rc=$?
+  jobpid=
   set -e
   "$engine" rm -f "$current" >/dev/null 2>&1 || true   # a timeout leaves no container behind
   current=

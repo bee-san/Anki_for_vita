@@ -4,7 +4,7 @@
 #   refuses a server that is not on this machine;
 # - the server and the reference client sync: a desktop's collection with a note and a media file
 #   uploaded, then downloaded by a second desktop, the same notes and media (SHA-1) on both, and
-#   the downloaded collection's integrity check through Anki;
+#   the downloaded collection's integrity check through Anki; force-full makes the next sync a full one;
 # - the TLS front: the good certificate is trusted with the test CA only; the wrong-host, expired and
 #   self-signed ones are refused (by curl, as a stand-in client); 40 requests on one keep-alive
 #   connection pass through it as they pass directly;
@@ -68,6 +68,10 @@ key = lambda d: ([(n["guid"], n["fields"]) for n in d["notes"]], [(m["name"], m[
 sys.exit(0 if key(a) == key(b) and len(a["notes"]) == 1 and len(a["media"]) == 1 else 1)
 PY
 [ "$(bash $S ref ci --col "$B" integrity)" = ok ] && ok "the downloaded collection's integrity check, through Anki" || fail "integrity"
+bash $S ref ci --col "$A" force-full > /dev/null
+set +e; bash $S ref ci --col "$A" sync > "$W/sync2.json"; rc=$?; set -e
+[ $rc = 3 ] && grep -q '"required": 2' "$W/sync2.json" && ok "after force-full the next sync is a full one" ||
+  fail "force-full: rc=$rc $(cat "$W/sync2.json")"
 
 # 2. the TLS front
 health() { curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$@" "${ANKI_SYNC_TLS_URL}health"; }
@@ -111,6 +115,6 @@ bash $S tls ci good --drop-after-bytes 10 > /dev/null
 set +e; health --cacert "$ANKI_SYNC_CA" > /dev/null; rc=$?; set -e
 [ $rc != 0 ] && ok "--drop-after-bytes 10: the response is cut (curl $rc)" || fail "response not cut"
 [ "$(health --cacert "$ANKI_SYNC_CA")" = 200 ] && ok "after the cut, responses pass again" || fail "no pass after the cut"
-WANT=21
+WANT=22
 [ $pass = $WANT ] || fail "$pass checks passed, $WANT expected"
 echo "infra: $pass checks passed"

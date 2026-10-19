@@ -102,7 +102,9 @@ target_link_options(AnkiForVita PRIVATE -Wl,-q,--gc-sections)
 target_link_libraries(AnkiForVita vita2d ${AFV_APP_LIBS}
   SceGxm_stub SceDisplay_stub SceCtrl_stub SceTouch_stub ScePvf_stub ScePgf_stub SceIme_stub SceCommonDialog_stub
   SceSysmodule_stub SceAppMgr_stub SceAppUtil_stub SceRtc_stub SceRegistryMgr_stub SceShellSvc_stub
-  SceProcessmgr_stub SceIofilemgr_stub SceLibKernel_stub SceSysmem_stub m)
+  SceProcessmgr_stub SceIofilemgr_stub SceLibKernel_stub SceSysmem_stub
+  # (newlib's threads: src/vita/vita_fs.c locks its file table with a mutex, in every build)
+  pthread m)
 # A normal application: no ATTRIBUTE or MEMSIZE (the game budget, CDRAM). UNSAFE as Rubi's app is: the
 # PS button lock (SceShellSvc) is known to work from such an app; whether a safe one may lock it is
 # not verified (to test on a console), and a safe build would sandbox the network code better.
@@ -114,6 +116,11 @@ vita_create_vpk(Anki_for_vita.vpk ANKV00001 eboot.bin
        ${AFV_ROOT}/assets/bg.png sce_sys/livearea/contents/bg.png
        ${AFV_ROOT}/assets/startup.png sce_sys/livearea/contents/startup.png
        ${AFV_ROOT}/assets/template.xml sce_sys/livearea/contents/template.xml)
+# The VPK's bytes made reproducible (audit-afv-deep N7: vita-pack-vpk stamps the time it ran;
+# tools/repro_vpk.py fixes times, attributes and compression, SOURCE_DATE_EPOCH or 1980-01-01).
+add_custom_command(TARGET Anki_for_vita.vpk-vpk POST_BUILD
+  COMMAND ${Python3_EXECUTABLE} ${AFV_ROOT}/tools/repro_vpk.py ${CMAKE_CURRENT_BINARY_DIR}/Anki_for_vita.vpk
+  COMMENT "Making the VPK's bytes reproducible")
 # The VPK's art and param.sfo: what the Vita's promoter takes (tools/check_app_assets.py).
 add_custom_target(afv_app_assets ALL
   COMMAND ${Python3_EXECUTABLE} ${AFV_ROOT}/tools/check_app_assets.py ${CMAKE_CURRENT_BINARY_DIR}/Anki_for_vita.vpk

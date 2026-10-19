@@ -13,7 +13,8 @@
 #              Cargo.lock in this directory, ring 0.17.14 (checksum from that lock) patched with
 #              patches/ring-0.17.14.patch in the workspace's afv_vendor/; then every crate fetched
 #              (--locked: each checked against the lock's checksum). English only: the translation
-#              submodules stay empty. Installs nothing outside WORK (and AFV_TOOLCHAIN).
+#              submodules stay empty, and the Qt desktop's templates are left out (EXTRA_FTL_ROOT).
+#              Installs nothing outside WORK (and AFV_TOOLCHAIN).
 #   host       the staticlib for x86_64 (release, the counting allocator on), the C test driver
 #              (driver/rsl_driver.c) and heapcount.so, in WORK/host
 #   host-vfs   the same with the Vita's SQLite VFS (SQLITE_OS_OTHER, bridge/csrc/sqlite_vfs.c),
@@ -67,6 +68,13 @@ export PATH=$TOOLCHAIN/cargo/bin:$PATH PROTOC_BINARY=$TOOLCHAIN/protoc/bin/proto
 export CARGO_BUILD_JOBS=$JOBS RUSTUP_AUTO_INSTALL=0 CARGO_NET_RETRY=5
 ANKI=$WORK/anki
 RING=$ANKI/afv_vendor/ring-0.17.14
+# rslib's strings: Anki's English core templates only, without the Qt desktop's (an empty extra root,
+# as AnkiDroid's build gives its own). Besides dropping text the bridge never shows, it makes the
+# build reproducible: modules in both the core and the Qt templates (errors, preferences, profiles)
+# are joined in HashMap order by Anki's i18n build (rslib/i18n/write_strings.rs), which differs
+# from one build to the next (found by CI's rslib-vita two-build check).
+export EXTRA_FTL_ROOT=$ANKI/ftl/afv-extra
+FTL_POLICY="ftl: core templates only (EXTRA_FTL_ROOT empty)"
 log() { echo "rslib: $*" >&2; }
 
 step_setup() {
@@ -78,7 +86,7 @@ step_setup() {
     fi
     [ "$(git -C "$ANKI" rev-parse HEAD)" = "$ANKI_COMMIT" ] || { log "anki $ANKI_TAG is not $ANKI_COMMIT"; exit 1; }
     local want have
-    want=$(cat "$HERE/patches/anki-$ANKI_TAG.patch" "$HERE/Cargo.lock" | sha256sum | cut -c1-64)
+    want=$( { cat "$HERE/patches/anki-$ANKI_TAG.patch" "$HERE/Cargo.lock"; echo "$FTL_POLICY"; } | sha256sum | cut -c1-64)
     have=$(cat "$ANKI/.afv-patch" 2>/dev/null || true)
     if [ "$want" != "$have" ]; then
         # Anki's tracked files back to the tag, then the patch and the lock (the target dirs stay:
@@ -86,10 +94,12 @@ step_setup() {
         git -C "$ANKI" checkout -q -f "$ANKI_COMMIT" -- .
         git -C "$ANKI" apply "$HERE/patches/anki-$ANKI_TAG.patch"
         cp "$HERE/Cargo.lock" "$ANKI/Cargo.lock"
+        # the i18n build script reruns only when a template changes, not when EXTRA_FTL_ROOT does
+        find "$ANKI/ftl/core" -name '*.ftl' -exec touch {} +
         echo "$want" > "$ANKI/.afv-patch"
     fi
     # English only: the translation submodules stay empty (rslib reads the English templates)
-    mkdir -p "$ANKI/ftl/core-repo/core" "$ANKI/ftl/qt-repo/desktop"
+    mkdir -p "$ANKI/ftl/core-repo/core" "$ANKI/ftl/qt-repo/desktop" "$EXTRA_FTL_ROOT"
     ln -sfn "$HERE/bridge" "$ANKI/afv_bridge"
     # ring, patched, where the workspace's [patch.crates-io] looks for it
     if [ ! -f "$RING/.afv-patched" ] || ! cmp -s "$HERE/patches/ring-0.17.14.patch" "$RING/.afv-patched"; then
@@ -217,7 +227,7 @@ step_lock() {
         < /dev/null > /dev/null)
     diff -u "$HERE/Cargo.lock" "$ANKI/Cargo.lock" || true
     cp "$ANKI/Cargo.lock" "$HERE/Cargo.lock"
-    cat "$HERE/patches/anki-$ANKI_TAG.patch" "$HERE/Cargo.lock" | sha256sum | cut -c1-64 > "$ANKI/.afv-patch"
+    { cat "$HERE/patches/anki-$ANKI_TAG.patch" "$HERE/Cargo.lock"; echo "$FTL_POLICY"; } | sha256sum | cut -c1-64 > "$ANKI/.afv-patch"
 }
 
 step_licences() {

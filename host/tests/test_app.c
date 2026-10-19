@@ -68,7 +68,7 @@ static void start_app(void)
 static void boot_signed_in(const char *endpoint)
 {
     fresh_card();
-    TEST_ASSERT(afv_account_save(endpoint, USER, AFV_FAKE_HKEY, 0) == 0);
+    TEST_ASSERT(afv_fake_account(endpoint, USER, 0) == 0);
     start_app();
 }
 
@@ -554,7 +554,7 @@ static void the_pin_on_the_account_page(void)
     AfvFakeStep ok = {0};
     char sha2[65];
     fresh_card();
-    TEST_ASSERT(afv_account_save(OWN "/", USER, AFV_FAKE_HKEY, 0) == 0);
+    TEST_ASSERT(afv_fake_account(OWN "/", USER, 0) == 0);
     afv_fake_roots_file(1);
     snprintf(afv_fake_pin, sizeof(afv_fake_pin), "%s", afv_fake_roots.file_sha256);
     start_app();
@@ -1364,7 +1364,7 @@ static void the_log_holds_no_secret(void)
         log_holds_none(more);
     }
     /* nothing of the account outside the private folder, and none of it left after Sign out */
-    TEST_CHECK(!there(AFV_APP_ACCOUNT) && !there(AFV_APP_ACCOUNT ".tmp") && !there(AFV_APP_ACCOUNT ".bak"));
+    TEST_CHECK(!there(AFV_APP_ACCOUNT) && !there(AFV_APP_ACCOUNT ".tmp") && !there(AFV_APP_ACCOUNT ".old"));
 }
 
 TEST_LIST = {

@@ -127,7 +127,6 @@ ASan and UBSan. CI's job is `ci/jobs/app-host.sh`; `ci/jobs/app-vita.sh` builds 
 
 | Suite | What it covers |
 | --- | --- |
-| `account` | the account file: a round trip, 40 malformed files and every cut of a valid one, a failure and a power cut at each of a save's calls, sign out with leftovers and failed removals, the host name, the log |
 | `applog` | a line with the local time, a line cut at its cap, the rotation at 1 MiB (one older file kept), nothing while off |
 | `counts` | every result status, what a reader skips, results under their `.old` name, unreadable results, more clients than listed, a stop, an unreadable folder |
 | `app` | the pages' layout and tabs; sign-in to AnkiWeb and to one's own server, an `http://` address, bad addresses, the keyboard cancelled at each step, an answer too long for its room, a wrong password, a stop; sign out confirmed, cancelled and failed; an unreadable account; syncs with no changes and synced, stopped half way, every error, the clock, a refused key; the full-sync question both ways, one way and none, Upload's confirmation; no memory, no thread; the keep-awake tick; leaving during a sync, a sign-in and a count; the Inbox page's rows, touch and stick; the log; the PS button lock, the block and the thread released after every job |
@@ -182,9 +181,11 @@ one or two sentences, the server's own as given.
 The Vita build's engine is a choice (`vita/CMakeLists.txt` `AFV_ENGINE`):
 
 - `none` (the default, and CI's `app-vita` job, which has no Rust toolchain): `src/app/engine_none.c`.
-  No network code at all; the account is `src/app/account.c`'s file (an earlier build's reads, and
-  Sign out removes it); a sign-in or a sync says that this build cannot. The host tests' fake engine
-  (`host/tests/fake_engine.c`) keeps its account there too.
+  No network code at all; the account is the engine's file, read and removed through the engine's one
+  module for it, `src/core/account.c` (an engine build's account reads, and Sign out removes it; its
+  tests are the engine's, in `tests/unit/test_core.c`); a sign-in or a sync says that this build
+  cannot. The host tests' fake engine (`host/tests/fake_engine.c`) keeps its account there too, through
+  `src/vita/vita_fs.c` on the scripted memory card.
 - `rslib` with `AFV_RSLIB_VITA_LIB` (the bridge's `libafv_rslib.a` for `armv7-sony-vita-newlibeabihf`,
   `engine/rslib/build.sh setup vita`): feat/engine's C layer (`src/core`, `src/index`, `src/vita`: its
   `vita/build.sh` list), `src/vita/vita_net.c` starting SceNet (its module, `sceNetInit` with a 256 KiB

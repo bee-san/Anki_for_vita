@@ -1,7 +1,8 @@
 /* The host tests' engine: src/core/engine.h's functions, scripted. Each afv_sync_sign_in or
  * afv_sync_run takes the next step of the script: its progress, then (when gated) a wait for the
  * test, then its result. It records what the app passed (the server, the user, the password, the
- * arena) and keeps the account in the app's own file (src/app/account.c), as an engine would. */
+ * arena) and keeps the account in the engine's own file through src/core/account.c (over
+ * src/vita/vita_fs.c on the scripted memory card), its last sync in memory. */
 #ifndef AFV_TEST_FAKE_ENGINE_H
 #define AFV_TEST_FAKE_ENGINE_H
 #include <stddef.h>
@@ -52,6 +53,9 @@ extern char afv_fake_trusted[65];   /* the last afv_sync_trust's SHA-256, "" for
 extern char afv_fake_pin[65];       /* the pin: the SHA-256 the account trusts, "" for none */
 /* A file of one certificate, as afv_sync_extra_roots_info gives it (sha256 set from the seed). */
 void afv_fake_roots_file(int seed);
+
+/* An account on the card, as an earlier sign-in left it (the fake's host key), and its last sync. */
+int afv_fake_account(const char *endpoint, const char *user, int64_t last_sync);
 
 void afv_fake_reset(void);
 void afv_fake_script(const AfvFakeStep *s);

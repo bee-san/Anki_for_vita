@@ -1,8 +1,8 @@
-/* The Vita build's engine until the engine (src/core, bee-san/Anki_for_vita#1) is wired to the app:
- * src/core/engine.h's functions with no network at all. The account is the app's file
- * (src/app/account.c: an account written by an earlier build reads, and Sign out removes it); a
- * sign-in or a sync says that this build cannot sync. It writes no interface.json: an app that cannot
- * add the inbox's notes does not announce the interface. */
+/* The Vita build's engine when it has none (vita/CMakeLists.txt AFV_ENGINE=none): src/core/engine.h's
+ * functions with no network at all. The account is the engine's own file, read and removed through
+ * src/core/account.c over the platform's files (an account an engine build wrote reads, and Sign out
+ * removes it); a sign-in or a sync says that this build cannot sync. It writes no interface.json: an
+ * app that cannot add the inbox's notes does not announce the interface. */
 #include <string.h>
 
 #include "account.h"
@@ -20,9 +20,28 @@ int afv_engine_start(const AfvPlatform *p)
     return 0;
 }
 
-int afv_sync_account_load(AfvSyncAccount *a) { return afv_account_load(a); }
+/* (last_sync stays 0: this build never syncs; an engine build keeps it in status.json) */
+int afv_sync_account_load(AfvSyncAccount *a)
+{
+    AfvAccount acc;
+    int rc;
+    memset(a, 0, sizeof(*a));
+    if (!platform.fs || !platform.root)
+        return AFV_E_SYNC_LOCAL;
+    rc = afv_account_read(platform.fs, platform.root, &acc);
+    if (rc == 0) {
+        a->signed_in = 1;
+        memcpy(a->endpoint, acc.endpoint, sizeof(a->endpoint));
+        memcpy(a->user, acc.user, sizeof(a->user));
+    }
+    afv_account_wipe(&acc);
+    return rc < 0 ? rc : 0;
+}
 
-int afv_sync_sign_out(void) { return afv_account_sign_out(); }
+int afv_sync_sign_out(void)
+{
+    return platform.fs && platform.root ? afv_account_remove(platform.fs, platform.root) : AFV_E_SYNC_LOCAL;
+}
 
 int afv_sync_sign_in(AfvArena *a, const char *endpoint, const char *user, const char *password, const AfvSyncUi *ui,
                      char *msg, size_t cap)

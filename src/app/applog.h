@@ -4,7 +4,7 @@
  * two files at most, 2 MiB together.
  *
  * What it never holds (bee-san/Anki_for_vita#1, security): a user name, a password, a host key, a
- * session key, a server's path, port or user part (a host name at most: src/app/account.h
+ * session key, a server's path, port or user part (a host name at most: src/core/account.h
  * afv_endpoint_host), card text, vocabulary or a file name of a note or a medium. Lines say what
  * happened with numbers: "sync: rc=0 outcome=1 added=3 ...". As Rubi_for_vita's settings/applog.c
  * (third_party/README.md), without its batches. */

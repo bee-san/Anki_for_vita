@@ -106,7 +106,6 @@ int main(int argc, char **argv)
     memset(&afv_fake_roots, 0, sizeof(afv_fake_roots));
     afv_app_quit();
     /* signed in to one's own server, two notes waiting, an extra CA */
-    afv_account_save("https://anki.example.net:27701/", "learner@example.com", AFV_FAKE_HKEY, 1792400000);
     {
         FILE *f;
         mkdir(AFV_APP_INBOX, 0777);
@@ -124,6 +123,7 @@ int main(int argc, char **argv)
     }
     afv_test_sdk_reset();
     afv_fake_reset();
+    afv_fake_account("https://anki.example.net:27701/", "learner@example.com", 1792400000);
     afv_fake_roots_file(1); /* the CA trusted for this server (the engine's pin) */
     snprintf(afv_fake_pin, sizeof(afv_fake_pin), "%s", afv_fake_roots.file_sha256);
     afv_app_init(&p);

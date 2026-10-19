@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "account.h"
+#include "vita_fs.h"
 #include "engine.h"
 #include "paths.h"
 #include "sdk.h"
@@ -35,8 +36,11 @@ static void it_cannot_sync_and_says_so(void)
     TEST_ASSERT(mkdir("ux0:data", 0777) == 0 && mkdir(AFV_APP_ROOT, 0777) == 0);
     afv_test_io_reset();
     afv_test_sdk_reset();
+    static AfvFs fs;
+    afv_vita_fs(&fs); /* (the Vita's files over the scripted card, as src/app/main.c gives them) */
     memset(&p, 0, sizeof(p));
     p.root = AFV_APP_ROOT;
+    p.fs = &fs;
     p.log = log_line;
     TEST_CHECK(afv_engine_start(&p) == 0 && logged == 1);
     TEST_CHECK(stat(AFV_APP_ROOT "/interface.json", &sb) != 0);
@@ -64,11 +68,26 @@ static void it_cannot_sync_and_says_so(void)
     TEST_CHECK(afv_sync_arena_bytes() == 4096);
     afv_sync_stats(&st);
     TEST_CHECK(st.arena_peak == 0 && st.arena_total == 0 && st.bridge_heap_peak == 0);
-    /* the account: none, then one an earlier build wrote, then signed out */
+    /* the account: none, then one an engine build wrote (src/core/account.c), then signed out; an
+     * unreadable one says so and signs out too */
     TEST_CHECK(afv_sync_account_load(&a) == 0 && !a.signed_in);
-    TEST_ASSERT(afv_account_save("https://anki.example.net/", "learner", "0123456789abcdef", 5) == 0);
-    TEST_CHECK(afv_sync_account_load(&a) == 0 && a.signed_in && !strcmp(a.user, "learner") && a.last_sync == 5);
-    TEST_CHECK(afv_sync_sign_out() == 0 && afv_sync_account_load(&a) == 0 && !a.signed_in);
+    {
+        AfvAccount acc;
+        FILE *f;
+        memset(&acc, 0, sizeof(acc));
+        snprintf(acc.endpoint, sizeof(acc.endpoint), "https://anki.example.net/");
+        snprintf(acc.user, sizeof(acc.user), "learner");
+        snprintf(acc.hkey, sizeof(acc.hkey), "0123456789abcdef");
+        TEST_ASSERT(afv_account_write(&fs, AFV_APP_ROOT, &acc) == 0);
+        TEST_CHECK(afv_sync_account_load(&a) == 0 && a.signed_in && !strcmp(a.user, "learner") &&
+                   !strcmp(a.endpoint, "https://anki.example.net/") && a.last_sync == 0 && !a.extra_roots);
+        TEST_CHECK(afv_sync_sign_out() == 0 && afv_sync_account_load(&a) == 0 && !a.signed_in);
+        TEST_ASSERT((f = fopen(AFV_APP_ROOT "/private/account.json", "wb")) != NULL);
+        fputs("{\"v\":1,\"endpoint\":", f);
+        fclose(f);
+        TEST_CHECK(afv_sync_account_load(&a) < 0 && !a.signed_in);
+        TEST_CHECK(afv_sync_sign_out() == 0 && afv_sync_account_load(&a) == 0 && !a.signed_in);
+    }
 }
 
 TEST_LIST = {

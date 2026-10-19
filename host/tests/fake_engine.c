@@ -7,7 +7,9 @@
 
 #include "account.h"
 #include "errors.h"
+#include "paths.h"
 #include "sdk.h"
+#include "vita_fs.h"
 
 AfvFakeCall afv_fake_calls[AFV_FAKE_STEPS];
 int afv_fake_ncalls, afv_fake_started;
@@ -17,6 +19,8 @@ static AfvFakeStep script[AFV_FAKE_STEPS];
 static int script_n, script_next;
 static pthread_mutex_t gate_lock = PTHREAD_MUTEX_INITIALIZER;
 static int at_gate, opened;
+static AfvFs card_fs;     /* src/vita/vita_fs.c: sceIo, the scripted card's */
+static int64_t last_sync; /* the engine keeps it in status.json; the fake in memory */
 AfvExtraRoots afv_fake_roots;
 int afv_fake_roots_rc, afv_fake_roots_reads, afv_fake_trust_rc, afv_fake_trust_calls;
 char afv_fake_trusted[65], afv_fake_pin[65];
@@ -45,6 +49,35 @@ void afv_fake_reset(void)
     memset(&afv_fake_roots, 0, sizeof(afv_fake_roots));
     afv_fake_roots_rc = afv_fake_roots_reads = afv_fake_trust_rc = afv_fake_trust_calls = 0;
     afv_fake_trusted[0] = afv_fake_pin[0] = '\0';
+    last_sync = 0;
+}
+
+static const AfvFs *card(void)
+{
+    if (!card_fs.open)
+        afv_vita_fs(&card_fs);
+    return &card_fs;
+}
+
+static int save(const char *endpoint, const char *user)
+{
+    AfvAccount a;
+    int rc;
+    memset(&a, 0, sizeof(a));
+    snprintf(a.endpoint, sizeof(a.endpoint), "%s", endpoint);
+    snprintf(a.user, sizeof(a.user), "%s", user);
+    snprintf(a.hkey, sizeof(a.hkey), "%s", AFV_FAKE_HKEY);
+    rc = afv_account_write(card(), AFV_APP_ROOT, &a);
+    afv_account_wipe(&a);
+    return rc;
+}
+
+int afv_fake_account(const char *endpoint, const char *user, int64_t when)
+{
+    int rc = save(endpoint, user);
+    if (!rc)
+        last_sync = when;
+    return rc;
 }
 
 void afv_fake_script(const AfvFakeStep *s)
@@ -89,9 +122,20 @@ static int roots_are(const char *sha) { return afv_fake_roots.present && !strcmp
 int afv_sync_account_load(AfvSyncAccount *a)
 {
     char host[AFV_ENDPOINT_MAX];
-    int rc = afv_account_load(a);
-    a->extra_roots = a->extra_roots_changed = 0;
-    if (rc == 0 && a->signed_in && afv_fake_pin[0] && own_host(a->endpoint, host)) {
+    AfvAccount acc;
+    int rc = afv_account_read(card(), AFV_APP_ROOT, &acc);
+    memset(a, 0, sizeof(*a));
+    if (rc == 0) {
+        a->signed_in = 1;
+        memcpy(a->endpoint, acc.endpoint, sizeof(a->endpoint));
+        memcpy(a->user, acc.user, sizeof(a->user));
+        a->last_sync = last_sync;
+    }
+    afv_account_wipe(&acc);
+    if (rc < 0)
+        return rc;
+    rc = 0;
+    if (a->signed_in && afv_fake_pin[0] && own_host(a->endpoint, host)) {
         a->extra_roots = 1;
         a->extra_roots_changed = !roots_are(afv_fake_pin);
     }
@@ -101,7 +145,7 @@ int afv_sync_account_load(AfvSyncAccount *a)
 int afv_sync_sign_out(void)
 {
     afv_fake_pin[0] = '\0';
-    return afv_account_sign_out();
+    return afv_account_remove(card(), AFV_APP_ROOT);
 }
 
 int afv_sync_extra_roots_info(AfvArena *a, AfvExtraRoots *out)
@@ -126,7 +170,7 @@ int afv_sync_trust(AfvArena *a, const char *trust_sha256)
         return AFV_E_OOM;
     if (afv_fake_trust_rc)
         return afv_fake_trust_rc;
-    if (afv_account_load(&acc) || !acc.signed_in)
+    if (afv_sync_account_load(&acc) || !acc.signed_in)
         return AFV_E_SYNC_AUTH;
     if (trust_sha256 && (!own_host(acc.endpoint, host) || !roots_are(trust_sha256)))
         return AFV_E_TLS;
@@ -215,7 +259,7 @@ int afv_sync_sign_in_trusting(AfvArena *a, const char *endpoint, const char *use
     }
     if (s->message)
         snprintf(msg, cap, "%s", s->message);
-    if (!s->rc && s->save && afv_account_save(endpoint, user, AFV_FAKE_HKEY, 0) < 0) {
+    if (!s->rc && s->save && save(endpoint, user) < 0) {
         snprintf(msg, cap, "The account could not be saved.");
         return AFV_E_SYNC_LOCAL;
     }
@@ -256,10 +300,8 @@ int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
         snprintf(r->message, sizeof(r->message), "%s", s->message);
     if (!s->rc && s->save) {
         AfvSyncAccount acc;
-        char key[AFV_ACCOUNT_HKEY_MAX];
-        if (afv_account_key(&acc, key) == 0 && acc.signed_in)
-            afv_account_save(acc.endpoint, acc.user, key, afv_test_sdk.utc);
-        memset(key, 0, sizeof(key));
+        if (afv_sync_account_load(&acc) == 0 && acc.signed_in)
+            last_sync = afv_test_sdk.utc;
     }
     return r->rc;
 }

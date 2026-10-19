@@ -23,6 +23,7 @@ enable_testing()
 
 set(AFV_STUBS ${AFV_ROOT}/host/tests/stubs)
 set(AFV_INCLUDES ${AFV_STUBS} ${AFV_ROOT}/host/tests ${AFV_ROOT}/src/app ${AFV_ROOT}/src/core ${AFV_ROOT}/src/index
+  ${AFV_ROOT}/src/vita
   ${AFV_ROOT}/third_party/jsmn ${AFV_ROOT}/third_party/acutest/include)
 
 # The scripted SDK: the memory card (sdk_io.c) and the rest (sdk.c).
@@ -32,19 +33,18 @@ target_link_libraries(afv_test_sdk PUBLIC Threads::Threads)
 
 # The app's code but its Vita entry and its engine (src/app/main.c, engine_none.c).
 set(AFV_APP_SRC
-  ${AFV_ROOT}/src/app/account.c ${AFV_ROOT}/src/app/applog.c ${AFV_ROOT}/src/app/buttons_vita.c
+  ${AFV_ROOT}/src/app/applog.c ${AFV_ROOT}/src/app/buttons_vita.c
   ${AFV_ROOT}/src/app/draw.c ${AFV_ROOT}/src/app/counts.c ${AFV_ROOT}/src/app/job.c ${AFV_ROOT}/src/app/json.c
   ${AFV_ROOT}/src/app/linebreak.c ${AFV_ROOT}/src/app/shell_hold.c ${AFV_ROOT}/src/app/text_entry.c
   ${AFV_ROOT}/src/app/text_layout.c ${AFV_ROOT}/src/app/utf.c
-  # the C layer's bridge-free parts the app uses, as in the Vita build (vita/CMakeLists.txt)
-  ${AFV_ROOT}/src/core/arena.c ${AFV_ROOT}/src/core/jstream.c ${AFV_ROOT}/src/core/names.c ${AFV_ROOT}/src/core/roots.c
-  ${AFV_ROOT}/src/index/afv_sha256.c)
+  # the C layer's bridge-free parts the app uses, as in the Vita build (vita/CMakeLists.txt): the
+  # account file's module over src/vita/vita_fs.c on the scripted memory card (its own tests are the
+  # engine's: tests/unit/test_core.c)
+  ${AFV_ROOT}/src/core/arena.c ${AFV_ROOT}/src/core/account.c ${AFV_ROOT}/src/core/fs.c ${AFV_ROOT}/src/core/jstream.c
+  ${AFV_ROOT}/src/core/names.c ${AFV_ROOT}/src/core/roots.c ${AFV_ROOT}/src/index/afv_sha256.c
+  ${AFV_ROOT}/src/vita/vita_fs.c)
 add_library(afv_app_common STATIC ${AFV_APP_SRC})
 target_link_libraries(afv_app_common PUBLIC afv_test_sdk)
-
-add_executable(afv-account-tests ${AFV_ROOT}/host/tests/test_account.c)
-target_link_libraries(afv-account-tests afv_app_common)
-add_test(NAME account COMMAND afv-account-tests)
 
 add_executable(afv-applog-tests ${AFV_ROOT}/host/tests/test_applog.c)
 target_link_libraries(afv-applog-tests afv_app_common)
@@ -67,7 +67,7 @@ add_test(NAME app_http COMMAND afv-app-http-tests an_http_address_with_the_test_
 
 # The Vita entry (src/app/main.c) itself, its loop driven by the scripted controls.
 add_executable(afv-main-tests ${AFV_ROOT}/host/tests/test_main.c ${AFV_ROOT}/src/app/main.c ${AFV_ROOT}/src/app/app.c
-  ${AFV_ROOT}/host/tests/fake_engine.c ${AFV_ROOT}/src/vita/vita_fs.c)
+  ${AFV_ROOT}/host/tests/fake_engine.c)
 set_source_files_properties(${AFV_ROOT}/src/app/main.c PROPERTIES COMPILE_DEFINITIONS main=afv_vita_main)
 target_link_libraries(afv-main-tests afv_app_common)
 add_test(NAME main COMMAND afv-main-tests)

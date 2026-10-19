@@ -119,9 +119,6 @@ From https://github.com/bee-san/Rubi_for_vita, commit `297530cc239cadfd328e064fa
 | `host/tests/test_tmpdir.h` | `host/tests/test_tmpdir.h` | names |
 | `host/tests/stubs/` | `host/tests/settings_stubs/` and `host/tests/vita_stubs/` (the SDK's boundary: libvita2d's drawing calls, the keyboard, the controls, `sceIo`) | one SDK for every test: POSIX threads behind the SDK's threads, memory blocks, the PS button lock, scripted keyboard replies, the faults a test asks for |
 
-`src/app/account.c` (the account file) was written for this app, first as a draft for a Rubi page
-that was never published (Rubi_for_vita #220 moved here).
-
 ## The app's screens: followed, not copied: AnkiDroid (GPL-3.0)
 
 The sync questions follow AnkiDroid's (https://github.com/ankidroid/Anki-Android, commit

@@ -10,8 +10,9 @@
 #          (engine/rslib/build.sh setup vita: WORK/target-vita/armv7-sony-vita-newlibeabihf/vita-z/
 #          libafv_rslib.a; CI's app-vita-rslib job).
 #          The app is AGPL-3.0-or-later then (it links rslib).
-# Either way the app has the C layer's bridge-free parts it reads files with: src/core/jstream.c and
-# names.c (an inbox note's "v", as the engine reads it) and roots.c with src/index/afv_sha256.c
+# Either way the app has the C layer's bridge-free parts: src/core/account.c (the account file, the
+# engine's one reader and writer: the stand-in reads and removes it too) with fs.c, jstream.c and
+# names.c (also an inbox note's "v", as the engine reads it), and roots.c with src/index/afv_sha256.c
 # (AnkiWeb's hosts, which never get the extra-roots pin).
 #
 #   python3 tools/setup_vita_deps.py --prefix build/vita-deps
@@ -45,8 +46,9 @@ set(AFV_APP_VER "00.10") # the VPK's APP_VER (src/core/engine.h AFV_APP_VERSION 
 
 file(GLOB AFV_APP_SRC ${AFV_ROOT}/src/app/*.c)
 # src/vita/vita_fs.c: the engine's files over sceIo, which src/app/main.c gives the engine.
-set(AFV_CORE_SRC ${AFV_ROOT}/src/core/arena.c ${AFV_ROOT}/src/core/jstream.c ${AFV_ROOT}/src/core/names.c
-  ${AFV_ROOT}/src/core/roots.c ${AFV_ROOT}/src/index/afv_sha256.c ${AFV_ROOT}/src/vita/vita_fs.c)
+set(AFV_CORE_SRC ${AFV_ROOT}/src/core/arena.c ${AFV_ROOT}/src/core/account.c ${AFV_ROOT}/src/core/fs.c
+  ${AFV_ROOT}/src/core/jstream.c ${AFV_ROOT}/src/core/names.c ${AFV_ROOT}/src/core/roots.c
+  ${AFV_ROOT}/src/index/afv_sha256.c ${AFV_ROOT}/src/vita/vita_fs.c)
 set(AFV_APP_LIBS)
 set(AFV_APP_DEFS)
 if(AFV_ENGINE STREQUAL rslib)
@@ -56,7 +58,7 @@ if(AFV_ENGINE STREQUAL rslib)
   list(REMOVE_ITEM AFV_APP_SRC ${AFV_ROOT}/src/app/engine_none.c ${AFV_ROOT}/src/app/no_net.c)
   # (vita/build.sh's list, the C layer's: with AFV_CORE_SRC, all of it)
   list(APPEND AFV_CORE_SRC ${AFV_ROOT}/src/core/engine.c ${AFV_ROOT}/src/core/store_rslib.c
-    ${AFV_ROOT}/src/core/index_rslib.c ${AFV_ROOT}/src/core/inbox.c ${AFV_ROOT}/src/core/fs.c
+    ${AFV_ROOT}/src/core/index_rslib.c ${AFV_ROOT}/src/core/inbox.c
     ${AFV_ROOT}/src/index/afv_index.c ${AFV_ROOT}/src/index/afv_index_lookup.c ${AFV_ROOT}/src/vita/vita_net.c)
   # The bridge, with newlib's threads and SceNet's sockets under it (its own driver's link:
   # engine/rslib/build.sh vita-link).

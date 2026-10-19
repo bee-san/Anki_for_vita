@@ -13,7 +13,8 @@
  *
  * --stop-after N: the ui's stop at the engine's N-th check (a cancel at a known point);
  * --measure: the run's figures as JSON. Exit: 0 done, 3 a full sync is required, 1 an error. */
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE /* (RTLD_DEFAULT for dlsym) */
+#include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -183,12 +184,17 @@ int main(int argc, char **argv)
     if (has_arg(argc, argv, "--measure")) {
         AfvSyncStats st;
         struct rusage ru;
+        void (*hc)(uint64_t *, uint64_t *) = (void (*)(uint64_t *, uint64_t *))dlsym(RTLD_DEFAULT, "heapcount_stats");
+        uint64_t hc_now = 0, hc_peak = 0;
         afv_sync_stats(&st);
         getrusage(RUSAGE_SELF, &ru);
+        if (hc) /* (engine/rslib/driver/heapcount.so preloaded: every malloc'd byte, the bridge's and libc's) */
+            hc(&hc_now, &hc_peak);
         printf("{\"measure\":{\"command\":\"%s\",\"rc\":%d,\"seconds\":%.3f,\"arena_peak\":%zu,\"arena_total\":%zu,"
-               "\"bridge_heap_peak\":%llu,\"sqlite_heap_peak\":%lld,\"peak_rss_kb\":%ld}}\n",
+               "\"bridge_heap_peak\":%llu,\"sqlite_heap_peak\":%lld,\"malloc_peak\":%llu,\"peak_rss_kb\":%ld}}\n",
                cmd, rc, (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) / 1e9, st.arena_peak,
-               st.arena_total, (unsigned long long)st.bridge_heap_peak, (long long)st.sqlite_heap_peak, ru.ru_maxrss);
+               st.arena_total, (unsigned long long)st.bridge_heap_peak, (long long)st.sqlite_heap_peak,
+               (unsigned long long)hc_peak, ru.ru_maxrss);
     }
     if (log_file)
         fclose(log_file);

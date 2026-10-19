@@ -129,6 +129,7 @@ when `interfaces` does not list a version the client speaks. It tells the user i
 - `server`: the server's host name only. Never a user name, a path or a key.
 - `last_sync`: seconds UTC of the last sync that completed (`last_result` `ok`); 0 = never.
 - `last_result`: one of
+  - `none`: no sync has run since the account was signed in (or there is no account);
   - `ok`;
   - `error`;
   - `cancelled`;

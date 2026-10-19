@@ -1,8 +1,10 @@
 /* The file interface's inbox and outbox (docs/interface.md): the notes clients hand in under
- * ROOT/inbox/<client>/, put into the collection through a store (src/core/store.h) at the start of
- * every sync, and their results in ROOT/outbox/<client>/<id>.json, replaced by the .old rule. An
- * inbox file goes only once its result is final (duplicate, rejected, or added/exists once the
- * server has it), so a full download that replaces the collection adds an unsynced note again.
+ * ROOT/inbox/<client>/, put into the collection through a store (src/core/store.h) once a sync has
+ * brought the collection up to date, and their results: the app's own record in
+ * ROOT/private/inbox/<client>/<id>.json (what later syncs decide by), then its report in
+ * ROOT/outbox/<client>/<id>.json, both replaced by the .old rule. An inbox file goes only once its
+ * result is final (duplicate, rejected, or added/exists once the server has it), so a full download
+ * that replaces the collection adds an unsynced note again.
  *
  * Memory: the notes are read in batches into the caller's arena (each file at most 64 KiB, a note
  * type definition 256 KiB, a media file AFV_INBOX_MEDIA_MAX), and the duplicate check holds the
@@ -51,8 +53,9 @@ typedef struct {
  * error: the notes not done yet stay for the next sync; AFV_E_CANCELLED). */
 int afv_inbox_add(const AfvInboxEnv *env, AfvArena *a, AfvInboxCounts *k);
 /* After a sync the server took (a normal sync's finish, an accepted upload, no changes): every
- * inbox note whose result is added or exists becomes final (synced), its file and the media files no
- * other inbox note names removed. Also counts what is still pending. */
+ * inbox note whose result is added or exists becomes final (synced): the app's record and the report
+ * written, then its <id>.json removed (its media files stay: they are the client's). Also counts what
+ * is still pending. */
 int afv_inbox_finalize(const AfvInboxEnv *env, AfvArena *a, AfvInboxCounts *k);
 /* The inbox notes not final yet, and the files of a later version left alone (status.json's pending
  * and unknown), without changing anything. unknown may be NULL. */

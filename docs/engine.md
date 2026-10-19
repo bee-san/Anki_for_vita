@@ -18,7 +18,8 @@ without the bridge's header.
 | `afv_engine_start(&platform)` | Once. The platform is ROOT, its file calls (`AfvFs`: `afv_fs_posix`, `afv_vita_fs`), the log, the clock and the network start (`afv_vita_net_start`). Writes `interface.json`. |
 | `afv_sync_account_load` | The account as the Account screen shows it (never the host key), and whether the extra-roots pin holds. |
 | `afv_sync_sign_in`, `afv_sync_sign_in_trusting` | The password goes to `/sync/hostKey` once and is wiped. Only the endpoint, the user name and the host key are kept, in `private/account.json`, plus the extra-roots pin (below). |
-| `afv_sync_sign_out` | Removes `account.json` and its `.tmp` and `.old` copies. The collection stays. |
+| `afv_sync_sign_out` | Removes `account.json` and every other `account.json*` copy in `private/`. The collection stays. |
+| `afv_account_read`, `afv_account_write`, `afv_account_remove`, `afv_endpoint_host` (`account.h`) | The account file's one reader and writer (bridge-free, so the app's engine stand-in uses them too). The read is strict and bounded; writes follow the `.old` rule; the host name is the one the pin matches. |
 | `afv_sync_extra_roots_info`, `afv_sync_trust` | The extra-roots file for the Account screen; the pin on or off. |
 | `afv_sync_run(arena, mode, ui, &result)` | One sync: `AFV_SYNC_NORMAL`, or after the user's choice `AFV_SYNC_FULL_DOWNLOAD` or `AFV_SYNC_FULL_UPLOAD`. The arena holds at least `afv_sync_arena_bytes()`. `ui` reports stages and can stop the sync (`AFV_E_CANCELLED`). |
 | `afv_sync_stats` | The last run's peaks: the arena's, the bridge's heap and SQLite's. |
@@ -75,8 +76,19 @@ inbox (step 2).
 - **Definitions**: checked before rslib sees them, so that a note type the app cannot use is never added.
   A definition must be:
   - a standard note type (`"type": 0`);
-  - 1-64 fields with unique names;
+  - named as the note names its note type (and with its id, when the note gives one);
+  - 1-64 fields, their names unique under Unicode full case folding;
   - 1-32 templates.
+
+  rslib's `prepare_for_update` (Anki 26.09.3) would change the name of a definition that is not in the form
+  it keeps. It makes field names unique by appending `+` to a name equal to an earlier one under
+  unicase 2.6.0's UniCase (full case folding, Unicode 12.1). It removes `:`, `{`, `}` and `"`, and trims
+  spaces and a leading `#`, `/` or `^`. It also NFC-normalises names. A note naming the original fields
+  would then be rejected, and the note type would stay. So the engine refuses such a definition before
+  anything is added:
+  - field names equal under full case folding (`src/core/casefold.h`, Unicode 15.0, a superset of 12.1's);
+  - names rslib would change, with NFC tested conservatively: a combining mark of a decomposed form is
+    refused.
 
   rslib keeps the file's id unless one of the collection's note types has it. It sets the modification time
   and marks the note type for the next normal sync.
@@ -128,9 +140,11 @@ with a 100 KB file, and an index request. Each figure is the call's own peak:
 "All malloc'd bytes" is what `engine/rslib/driver/heapcount.so` counted: the bridge's Rust, SQLite, zstd,
 rustls and libc. RSS also counts the binary's pages and the stacks.
 
-**The Vita build** (CI's engine-vita job, VitaSDK 2026.08, `-Os`, before `--gc-sections`):
-- the C layer's objects, the index included, are 40,989 B of text;
-- the smoke SELF with the bridge is `eboot.bin` 2,893,786 B;
+**The Vita build** (CI's engine-vita job at feat/engine 54ad8e6, VitaSDK 2026.08, `-Os`, before
+`--gc-sections`). The bridge was built in the job: 14,715,356 B, sha256 `ad4c335c…2071`, the same bytes
+as the bridge's own reproducible build of exp/engine-rslib 7d5715c.
+- the C layer's objects, the index included, are 41,896 B of text;
+- the smoke SELF with the bridge is `eboot.bin` 2,898,301 B;
 - its static memory is 13,149,588 B of bss: the 12 MiB arena, the 256 KiB SceNet pool and the bridge's own.
 
 ## Caps

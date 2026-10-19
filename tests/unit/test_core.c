@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "account.h"
 #include "errors.h"
 #include "fs.h"
 #include "fs_posix.h"
@@ -98,6 +99,22 @@ static void test_names(void)
         CHECK(!afv_name_media(n, 121));
         CHECK(afv_name_media(n, 120));
     }
+    /* note type definitions: rslib's UniCase (full case folding) and its fix_name rules */
+    CHECK(afv_name_fold_eq("Word", "wORD"));
+    CHECK(afv_name_fold_eq("\xC3\x84rger", "\xC3\xA4RGER"));          /* Ärger / äRGER */
+    CHECK(afv_name_fold_eq("Stra\xC3\x9F" "e", "STRASSE"));               /* Straße / STRASSE (ß -> ss) */
+    CHECK(afv_name_fold_eq("\xCE\xA3\xCE\xBF\xCF\x86", "\xCF\x83\xCE\xBF\xCF\x86")); /* Σοφ / σοφ */
+    CHECK(afv_name_fold_eq("\xEF\xBC\xA1", "\xEF\xBD\x81"));          /* full-width A / a */
+    CHECK(!afv_name_fold_eq("Word", "Words") && !afv_name_fold_eq("Front", "Back"));
+    CHECK(!afv_name_fold_eq("\xE8\xAA\xAD\xE3\x81\xBF", "\xE8\xA9\xA0\xE3\x81\xBF")); /* 読み / 詠み */
+    CHECK(afv_name_field_why("Expression", 10) == NULL && afv_name_field_why("Reading 2", 9) == NULL);
+    CHECK(afv_name_field_why("a:b", 3) && afv_name_field_why("{x}", 3) && afv_name_field_why("q\"", 2));
+    CHECK(afv_name_field_why(" lead", 5) && afv_name_field_why("trail ", 6) && afv_name_field_why("#x", 2));
+    CHECK(afv_name_field_why("/x", 2) && afv_name_field_why("^x", 2) && afv_name_field_why("", 0));
+    CHECK(afv_name_field_why("\xE3\x80\x80x", 4));                      /* U+3000 first */
+    CHECK(afv_name_field_why("e\xCC\x81", 3));                           /* NFD */
+    CHECK(afv_name_field_why("\xE8\xAA\xAD\xE3\x81\xBF", 6) == NULL); /* 読み */
+    CHECK(afv_name_notetype_why("Lapis", 5) == NULL && afv_name_notetype_why("La\"pis", 6));
     CHECK(afv_name_notetype_file("lapis-1.7.0.json", 16));
     CHECK(!afv_name_notetype_file("lapis.txt", 9));
     CHECK(!afv_name_notetype_file("../a.json", 9));
@@ -497,6 +514,14 @@ static void test_inbox(void)
                 "{\"name\":\"Other\",\"flds\":[{\"name\":\"A\"}],\"tmpls\":[{}]}");
     client_file("rubi", "notetypes", "case.json",
                 "{\"name\":\"Case\",\"flds\":[{\"name\":\"Word\"},{\"name\":\"word\"}],\"tmpls\":[{}]}");
+    client_file("rubi", "notetypes", "fold.json",
+                "{\"name\":\"Fold\",\"flds\":[{\"name\":\"Stra\xC3\x9F" "e\"},{\"name\":\"STRASSE\"}],\"tmpls\":[{}]}");
+    note_file("rubi", "e4", "{\"v\":1,\"id\":\"e4\",\"notetype\":{\"name\":\"Fold\",\"definition\":\"fold.json\"},"
+                            "\"deck\":\"D\",\"fields\":{\"STRASSE\":\"x\"},\"created\":1792399234}");
+    client_file("rubi", "notetypes", "colon.json",
+                "{\"name\":\"Colon\",\"flds\":[{\"name\":\"a:b\"}],\"tmpls\":[{}]}");
+    note_file("rubi", "e5", "{\"v\":1,\"id\":\"e5\",\"notetype\":{\"name\":\"Colon\",\"definition\":\"colon.json\"},"
+                            "\"deck\":\"D\",\"fields\":{\"a:b\":\"x\"},\"created\":1792399235}");
     client_file("rubi", "notetypes", "withid.json",
                 "{\"name\":\"WithId\",\"id\":5,\"flds\":[{\"name\":\"A\"}],\"tmpls\":[{}]}");
     note_file("rubi", "e1", "{\"v\":1,\"id\":\"e1\",\"notetype\":{\"name\":\"Mine\",\"definition\":\"other.json\"},"
@@ -604,6 +629,7 @@ static void test_inbox(void)
     CHECK(result_is("rubi", "d1", "rejected", 0) && result_is("rubi", "d2", "rejected", 0) && result_is("rubi", "d3", "rejected", 0));
     CHECK(f.n_nts == 3); /* (only Mining was added: no stray note type) */
     CHECK(result_is("rubi", "e1", "rejected", 0) && result_is("rubi", "e2", "rejected", 0) && result_is("rubi", "e3", "rejected", 0));
+    CHECK(result_is("rubi", "e4", "rejected", 0) && result_is("rubi", "e5", "rejected", 0));
     CHECK(result_is("rubi", "f1", "rejected", 0) && result_is("rubi", "g1", "rejected", 0));
     CHECK(!result_is("rubi", "v2", "rejected", 0) && !result_is("rubi", "v2", "added", 0) && inbox_has("rubi", "v2.json"));
     CHECK(result_is("rubi", "t1", "rejected", 0) && result_is("rubi", "t2", "rejected", 0) &&
@@ -732,6 +758,399 @@ static void test_roots(void)
     }
 }
 
+
+/* ---------------- the account (src/core/account.c; feat/app-ui's host/tests/test_account.c cases) ---------------- */
+
+/* A file system with faults: the k-th mutating call fails alone (fi_fail_at), or every one from the
+ * k-th on does nothing (fi_dead_from: a power cut, the next start sees the card as it was then); a
+ * removal of a name ending with fi_fail_remove fails; listing and syncing can fail. */
+static int fi_calls, fi_fail_at, fi_dead_from, fi_fail_list, fi_fail_sync;
+static const char *fi_fail_remove;
+
+static int fi_step(void)
+{
+    fi_calls++;
+    return (fi_dead_from && fi_calls >= fi_dead_from) || (fi_fail_at && fi_calls == fi_fail_at);
+}
+static int fi_open(void *ud, const char *path, int mode, void **fh)
+{
+    if (mode == 'w' && fi_step())
+        return AFV_E_SYNC_LOCAL;
+    return base_fs.open(ud, path, mode, fh);
+}
+static int fi_write(void *ud, void *fh, const void *buf, size_t n)
+{
+    return fi_step() ? AFV_E_SYNC_LOCAL : base_fs.write(ud, fh, buf, n);
+}
+static int fi_close(void *ud, void *fh, int flush)
+{
+    int bad = flush && fi_step(), rc = base_fs.close(ud, fh, flush); /* (the handle always goes) */
+    return bad ? AFV_E_SYNC_LOCAL : rc;
+}
+static int fi_rename(void *ud, const char *from, const char *to)
+{
+    return fi_step() ? AFV_E_SYNC_LOCAL : base_fs.rename(ud, from, to);
+}
+static int fi_remove(void *ud, const char *path)
+{
+    size_t n = strlen(path), k = fi_fail_remove ? strlen(fi_fail_remove) : 0;
+    if (k && n >= k && !strcmp(path + n - k, fi_fail_remove) && (n == k || path[n - k - 1] == '/'))
+        return AFV_E_SYNC_LOCAL;
+    return fi_step() ? AFV_E_SYNC_LOCAL : base_fs.remove(ud, path);
+}
+static int fi_sync(void *ud, const char *path)
+{
+    if (fi_fail_sync)
+        return AFV_E_SYNC_LOCAL;
+    return fi_step() ? AFV_E_SYNC_LOCAL : base_fs.sync(ud, path);
+}
+static int fi_mkdir(void *ud, const char *dir)
+{
+    return fi_step() ? AFV_E_SYNC_LOCAL : base_fs.mkdir(ud, dir);
+}
+static int fi_list(void *ud, const char *dir, int (*fn)(void *ctx, const char *name, int is_dir), void *ctx)
+{
+    return fi_fail_list ? AFV_E_SYNC_LOCAL : base_fs.list(ud, dir, fn, ctx);
+}
+
+static char aroot[400];
+static AfvFs afs;
+
+#define SERVER "https://anki.example.net/"
+#define USER "learner@example.org"
+#define HKEY "0123456789abcdef0123456789abcdef01234567"
+#define USER2 "second"
+#define HKEY2 "fedcba9876543210fedcba9876543210fedcba98"
+
+static void areset(void)
+{
+    char p[500];
+    rm_rf(aroot);
+    mkdir(aroot, 0755);
+    snprintf(p, sizeof(p), "%s/private", aroot);
+    mkdir(p, 0755);
+    fi_calls = fi_fail_at = fi_dead_from = fi_fail_list = fi_fail_sync = 0;
+    fi_fail_remove = NULL;
+}
+
+static void acc_set(AfvAccount *a, const char *endpoint, const char *user, const char *hkey)
+{
+    memset(a, 0, sizeof(*a));
+    snprintf(a->endpoint, sizeof(a->endpoint), "%s", endpoint);
+    snprintf(a->user, sizeof(a->user), "%s", user);
+    snprintf(a->hkey, sizeof(a->hkey), "%s", hkey);
+}
+
+static void apath(char *out, size_t cap, const char *name)
+{
+    snprintf(out, cap, "%s/private/%s", aroot, name);
+}
+
+static void aput(const char *name, const void *data, size_t n)
+{
+    char p[500];
+    FILE *f;
+    apath(p, sizeof(p), name);
+    f = fopen(p, "wb");
+    if (f) {
+        fwrite(data, 1, n, f);
+        fclose(f);
+    }
+}
+
+static int acopies(void)
+{
+    char p[500];
+    DIR *d;
+    struct dirent *e;
+    int n = 0;
+    snprintf(p, sizeof(p), "%s/private", aroot);
+    if (!(d = opendir(p)))
+        return 0;
+    while ((e = readdir(d)))
+        n += !strncmp(e->d_name, "account.json", 12);
+    closedir(d);
+    return n;
+}
+
+/* 0: the account with this user (NULL: none); -1 unreadable */
+static int aholds(const char *user)
+{
+    AfvAccount a;
+    int rc = afv_account_read(&base_fs, aroot, &a);
+    if (rc < 0)
+        return -1;
+    if (!user)
+        return rc == 1 ? 0 : 1;
+    return rc == 0 && !strcmp(a.user, user) && !strcmp(a.hkey, !strcmp(user, USER) ? HKEY : HKEY2) ? 0 : 1;
+}
+
+static void test_account(void)
+{
+    AfvAccount a, b;
+    char p[500], text[4096];
+    FILE *f;
+    size_t n;
+    afs = base_fs;
+    afs.open = fi_open;
+    afs.write = fi_write;
+    afs.close = fi_close;
+    afs.rename = fi_rename;
+    afs.remove = fi_remove;
+    afs.sync = fi_sync;
+    afs.mkdir = fi_mkdir;
+    afs.list = fi_list;
+    snprintf(aroot, sizeof(aroot), "%s/acct", tmpdir);
+    /* a round trip: the documented object; a second write replaces it; the longest values, escapes,
+     * Japanese, the pin; another key order and white space read too */
+    areset();
+    CHECK(afv_account_read(&afs, aroot, &a) == 1);
+    acc_set(&a, SERVER, USER, HKEY);
+    CHECK(afv_account_write(&afs, aroot, &a) == 0);
+    apath(p, sizeof(p), "account.json");
+    f = fopen(p, "rb");
+    n = f ? fread(text, 1, sizeof(text) - 1, f) : 0;
+    if (f)
+        fclose(f);
+    text[n] = 0;
+    CHECK(!strcmp(text, "{\"v\":1,\"endpoint\":\"" SERVER "\",\"user\":\"" USER "\",\"hkey\":\"" HKEY "\"}\n"));
+    CHECK(aholds(USER) == 0 && acopies() == 1);
+    acc_set(&a, "", USER2, HKEY2);
+    CHECK(afv_account_write(&afs, aroot, &a) == 0 && aholds(USER2) == 0 && acopies() == 1);
+    CHECK(afv_account_read(&afs, aroot, &b) == 0 && !strcmp(b.endpoint, AFV_ANKIWEB));
+    memset(&a, 0, sizeof(a));
+    memcpy(a.endpoint, "https://", 8);
+    memset(a.endpoint + 8, 'e', sizeof(a.endpoint) - 9);
+    memset(a.user, '"', sizeof(a.user) - 1);
+    memset(a.hkey, '\\', sizeof(a.hkey) - 1);
+    memset(a.roots_sha256, 'a', 64);
+    memset(a.roots_host, 'h', sizeof(a.roots_host) - 1);
+    CHECK(afv_account_write(&afs, aroot, &a) == 0 && afv_account_read(&afs, aroot, &b) == 0 && !memcmp(&a, &b, sizeof(a)));
+    acc_set(&a, SERVER, "学習者 \"テスト\" \\ ユーザー", HKEY);
+    CHECK(afv_account_write(&afs, aroot, &a) == 0 && afv_account_read(&afs, aroot, &b) == 0 && !strcmp(b.user, a.user));
+    {
+        const char *t = " \r\n{ \"hkey\" : \"" HKEY "\",\n \"user\": \"" USER "\", \"v\": 1, \"endpoint\": \"" SERVER "\" }\n\n";
+        aput("account.json", t, strlen(t));
+        CHECK(aholds(USER) == 0);
+    }
+    /* values refused before anything is written */
+    {
+        static const char *const bad[][3] = {
+            {"https://a b/", USER, HKEY}, {"https://a\tb/", USER, HKEY}, {"https://\xC3\xA4.example/", USER, HKEY},
+            {SERVER, "", HKEY}, {SERVER, "a\nb", HKEY}, {SERVER, "a\x7f", HKEY}, {SERVER, "\xc2\x85", HKEY},
+            {SERVER, "\xff\xfe", HKEY}, {SERVER, "a\xe3\x81", HKEY}, {SERVER, USER, ""}, {SERVER, USER, "a b"},
+            {SERVER, USER, "\x01"}};
+        char longest[400];
+        areset();
+        for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+            acc_set(&a, bad[i][0], bad[i][1], bad[i][2]);
+            CHECK(afv_account_write(&afs, aroot, &a) == AFV_E_PARSE);
+        }
+        acc_set(&a, SERVER, USER, HKEY);
+        memcpy(a.roots_sha256, "ABC", 4); /* (not 64 lower-case hex) */
+        snprintf(a.roots_host, sizeof(a.roots_host), "localhost");
+        CHECK(afv_account_write(&afs, aroot, &a) == AFV_E_PARSE);
+        memset(longest, 'a', sizeof(longest) - 1);
+        longest[sizeof(longest) - 1] = 0;
+        memcpy(longest, "https://", 8);
+        memset(&a, 0, sizeof(a));
+        memcpy(a.endpoint, longest, sizeof(a.endpoint) - 1); /* (no room for the NUL: a too-long value) */
+        a.endpoint[sizeof(a.endpoint) - 1] = 'x';
+        snprintf(a.user, sizeof(a.user), USER);
+        snprintf(a.hkey, sizeof(a.hkey), HKEY);
+        CHECK(afv_account_write(&afs, aroot, &a) != 0);
+        CHECK(fi_calls == 0 && acopies() == 0); /* (nothing touched) */
+    }
+    /* every file that is not exactly an account of version 1 is unreadable */
+    {
+        static const char *const bad[] = {
+            "", " \n", "hello", "null", "[]", "[{\"v\":1}]", "\"text\"", "1", "{}", "{\"v\":1}",
+            "{\"endpoint\":\"" SERVER "\",\"user\":\"" USER "\",\"hkey\":\"" HKEY "\"}",
+            "{\"v\":2,\"endpoint\":\"" SERVER "\",\"user\":\"" USER "\",\"hkey\":\"" HKEY "\"}",
+            "{\"v\":\"1\",\"endpoint\":\"" SERVER "\",\"user\":\"" USER "\",\"hkey\":\"" HKEY "\"}",
+            "{\"v\":1.0,\"endpoint\":\"" SERVER "\",\"user\":\"" USER "\",\"hkey\":\"" HKEY "\"}",
+            "{\"v\":-1,\"endpoint\":\"" SERVER "\",\"user\":\"" USER "\",\"hkey\":\"" HKEY "\"}",
+            "{\"v\":true,\"endpoint\":\"" SERVER "\",\"user\":\"" USER "\",\"hkey\":\"" HKEY "\"}",
+            "{\"v\":1,\"user\":\"" USER "\",\"hkey\":\"" HKEY "\"}",
+            "{\"v\":1,\"endpoint\":\"" SERVER "\",\"hkey\":\"" HKEY "\"}",
+            "{\"v\":1,\"endpoint\":\"" SERVER "\",\"user\":\"" USER "\"}",
+            "{\"v\":1,\"endpoint\":7,\"user\":\"" USER "\",\"hkey\":\"" HKEY "\"}",
+            "{\"v\":1,\"endpoint\":\"" SERVER "\",\"user\":[\"" USER "\"],\"hkey\":\"" HKEY "\"}",
+            "{\"v\":1,\"endpoint\":\"" SERVER "\",\"user\":\"" USER "\",\"hkey\":null}",
+            "{\"v\":1,\"endpoint\":\"\",\"user\":\"" USER "\",\"hkey\":\"" HKEY "\"}",
+            "{\"v\":1,\"endpoint\":\"" SERVER "\",\"user\":\"\",\"hkey\":\"" HKEY "\"}",
+            "{\"v\":1,\"endpoint\":\"" SERVER "\",\"user\":\"" USER "\",\"hkey\":\"\"}",
+            "{\"v\":1,\"endpoint\":\"https://a b/\",\"user\":\"" USER "\",\"hkey\":\"" HKEY "\"}",
+            "{\"v\":1,\"endpoint\":\"" SERVER "\",\"user\":\"a\\nb\",\"hkey\":\"" HKEY "\"}",
+            "{\"v\":1,\"endpoint\":\"" SERVER "\",\"user\":\"a\\u0000b\",\"hkey\":\"" HKEY "\"}",
+            "{\"v\":1,\"endpoint\":\"" SERVER "\",\"user\":\"a\\u001fb\",\"hkey\":\"" HKEY "\"}",
+            "{\"v\":1,\"endpoint\":\"" SERVER "\",\"user\":\"a\\tb\",\"hkey\":\"" HKEY "\"}",
+            "{\"v\":1,\"endpoint\":\"" SERVER "\",\"user\":\"\xff\",\"hkey\":\"" HKEY "\"}",
+            "{\"v\":1,\"endpoint\":\"" SERVER "\",\"user\":\"" USER "\",\"hkey\":\"a b\"}",
+            "{\"v\":1,\"endpoint\":\"" SERVER "\",\"user\":\"" USER "\",\"hkey\":\"" HKEY "\",\"last_sync\":5}",
+            "{\"v\":1,\"endpoint\":\"" SERVER "\",\"user\":\"" USER "\",\"hkey\":\"" HKEY "\",\"password\":\"x\"}",
+            "{\"v\":1,\"endpoint\":\"" SERVER "\",\"user\":\"" USER "\",\"hkey\":\"" HKEY "\",\"hkey\":\"" HKEY2 "\"}",
+            "{\"v\":1,\"endpoint\":\"" SERVER "\",\"user\":\"" USER "\",\"hkey\":\"" HKEY "\",\"roots_sha256\":\"" HKEY "\"}",
+            "{\"v\":1,\"endpoint\":\"" SERVER "\",\"user\":\"" USER "\",\"hkey\":\"" HKEY "\"}{}",
+            "{\"v\":1,\"endpoint\":\"" SERVER "\",\"user\":\"" USER "\",\"hkey\":\"" HKEY "\"} x",
+            "{\"v\":1,\"endpoint\":\"" SERVER "\",\"user\":\"" USER "\",\"hkey\":\"" HKEY "\""};
+        char whole[1024];
+        static char big[AFV_ACCOUNT_MAX + 64];
+        const char *valid = "{\"v\":1,\"endpoint\":\"" SERVER "\",\"user\":\"" USER "\",\"hkey\":\"" HKEY "\"}";
+        areset();
+        for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+            aput("account.json", bad[i], strlen(bad[i]));
+            CHECK(aholds(USER) == -1);
+        }
+        memcpy(whole, valid, strlen(valid));
+        whole[30] = 0; /* a NUL byte inside */
+        aput("account.json", whole, strlen(valid));
+        CHECK(aholds(USER) == -1);
+        acc_set(&a, SERVER, USER, HKEY);
+        CHECK(afv_account_write(&afs, aroot, &a) == 0);
+        apath(p, sizeof(p), "account.json");
+        f = fopen(p, "rb");
+        n = f ? fread(whole, 1, sizeof(whole), f) : 0;
+        if (f)
+            fclose(f);
+        for (size_t cut = 0; cut + 1 < n; cut++) { /* every cut but the last line break's */
+            aput("account.json", whole, cut);
+            if (aholds(USER) != -1) {
+                CHECK(!"a cut file read as an account");
+                break;
+            }
+        }
+        aput("account.json", whole, n - 1);
+        CHECK(aholds(USER) == 0);
+        n = strlen(valid);
+        memcpy(big, valid, n);
+        memset(big + n, ' ', sizeof(big) - n);
+        aput("account.json", big, AFV_ACCOUNT_MAX + 1);
+        CHECK(aholds(USER) == -1); /* one byte over */
+        aput("account.json", big, AFV_ACCOUNT_MAX);
+        CHECK(aholds(USER) == 0); /* at the limit */
+        memset(big, '[', AFV_ACCOUNT_MAX);
+        aput("account.json", big, AFV_ACCOUNT_MAX);
+        CHECK(aholds(USER) == -1); /* nested brackets */
+        apath(p, sizeof(p), "account.json");
+        remove(p);
+        mkdir(p, 0755);
+        CHECK(aholds(USER) == -1); /* a folder where the file should be */
+        rmdir(p);
+        aput("account.json.old", "{\"v\":1}", 7);
+        CHECK(aholds(USER) == -1); /* only the .old, malformed too */
+        aput("account.json.old", valid, strlen(valid));
+        CHECK(aholds(USER) == 0); /* only the .old: a write stopped between its renames */
+    }
+    /* a failure, and a power cut, at each mutating call of a write: the old account or the new one */
+    for (int old = 0; old < 2; old++)
+        for (int left = 0; left < 2; left++) {
+            int total;
+            areset();
+            if (old) {
+                acc_set(&a, SERVER, USER, HKEY);
+                CHECK(afv_account_write(&afs, aroot, &a) == 0);
+            }
+            if (left) { /* a leftover .old of an earlier write, the old account */
+                const char *t = "{\"v\":1,\"endpoint\":\"" SERVER "\",\"user\":\"" USER "\",\"hkey\":\"" HKEY "\"}";
+                aput("account.json.old", t, strlen(t));
+            }
+            fi_calls = 0;
+            acc_set(&a, "", USER2, HKEY2);
+            CHECK(afv_account_write(&afs, aroot, &a) == 0);
+            total = fi_calls;
+            for (int k = 1; k <= total + 1; k++)
+                for (int cut = 0; cut < 2; cut++) {
+                    int rc, now;
+                    areset();
+                    if (old) {
+                        acc_set(&a, SERVER, USER, HKEY);
+                        CHECK(afv_account_write(&afs, aroot, &a) == 0);
+                    }
+                    if (left) {
+                        const char *t = "{\"v\":1,\"endpoint\":\"" SERVER "\",\"user\":\"" USER "\",\"hkey\":\"" HKEY "\"}";
+                        aput("account.json.old", t, strlen(t));
+                    }
+                    fi_calls = 0;
+                    if (cut)
+                        fi_dead_from = k;
+                    else
+                        fi_fail_at = k;
+                    acc_set(&a, "", USER2, HKEY2);
+                    rc = afv_account_write(&afs, aroot, &a);
+                    fi_dead_from = fi_fail_at = 0; /* (the next start: the card works) */
+                    now = aholds(USER2) == 0 ? 2 : aholds(USER) == 0 ? 1 : aholds(NULL) == 0 ? 0 : -1;
+                    if (now < 0 || (now == 0 && (old || left)) || (now == 1 && !old && !left) || (rc == 0 && now != 2)) {
+                        fprintf(stderr, "FAIL account write: old %d left %d call %d %s: rc %d, now %d\n", old, left, k,
+                                cut ? "power cut" : "failure", rc, now);
+                        failures++;
+                    }
+                    checks++;
+                }
+        }
+    /* sign-out: every copy goes, folders and other files stay; a removal that fails is said */
+    {
+        static const char *const names[] = {"account.json", "account.json.tmp", "account.json.old", "account.json.bak"};
+        areset();
+        CHECK(afv_account_remove(&afs, aroot) == 0);
+        acc_set(&a, SERVER, USER, HKEY);
+        CHECK(afv_account_write(&afs, aroot, &a) == 0);
+        aput("account.json.tmp", "{", 1);
+        aput("account.json.bak", HKEY, strlen(HKEY));
+        aput("account.json.tmp-2", HKEY, strlen(HKEY));
+        aput("account.json.old", HKEY2, strlen(HKEY2));
+        aput("collection.anki2", "SQLite format 3", 15);
+        aput("accounts.txt", "not ours", 8);
+        apath(p, sizeof(p), "account.json.d");
+        mkdir(p, 0755);
+        CHECK(afv_account_remove(&afs, aroot) == 0);
+        CHECK(acopies() == 1 && exists(p) && aholds(NULL) == 0); /* (the folder stays) */
+        apath(p, sizeof(p), "collection.anki2");
+        CHECK(exists(p));
+        for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+            acc_set(&a, SERVER, USER, HKEY);
+            CHECK(afv_account_write(&afs, aroot, &a) == 0);
+            aput("account.json.tmp", HKEY, strlen(HKEY));
+            aput("account.json.bak", HKEY, strlen(HKEY));
+            aput("account.json.old", HKEY, strlen(HKEY));
+            fi_fail_remove = names[i];
+            CHECK(afv_account_remove(&afs, aroot) == AFV_E_SYNC_LOCAL);
+            fi_fail_remove = NULL;
+            CHECK(acopies() == 2); /* (the folder and the one that could not go) */
+            CHECK(afv_account_remove(&afs, aroot) == 0 && acopies() == 1);
+        }
+        acc_set(&a, SERVER, USER, HKEY);
+        CHECK(afv_account_write(&afs, aroot, &a) == 0);
+        fi_fail_list = 1;
+        CHECK(afv_account_remove(&afs, aroot) == AFV_E_SYNC_LOCAL && aholds(NULL) == 0);
+        fi_fail_list = 0;
+        CHECK(afv_account_write(&afs, aroot, &a) == 0);
+        fi_fail_sync = 1;
+        CHECK(afv_account_remove(&afs, aroot) == AFV_E_SYNC_LOCAL && aholds(NULL) == 0);
+        fi_fail_sync = 0;
+    }
+    /* the host name: never a path, a port, a user name or a password */
+    {
+        static const char *const cases[][2] = {
+            {"https://sync.ankiweb.net/", "sync.ankiweb.net"}, {"https://sync14.ankiweb.net/sync/", "sync14.ankiweb.net"},
+            {"https://anki.example.net:27701/private/path/", "anki.example.net"},
+            {"https://user:secret@anki.example.net:27701/x", "anki.example.net"}, {"https://a@b@host.example/", "host.example"},
+            {"http://192.168.1.10:8080/", "192.168.1.10"}, {"https://[2001:db8::1]:27701/", "[2001:db8::1]"},
+            {"https://host?x=y", "host"}, {"https://host#frag", "host"}, {"ftp://host/", ""}, {"host.example", ""}, {"", ""},
+            {"https://", ""}};
+        char host[64], tiny[5];
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            afv_endpoint_host(cases[i][0], host, sizeof(host));
+            CHECK(!strcmp(host, cases[i][1]));
+        }
+        afv_endpoint_host("https://anki.example.net/", tiny, sizeof(tiny));
+        CHECK(!strcmp(tiny, "anki"));
+        afv_endpoint_host(NULL, host, sizeof(host));
+        CHECK(!host[0]);
+    }
+    rm_rf(aroot);
+}
+
 int main(void)
 {
     snprintf(tmpdir, sizeof(tmpdir), "%s/afv-unit-%d", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", (int)getpid());
@@ -742,6 +1161,8 @@ int main(void)
     test_old_rule();
     test_inbox();
     test_roots();
+    afv_fs_posix(&base_fs);
+    test_account();
     rm_rf(tmpdir);
     printf("unit: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

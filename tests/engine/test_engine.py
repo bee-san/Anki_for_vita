@@ -271,6 +271,7 @@ def scenario_accounts(srv, work):
     check(r["exit"] == 1 and r["rc"] == -122, "sign-in pinning another file's SHA-256 is refused")
     r = v.sign_in()
     check(r["exit"] == 0, "sign-in, the CA confirmed for this server")
+    check(v.status().get("last_result") == "none", "status.json: last_result none until a sync has run since the sign-in")
     acc = v.account()
     check(set(acc) <= {"v", "endpoint", "user", "hkey", "roots_sha256", "roots_host"} and acc.get("hkey"),
           "account.json holds only endpoint, user, host key and the pin")
@@ -302,7 +303,7 @@ def scenario_accounts(srv, work):
     check(v.sign_in()["exit"] == 0, "sign-in again")
     r = v.cli("sign-out")
     check(r["exit"] == 0 and not os.path.exists(v.path("private", "account.json")), "sign-out removes account.json")
-    check(v.status().get("signed_in") is False, "status.json: signed out")
+    check(v.status().get("signed_in") is False and v.status().get("last_result") == "none", "status.json: signed out, last_result none")
     no_secrets(v, "accounts")
 
 

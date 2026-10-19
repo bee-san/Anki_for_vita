@@ -4,6 +4,7 @@
 
 #include "afv_rslib.h"
 #include "errors.h"
+#include "account.h"
 #include "inbox.h"
 #include "roots.h"
 #include "afv_sha256.h"
@@ -128,19 +129,6 @@ int afv_engine_start(const AfvPlatform *p)
 }
 
 /* The host name of an endpoint (never a user name, a path or a key). */
-static void host_of(const char *endpoint, char *out, size_t cap)
-{
-    const char *p = strstr(endpoint, "://");
-    size_t n = 0;
-    p = p ? p + 3 : endpoint;
-    if (strchr(p, '@') && (!strchr(p, '/') || strchr(p, '@') < strchr(p, '/')))
-        p = strchr(p, '@') + 1;
-    while (p[n] && p[n] != '/' && p[n] != ':' && n + 1 < cap)
-        n++;
-    memcpy(out, p, n);
-    out[n] = '\0';
-}
-
 static int64_t last_sync_of(AfvArena *a)
 {
     char p[AFV_PATH_MAX], *json;
@@ -178,7 +166,7 @@ static void write_status(int signed_in, const char *endpoint, int64_t last_sync,
         afv_arena_release(a, mark);
     }
     fixed_init(&f, buf, sizeof(buf));
-    host_of(endpoint ? endpoint : "", host, sizeof(host));
+    afv_endpoint_host(endpoint ? endpoint : "", host, sizeof(host));
     afv_sink_puts(&f.sink, signed_in ? "{\"v\":1,\"signed_in\":true,\"server\":" : "{\"v\":1,\"signed_in\":false,\"server\":");
     afv_sink_jstr(&f.sink, host, strlen(host));
     afv_sink_puts(&f.sink, ",\"last_sync\":");
@@ -196,62 +184,18 @@ static void write_status(int signed_in, const char *endpoint, int64_t last_sync,
 
 /* ---------------- the account (private/account.json, the .old rule) ---------------- */
 
-typedef struct {
-    char endpoint[AFV_ENDPOINT_MAX], user[AFV_USER_MAX], hkey[160];
-    char roots_sha256[65], roots_host[AFV_ENDPOINT_MAX]; /* the extra-roots pin, or "" */
-} Account;
 
-static int account_read(AfvArena *a, Account *acc)
+
+/* The account file (src/core/account.c: the one reader and writer). */
+static int account_read(AfvArena *a, AfvAccount *acc)
 {
-    char p[AFV_PATH_MAX], *json;
-    size_t mark = afv_arena_mark(a), len;
-    int rc;
-    memset(acc, 0, sizeof(*acc));
-    if ((rc = path(p, sizeof(p), AFV_ACCOUNT)))
-        return rc;
-    rc = afv_fs_read(P.fs, a, p, 4096, 1, &json, &len);
-    if (rc == AFV_FS_ABSENT)
-        return 1;
-    if (rc)
-        return AFV_E_SYNC_LOCAL;
-    rc = json_get(json, len, "hkey", acc->hkey, sizeof(acc->hkey), NULL) ||
-                 json_get(json, len, "endpoint", acc->endpoint, sizeof(acc->endpoint), NULL) ||
-                 json_get(json, len, "user", acc->user, sizeof(acc->user), NULL) || !acc->hkey[0]
-             ? AFV_E_SYNC_LOCAL
-             : 0;
-    if (!rc && (json_get(json, len, "roots_sha256", acc->roots_sha256, sizeof(acc->roots_sha256), NULL) ||
-                json_get(json, len, "roots_host", acc->roots_host, sizeof(acc->roots_host), NULL) ||
-                strlen(acc->roots_sha256) != 64))
-        acc->roots_sha256[0] = acc->roots_host[0] = '\0'; /* (no pin, or a damaged one: none) */
-    wipe(json, len);
-    afv_arena_release(a, mark);
-    return rc;
+    (void)a;
+    return afv_account_read(P.fs, P.root, acc);
 }
 
-static int account_write(const Account *acc)
+static int account_write(const AfvAccount *acc)
 {
-    char buf[1024], p[AFV_PATH_MAX];
-    Fixed f;
-    int rc;
-    fixed_init(&f, buf, sizeof(buf));
-    afv_sink_puts(&f.sink, "{\"v\":1,\"endpoint\":");
-    afv_sink_jstr(&f.sink, acc->endpoint, strlen(acc->endpoint));
-    afv_sink_puts(&f.sink, ",\"user\":");
-    afv_sink_jstr(&f.sink, acc->user, strlen(acc->user));
-    afv_sink_puts(&f.sink, ",\"hkey\":");
-    afv_sink_jstr(&f.sink, acc->hkey, strlen(acc->hkey));
-    if (acc->roots_sha256[0]) {
-        afv_sink_puts(&f.sink, ",\"roots_sha256\":");
-        afv_sink_jstr(&f.sink, acc->roots_sha256, strlen(acc->roots_sha256));
-        afv_sink_puts(&f.sink, ",\"roots_host\":");
-        afv_sink_jstr(&f.sink, acc->roots_host, strlen(acc->roots_host));
-    }
-    afv_sink_puts(&f.sink, "}\n");
-    rc = f.sink.err;
-    if (!rc && !(rc = path(p, sizeof(p), AFV_ACCOUNT)))
-        rc = afv_fs_replace(P.fs, p, buf, f.len);
-    wipe(buf, sizeof(buf));
-    return rc;
+    return afv_account_write(P.fs, P.root, acc);
 }
 
 /* The extra-roots file's SHA-256 (hex), read in pieces: 0, 1 (none, or over AFV_EXTRA_ROOTS_MAX), < 0. */
@@ -293,7 +237,7 @@ static int roots_for(const char *endpoint, const char *pin_sha, const char *pin_
     *use = NULL;
     if (!pin_sha[0])
         return 0;
-    host_of(endpoint, host, sizeof(host));
+    afv_endpoint_host(endpoint, host, sizeof(host));
     if (!host[0] || afv_host_is_ankiweb(host) || strcmp(host, pin_host))
         return 0;
     if (roots_file_sha(sha) || strcmp(sha, pin_sha))
@@ -308,7 +252,7 @@ int afv_sync_account_load(AfvSyncAccount *out)
 {
     static uint8_t scratch[16384];
     AfvArena a;
-    Account acc;
+    AfvAccount acc;
     int rc;
     memset(out, 0, sizeof(*out));
     afv_arena_init(&a, scratch, sizeof(scratch));
@@ -323,13 +267,13 @@ int afv_sync_account_load(AfvSyncAccount *out)
     out->last_sync = last_sync_of(&a);
     if (rc == 0 && acc.roots_sha256[0]) {
         char host[AFV_ENDPOINT_MAX], sha[65];
-        host_of(acc.endpoint, host, sizeof(host));
+        afv_endpoint_host(acc.endpoint, host, sizeof(host));
         if (!afv_host_is_ankiweb(host) && !strcmp(host, acc.roots_host)) {
             out->extra_roots = 1;
             out->extra_roots_changed = roots_file_sha(sha) || strcmp(sha, acc.roots_sha256);
         }
     }
-    wipe(&acc, sizeof(acc));
+    afv_account_wipe(&acc);
     return 0;
 }
 
@@ -352,16 +296,16 @@ int afv_sync_extra_roots_info(AfvArena *a, AfvExtraRoots *out)
 
 int afv_sync_trust(AfvArena *a, const char *trust_sha256)
 {
-    Account acc;
+    AfvAccount acc;
     char host[AFV_ENDPOINT_MAX], sha[65];
     int rc = account_read(a, &acc);
     if (rc)
         return rc > 0 ? AFV_E_SYNC_AUTH : rc;
     acc.roots_sha256[0] = acc.roots_host[0] = '\0';
     if (trust_sha256) {
-        host_of(acc.endpoint, host, sizeof(host));
+        afv_endpoint_host(acc.endpoint, host, sizeof(host));
         if (!host[0] || afv_host_is_ankiweb(host) || roots_file_sha(sha) || strcmp(sha, trust_sha256)) {
-            wipe(&acc, sizeof(acc));
+            afv_account_wipe(&acc);
             return AFV_E_TLS;
         }
         memcpy(acc.roots_sha256, sha, sizeof(sha));
@@ -369,15 +313,13 @@ int afv_sync_trust(AfvArena *a, const char *trust_sha256)
     }
     rc = account_write(&acc);
     elog(trust_sha256 ? "account: the extra certificate is trusted for this server" : "account: the extra certificate is no longer trusted");
-    wipe(&acc, sizeof(acc));
+    afv_account_wipe(&acc);
     return rc;
 }
 
 static int sign_out_files(void)
 {
-    char p[AFV_PATH_MAX];
-    int rc = path(p, sizeof(p), AFV_ACCOUNT);
-    return rc ? rc : afv_fs_remove_all(P.fs, p);
+    return afv_account_remove(P.fs, P.root);
 }
 
 int afv_sync_sign_out(void)
@@ -387,7 +329,7 @@ int afv_sync_sign_out(void)
     int rc = sign_out_files();
     afv_arena_init(&a, scratch, sizeof(scratch));
     if (!rc) {
-        write_status(0, "", last_sync_of(&a), "ok", &a);
+        write_status(0, "", last_sync_of(&a), "none", &a); /* (no account: no sync has run since) */
         elog("account: signed out");
     }
     return rc;
@@ -469,8 +411,14 @@ static rsl_ctx *bridge_new(const char *extra, const char *host)
     rsl_ctx *ctx;
     memset(&cfg, 0, sizeof(cfg));
     cfg.size = sizeof(cfg);
+    char bare[AFV_ENDPOINT_MAX];
     cfg.extra_ca_pem = extra; /* (roots_for decided: the pinned file for its host, or NULL) */
     cfg.extra_ca_host = extra ? host : NULL;
+    if (extra && host && host[0] == '[') { /* (an IPv6 address: the bridge takes it without brackets) */
+        size_t n = strlen(host);
+        afv_snprintf(bare, sizeof(bare), "%.*s", (int)(n > 2 ? n - 2 : 0), host + 1);
+        cfg.extra_ca_host = bare;
+    }
     cfg.io_timeout_secs = IO_TIMEOUT_SECS;
     cfg.sqlite_cache_kib = SQLITE_CACHE_KIB;
     cfg.sqlite_soft_heap_kib = SQLITE_SOFT_HEAP_KIB;
@@ -520,7 +468,7 @@ int afv_sync_sign_in_trusting(AfvArena *a, const char *endpoint, const char *use
 {
     char extra[AFV_PATH_MAX], host[AFV_ENDPOINT_MAX];
     const char *use = NULL;
-    Account acc;
+    AfvAccount acc;
     Prog pr = {ui, AFV_SYNC_STAGE_SIGN_IN};
     rsl_ctx *ctx;
     int rc, rr;
@@ -538,7 +486,7 @@ int afv_sync_sign_in_trusting(AfvArena *a, const char *endpoint, const char *use
         afv_snprintf(msg, cap, "The server's address is too long.");
         return AFV_E_SYNC_SERVER;
     }
-    host_of(endpoint, host, sizeof(host));
+    afv_endpoint_host(endpoint, host, sizeof(host));
     if (trust_sha256) { /* (checked before any network call) */
         if (!host[0] || afv_host_is_ankiweb(host)) {
             afv_snprintf(msg, cap, "AnkiWeb never uses an extra certificate.");
@@ -576,11 +524,11 @@ int afv_sync_sign_in_trusting(AfvArena *a, const char *endpoint, const char *use
     } else {
         afv_snprintf(msg, cap, "%s", rr == RSL_E_AUTH ? "Wrong user name or password." : sentence(rr));
     }
-    wipe(&acc, sizeof(acc));
+    afv_account_wipe(&acc);
     rsl_free(ctx);
     elog("account: sign-in %s (%d)", rc ? "failed" : "done", rc);
     if (!rc)
-        write_status(1, endpoint, last_sync_of(a), "ok", a);
+        write_status(1, endpoint, last_sync_of(a), "none", a); /* (no sync has run since the sign-in) */
     return rc;
 }
 
@@ -612,7 +560,7 @@ int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
 {
     size_t mark = afv_arena_mark(a);
     char col[AFV_PATH_MAX], media[AFV_PATH_MAX], mdb[AFV_PATH_MAX], extra[AFV_PATH_MAX];
-    Account acc;
+    AfvAccount acc;
     AfvStore store;
     AfvStoreRslib srs;
     AfvInboxEnv env;
@@ -686,7 +634,7 @@ int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
     rr = rsl_sync(ctx, &auth, mode == AFV_SYNC_NORMAL ? RSL_SYNC_MEDIA : 0, &out, on_progress, &pr);
     if (rr == RSL_OK && out.new_endpoint[0]) { /* the server moved the account: kept */
         char nh[AFV_ENDPOINT_MAX];
-        host_of(out.new_endpoint, nh, sizeof(nh));
+        afv_endpoint_host(out.new_endpoint, nh, sizeof(nh));
         if (acc.roots_sha256[0] && strcmp(nh, acc.roots_host)) { /* (the pin is for one host only) */
             acc.roots_sha256[0] = acc.roots_host[0] = '\0';
             elog("account: the account moved to another host: its extra certificate is no longer trusted");
@@ -835,7 +783,7 @@ done:
         afv_snprintf(r->message, sizeof(r->message), "The sync failed.");
     }
     write_status(rr != RSL_E_AUTH, acc.endpoint, last_sync, result_name(rc, r->outcome), a);
-    wipe(&acc, sizeof(acc));
+    afv_account_wipe(&acc);
     record_stats(a);
     afv_arena_release(a, mark);
     return rc;

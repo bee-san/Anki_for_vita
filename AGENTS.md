@@ -134,11 +134,11 @@ from other apps), the docs say so.
 
 ## Licences and copied code
 
-- The code is GPL-3.0-or-later ([LICENSE](LICENSE)). It becomes AGPL-3.0-or-later when the app
-  links Anki's rslib, or when code is copied or adapted from rslib (AGPL-3.0) or from
-  Anki-Android-Backend (its own code is GPL-3.0, but it wraps AGPL-3.0 rslib, and the owner's rule
-  of 2026-10-19 counts copying from it as AGPL); `LICENSE` and the README change in that same pull
-  request. Code from AnkiDroid (GPL-3.0) or Rubi (GPL-3.0) keeps the app GPL-3.0-or-later.
+- The app links Anki's rslib, so it is AGPL-3.0-or-later ([LICENSE](LICENSE); the README says
+  why). Code copied or adapted from rslib (AGPL-3.0) or from Anki-Android-Backend (its own code is
+  GPL-3.0, but it wraps AGPL-3.0 rslib, and the owner's rule of 2026-10-19 counts copying from it
+  as AGPL) keeps it so. GPL-3.0 code (AnkiDroid, Rubi) may still be copied in: GPL-3.0 code
+  combines with AGPL-3.0 code (section 13 of each), and the whole stays AGPL-3.0-or-later.
 - Code may be copied or adapted from AnkiDroid (GPL-3.0), its backend Anki-Android-Backend and
   Anki's rslib (AGPL-3.0), bee-san/Rubi_for_vita (GPL-3.0) or anything else whose licence allows
   it. Record it in `third_party/README.md` in the same commit: the source repository, its commit,

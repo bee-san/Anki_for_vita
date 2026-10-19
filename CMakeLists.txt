@@ -24,7 +24,7 @@ add_subdirectory(src/index)
 
 # the bridge-free part: arena, JSON, files, names, the inbox and outbox
 add_library(afv_core STATIC src/core/arena.c src/core/jstream.c src/core/fs.c src/core/names.c src/core/inbox.c
-            src/core/roots.c)
+            src/core/roots.c src/core/account.c)
 target_include_directories(afv_core PUBLIC src/core)
 target_link_libraries(afv_core PUBLIC afv_index)
 target_compile_options(afv_core PRIVATE ${AFV_WARN})

@@ -35,7 +35,9 @@
 #   licences   engine/rslib/licences-vita.tsv: every crate the Vita build links, its licence and pin
 #
 # Environment: WORK (default <repo>/build/rslib), AFV_TOOLCHAIN (where ci/install-toolchain.sh put
-# rustup, the proxies and protoc; default WORK), CARGO_HOME (the crate cache; default WORK/cargo),
+# rustup, the proxies and protoc; default WORK), AFV_PREFETCH (where ci/prefetch.sh put Anki, ring
+# and the crates: then nothing is downloaded and cargo runs offline, as in CI's jobs, which have no
+# network), CARGO_HOME (the crate cache; default AFV_PREFETCH/cargo, else WORK/cargo),
 # VITASDK (default /usr/local/vitasdk, as in vitasdk/vitasdk:2026.08), JOBS (default 5),
 # ANKI_PYTHON (the pinned anki package's Python, for the tests; default /opt/venv-anki/bin/python).
 # The test servers are local and disposable: nothing here talks to AnkiWeb.
@@ -63,6 +65,10 @@ SQLITE_VITA_FLAGS="-DSQLITE_OS_OTHER=1 -USQLITE_ENABLE_LOAD_EXTENSION -DSQLITE_O
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 TOOLCHAIN=${AFV_TOOLCHAIN:-$WORK}
+PREFETCH=${AFV_PREFETCH:-}
+if [ -n "$PREFETCH" ]; then
+    export CARGO_HOME=${CARGO_HOME:-$PREFETCH/cargo} CARGO_NET_OFFLINE=true
+fi
 export RUSTUP_HOME=$TOOLCHAIN/rustup CARGO_HOME=${CARGO_HOME:-$WORK/cargo}
 export PATH=$TOOLCHAIN/cargo/bin:$PATH PROTOC_BINARY=$TOOLCHAIN/protoc/bin/protoc
 export CARGO_BUILD_JOBS=$JOBS RUSTUP_AUTO_INSTALL=0 CARGO_NET_RETRY=5
@@ -79,10 +85,15 @@ log() { echo "rslib: $*" >&2; }
 
 step_setup() {
     if [ ! -x "$TOOLCHAIN/cargo/bin/rustup" ] || [ ! -x "$PROTOC_BINARY" ]; then
+        [ -z "$PREFETCH" ] || { log "no toolchain in $TOOLCHAIN (AFV_PREFETCH: nothing is downloaded)"; exit 1; }
         bash "$HERE/ci/install-toolchain.sh" "$TOOLCHAIN"
     fi
     if [ ! -d "$ANKI/.git" ]; then
-        git clone -q --depth 1 --branch "$ANKI_TAG" "$ANKI_GIT" "$ANKI"
+        if [ -n "$PREFETCH" ]; then
+            cp -a "$PREFETCH/anki" "$ANKI"   # a copy is the caller's own (git refuses another user's tree)
+        else
+            git clone -q --depth 1 --branch "$ANKI_TAG" "$ANKI_GIT" "$ANKI"
+        fi
     fi
     [ "$(git -C "$ANKI" rev-parse HEAD)" = "$ANKI_COMMIT" ] || { log "anki $ANKI_TAG is not $ANKI_COMMIT"; exit 1; }
     local want have
@@ -104,7 +115,11 @@ step_setup() {
     # ring, patched, where the workspace's [patch.crates-io] looks for it
     if [ ! -f "$RING/.afv-patched" ] || ! cmp -s "$HERE/patches/ring-0.17.14.patch" "$RING/.afv-patched"; then
         mkdir -p "$ANKI/afv_vendor" && rm -rf "$RING"
-        curl -sSfL --retry 3 -o "$ANKI/afv_vendor/ring-0.17.14.crate" https://static.crates.io/crates/ring/ring-0.17.14.crate
+        if [ -n "$PREFETCH" ]; then
+            cp "$PREFETCH/ring-0.17.14.crate" "$ANKI/afv_vendor/ring-0.17.14.crate"
+        else
+            curl -sSfL --retry 3 -o "$ANKI/afv_vendor/ring-0.17.14.crate" https://static.crates.io/crates/ring/ring-0.17.14.crate
+        fi
         echo "$RING_SHA256  $ANKI/afv_vendor/ring-0.17.14.crate" | sha256sum -c -
         tar -xzf "$ANKI/afv_vendor/ring-0.17.14.crate" -C "$ANKI/afv_vendor"
         rm -f "$ANKI/afv_vendor/ring-0.17.14.crate"

@@ -322,8 +322,8 @@ chmod u+w "$W/dev/collection.media"
     ok "a file error (a read-only media folder) is RSL_E_IO, and its message names no file or path" || bad "add-media to a read-only folder: rc $rc $out"
 
 echo "== 7. a schema change on the desktop: full sync required; the device downloads"
-# A schema change in Anki changes the collection too (rslib meta.rs compares col.mod before scm):
-# refclient's force-full changes scm only, so a note is added with it.
+# refclient's force-full changes the schema and the collection (rslib's meta.rs compares col.mod
+# before scm); the note added after it is a desktop change for the dumps to compare.
 ref force-full > /dev/null
 ref add-basic 雨 rain > /dev/null
 ref sync > /dev/null

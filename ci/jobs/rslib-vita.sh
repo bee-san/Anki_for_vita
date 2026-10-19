@@ -7,8 +7,9 @@
 # - no insecure-http code or text: the feature does not compile for the Vita, and its marker is absent;
 # - no build path in it (all remapped); and two clean builds, in two directories, give the same bytes.
 set -euo pipefail
-export AFV_TOOLCHAIN=/opt/afv-toolchain JOBS=${JOBS:-5} PROFILES=vita-z VITASDK=${VITASDK:-/usr/local/vitasdk}
-export CARGO_HOME=${TMPDIR:-/tmp}/rslib-cargo
+# No network: the image has the toolchain and every download (AFV_PREFETCH, engine/rslib/ci/prefetch.sh).
+export AFV_TOOLCHAIN=/opt/afv-toolchain AFV_PREFETCH=/opt/afv-prefetch JOBS=${JOBS:-5} PROFILES=vita-z
+export VITASDK=${VITASDK:-/usr/local/vitasdk}
 T=${TMPDIR:-/tmp}
 for b in a b; do
   rm -rf "$T/rslib-vita-$b"

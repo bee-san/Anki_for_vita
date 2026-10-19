@@ -1,0 +1,22 @@
+# The image of CI's engine-host job (ci/jobs/engine-host.sh): ci/Dockerfile.rslib-host's steps (Ubuntu
+# 24.04 by the same digest, ci/apt-packages.txt, the pinned anki package in /opt/venv-anki for
+# tests/infra, the bridge's pinned toolchain in /opt/afv-toolchain and every download of its build in
+# /opt/afv-prefetch), plus cmake and ninja for the engine's C layer, so that the job runs with no
+# network. gcc's ASan and UBSan runtimes come with gcc.
+FROM ubuntu@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
+COPY ci/apt-packages.txt /tmp/apt-packages.txt
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive xargs -a /tmp/apt-packages.txt apt-get install -y --no-install-recommends \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev git patch cmake ninja-build \
+    && rm -rf /var/lib/apt/lists/*
+COPY ci/requirements-anki.txt /tmp/requirements-anki.txt
+RUN python3 -m venv /opt/venv-anki \
+    && /opt/venv-anki/bin/pip install --no-cache-dir --require-hashes --only-binary=:all: -r /tmp/requirements-anki.txt \
+    && /opt/venv-anki/bin/python -c "import anki.buildinfo as b; assert b.version == '26.09.3', b.version"
+COPY engine/rslib/ci/install-toolchain.sh /tmp/install-toolchain.sh
+RUN bash /tmp/install-toolchain.sh /opt/afv-toolchain && chmod -R a+rX /opt/afv-toolchain
+COPY engine/rslib/ci/prefetch.sh /tmp/afv/ci/prefetch.sh
+COPY engine/rslib/Cargo.lock /tmp/afv/Cargo.lock
+COPY engine/rslib/bridge/Cargo.toml /tmp/afv/bridge/Cargo.toml
+COPY engine/rslib/patches/ /tmp/afv/patches/
+RUN AFV_TOOLCHAIN=/opt/afv-toolchain bash /tmp/afv/ci/prefetch.sh /opt/afv-prefetch && rm -rf /tmp/afv

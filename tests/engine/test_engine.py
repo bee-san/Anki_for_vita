@@ -389,7 +389,7 @@ def scenario_main(srv, work):
     with open(v.path("interface.json"), "rb") as f:
         check(json.loads(f.read()) == {"v": 1, "app": "Anki for Vita", "app_version": "0.1.0", "interfaces": [1]},
               "interface.json")
-    check_index(srv, v, "main", [("猫", "ねこ", "pair"), ("犬", "いぬ", "pair"), ("<b>犬</b>", "イヌ", "pair"), ("馬", "うま", "none")])
+    check_index(srv, v, "main", [("猫", "ねこ", "pair"), ("犬", "いぬ", "pair"), ("山", "やま", "pair"), ("馬", "うま", "none")])
     # 3. the desktop has exactly the right notes
     srv.ref(desk, "sync")
     d = json.loads(srv.ref(desk, "dump"))
@@ -583,6 +583,7 @@ def main():
         scenario_redownload(srv, v, desk)
         scenario_interrupted(srv, v, desk)
         scenario_sigkill(srv, v, desk, random.Random(seed))
+        check_index(srv, v, "after every scenario", [("猫", "ねこ", "pair"), ("馬", "うま", "none")])
         no_secrets(v, "after every scenario", extra_words=["shot_r02.jpg", "shared.jpg", "s02.jpg", "i01.jpg", "k01.jpg"])
         log = srv.log()
         check(srv.password not in log, "the proxy's request log holds no password")

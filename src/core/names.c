@@ -103,7 +103,7 @@ const char *afv_name_media_why(const char *s, size_t n)
     if (device_name(s, n))
         return "a media file name is a Windows device name";
     if (ascii_lower_eq(s, n, "thumbs.db"))
-        return "a media file name is thumbs.db, which Anki never syncs";
+        return "a media file name is one that Anki never syncs";
     return NULL;
 }
 

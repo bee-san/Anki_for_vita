@@ -177,10 +177,9 @@ because it is there.
   - never for AnkiWeb (`afv_host_is_ankiweb`: `ankiweb.net` and every name under it);
   - and only while the file's SHA-256 is the pinned one.
 - A changed file is refused until the user confirms it again.
-- A known limit: the engine checks the file's SHA-256, and the bridge then reads the file by its path
-  (`rsl_config.extra_ca_pem`, in `rsl_new`). Another app that replaced the file in that window would be
-  trusted, for the pinned host only. Any app can write `ux0:`, so a private copy would have the same window.
-  The bridge taking the PEM's bytes instead of a path would close it.
+- The engine reads the file once, checks those bytes against the pin and hands the bridge the same bytes
+  (`rsl_config.extra_ca_pem_data`, afv_rslib 0.2.2). The bridge never reads the file again, so no other
+  app can swap it between the check and its use.
 - The bridge trusts the file for the pinned host name only (`rsl_config.extra_ca_host`, afv_rslib 0.2.1).
   A server that moves the account to another host during a sync gets Mozilla's roots there, and the
   engine then drops the pin.

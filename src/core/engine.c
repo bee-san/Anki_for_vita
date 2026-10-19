@@ -227,24 +227,30 @@ static int roots_file_sha(char out[65])
     return 0;
 }
 
-/* Whether the bridge may use the extra roots for endpoint, under the pin (AGENTS.md, Security):
- * *use the file's path, or NULL (no pin, another host, AnkiWeb: Mozilla's roots only). AFV_E_TLS
- * when the pin is for this host but the file is not the one the user confirmed. */
-static int roots_for(const char *endpoint, const char *pin_sha, const char *pin_host, char *buf, size_t cap,
-                     const char **use)
+/* The extra roots the bridge may use for endpoint, under the pin (AGENTS.md, Security): *data and
+ * *len the file's bytes, read once into the arena and checked against the pin, which the bridge then
+ * uses as they are (rsl_config.extra_ca_pem_data: never a file read again later); *data NULL when
+ * there is no pin, the host is another or AnkiWeb's (Mozilla's roots only). AFV_E_TLS when the pin is
+ * for this host but the file is not the one the user confirmed. */
+static int roots_for(AfvArena *a, const char *endpoint, const char *pin_sha, const char *pin_host, const char **data,
+                     size_t *len)
 {
-    char host[AFV_ENDPOINT_MAX], sha[65];
-    *use = NULL;
+    char host[AFV_ENDPOINT_MAX], sha[65], p[AFV_PATH_MAX], *buf;
+    size_t n;
+    *data = NULL;
+    *len = 0;
     if (!pin_sha[0])
         return 0;
     afv_endpoint_host(endpoint, host, sizeof(host));
     if (!host[0] || afv_host_is_ankiweb(host) || strcmp(host, pin_host))
         return 0;
-    if (roots_file_sha(sha) || strcmp(sha, pin_sha))
+    if (path(p, sizeof(p), AFV_EXTRA_ROOTS) || afv_fs_read(P.fs, a, p, AFV_EXTRA_ROOTS_MAX, 0, &buf, &n) || !n)
         return AFV_E_TLS;
-    if (path(buf, cap, AFV_EXTRA_ROOTS))
-        return AFV_E_SYNC_LOCAL;
-    *use = buf;
+    afv_roots_sha256_hex(buf, n, sha);
+    if (strcmp(sha, pin_sha))
+        return AFV_E_TLS;
+    *data = buf;
+    *len = n;
     return 0;
 }
 
@@ -404,7 +410,7 @@ static int on_progress(void *user, const rsl_progress *p)
 /* extra: the pinned extra-roots file, or NULL; host: the host it is pinned for. The bridge trusts the
  * file for that host only (rsl_config.extra_ca_host): a server that moves the account to another
  * host mid-sync gets Mozilla's roots there. */
-static rsl_ctx *bridge_new(const char *extra, const char *host)
+static rsl_ctx *bridge_new(const char *extra, size_t extra_len, const char *host)
 {
     rsl_config cfg;
     char err[160];
@@ -412,7 +418,8 @@ static rsl_ctx *bridge_new(const char *extra, const char *host)
     memset(&cfg, 0, sizeof(cfg));
     cfg.size = sizeof(cfg);
     char bare[AFV_ENDPOINT_MAX];
-    cfg.extra_ca_pem = extra; /* (roots_for decided: the pinned file for its host, or NULL) */
+    cfg.extra_ca_pem_data = extra; /* (roots_for decided: the pinned bytes for their host, or NULL) */
+    cfg.extra_ca_pem_len = extra ? extra_len : 0;
     cfg.extra_ca_host = extra ? host : NULL;
     if (extra && host && host[0] == '[') { /* (an IPv6 address: the bridge takes it without brackets) */
         size_t n = strlen(host);
@@ -466,8 +473,9 @@ int afv_sync_sign_in(AfvArena *a, const char *endpoint, const char *user, const 
 int afv_sync_sign_in_trusting(AfvArena *a, const char *endpoint, const char *user, const char *password,
                               const char *trust_sha256, const AfvSyncUi *ui, char *msg, size_t cap)
 {
-    char extra[AFV_PATH_MAX], host[AFV_ENDPOINT_MAX];
+    char host[AFV_ENDPOINT_MAX];
     const char *use = NULL;
+    size_t use_len = 0, mark = afv_arena_mark(a);
     AfvAccount acc;
     Prog pr = {ui, AFV_SYNC_STAGE_SIGN_IN};
     rsl_ctx *ctx;
@@ -492,17 +500,20 @@ int afv_sync_sign_in_trusting(AfvArena *a, const char *endpoint, const char *use
             afv_snprintf(msg, cap, "AnkiWeb never uses an extra certificate.");
             return AFV_E_TLS;
         }
-        if (strlen(trust_sha256) != 64 || roots_for(endpoint, trust_sha256, host, extra, sizeof(extra), &use) || !use) {
+        if (strlen(trust_sha256) != 64 || roots_for(a, endpoint, trust_sha256, host, &use, &use_len) || !use) {
             afv_snprintf(msg, cap, "The certificate file is not the one shown: check it again.");
+            afv_arena_release(a, mark);
             return AFV_E_TLS;
         }
     }
     if ((rc = net_start())) {
         afv_snprintf(msg, cap, "The network did not start (check the Wi-Fi).");
+        afv_arena_release(a, mark);
         return AFV_E_NET;
     }
-    if (!(ctx = bridge_new(use, host))) {
+    if (!(ctx = bridge_new(use, use_len, host))) {
         afv_snprintf(msg, cap, "The sync engine did not start (the certificate file?).");
+        afv_arena_release(a, mark);
         return AFV_E_TLS;
     }
     memset(&acc, 0, sizeof(acc));
@@ -529,6 +540,7 @@ int afv_sync_sign_in_trusting(AfvArena *a, const char *endpoint, const char *use
     elog("account: sign-in %s (%d)", rc ? "failed" : "done", rc);
     if (!rc)
         write_status(1, endpoint, last_sync_of(a), "none", a); /* (no sync has run since the sign-in) */
+    afv_arena_release(a, mark);
     return rc;
 }
 
@@ -559,7 +571,7 @@ static void log_cb(void *ud, const char *line)
 int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
 {
     size_t mark = afv_arena_mark(a);
-    char col[AFV_PATH_MAX], media[AFV_PATH_MAX], mdb[AFV_PATH_MAX], extra[AFV_PATH_MAX];
+    char col[AFV_PATH_MAX], media[AFV_PATH_MAX], mdb[AFV_PATH_MAX];
     AfvAccount acc;
     AfvStore store;
     AfvStoreRslib srs;
@@ -606,13 +618,14 @@ int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
     }
     {
         const char *use = NULL;
-        if (roots_for(acc.endpoint, acc.roots_sha256, acc.roots_host, extra, sizeof(extra), &use)) {
+        size_t use_len = 0;
+        if (roots_for(a, acc.endpoint, acc.roots_sha256, acc.roots_host, &use, &use_len)) {
             rc = AFV_E_TLS;
             afv_snprintf(r->message, sizeof(r->message),
                          "The server's certificate file has changed: confirm it again on the Account screen.");
             goto done;
         }
-        if (!(ctx = bridge_new(use, acc.roots_host))) {
+        if (!(ctx = bridge_new(use, use_len, acc.roots_host))) {
             rc = AFV_E_TLS;
             afv_snprintf(r->message, sizeof(r->message), "The sync engine did not start (the certificate file?).");
             goto done;

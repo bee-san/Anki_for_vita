@@ -259,10 +259,10 @@ index d1e7d56..fd64eee 100644
          &self,
          req: SyncRequest<Vec<u8>>,
 diff --git a/rslib/src/sync/http_client/io_monitor.rs b/rslib/src/sync/http_client/io_monitor.rs
-index 602b672..0a6ff68 100644
+index 602b672..3e88bf1 100644
 --- a/rslib/src/sync/http_client/io_monitor.rs
 +++ b/rslib/src/sync/http_client/io_monitor.rs
-@@ -157,6 +157,72 @@ impl IoMonitor {
+@@ -157,6 +157,77 @@ impl IoMonitor {
      }
  }
  
@@ -307,13 +307,18 @@ index 602b672..0a6ff68 100644
 +                response_total,
 +                decode_zstd_body_stream_for_client(resp.bytes_stream()),
 +            );
-+            let mut reader =
++            let reader =
 +                StreamReader::new(response_stream.map_err(|e| {
 +                    std::io::Error::new(ErrorKind::ConnectionAborted, format!("{e}"))
 +                }));
++            // at most the size the server declared, which Anki's server sets to the body's own
++            let mut reader = tokio::io::AsyncReadExt::take(reader, response_total as u64 + 1);
 +            let written = tokio::io::copy(&mut reader, sink)
 +                .await
 +                .or_http_err(StatusCode::SEE_OTHER, "writing stream")?;
++            if written > response_total as u64 {
++                None::<()>.or_bad_request("the response is larger than its anki-original-size")?;
++            }
 +            tokio::io::AsyncWriteExt::flush(sink)
 +                .await
 +                .or_http_err(StatusCode::SEE_OTHER, "writing stream")?;
@@ -392,3 +397,22 @@ index ddac266..dcd218a 100644
          })
          .into_future();
          tracing::info!(%addr, "listening");
+diff --git a/rslib/src/sync/request/header_and_stream.rs b/rslib/src/sync/request/header_and_stream.rs
+index 917bd1c..3cc01ba 100644
+--- a/rslib/src/sync/request/header_and_stream.rs
++++ b/rslib/src/sync/request/header_and_stream.rs
+@@ -81,7 +81,13 @@ where
+     let reader = tokio_util::io::StreamReader::new(
+         data.map_err(|e| std::io::Error::new(ErrorKind::ConnectionAborted, format!("{e}"))),
+     );
+-    let reader = async_compression::tokio::bufread::ZstdDecoder::new(reader);
++    // Anki for Vita (engine/rslib): a server's frame may ask for at most an 8 MiB window (zstd's
++    // levels up to 19; Anki's server compresses at the default level, a 2 MiB window), not zstd's
++    // own decoding limit of 128 MiB, which would break the app's memory budget
++    let reader = async_compression::tokio::bufread::ZstdDecoder::with_params(
++        reader,
++        &[async_compression::zstd::DParameter::window_log_max(23)],
++    );
+     ReaderStream::new(reader).map_err(|err| HttpError {
+         code: StatusCode::BAD_REQUEST,
+         context: "decode zstd body".into(),

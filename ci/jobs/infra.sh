@@ -36,7 +36,7 @@ a, b = (json.load(open(p)) for p in sys.argv[1:])
 key = lambda d: ([(n["guid"], n["fields"]) for n in d["notes"]], [(m["name"], m["sha1"]) for m in d["media"]])
 sys.exit(0 if key(a) == key(b) and len(a["notes"]) == 1 and len(a["media"]) == 1 else 1)
 PY
-bash $S ref ci --col "$A" integrity | grep -qx ok || true  # (plain sqlite3 lacks Anki's unicase collation)
+[ "$(bash $S ref ci --col "$B" integrity)" = ok ] && ok "the downloaded collection's integrity check, through Anki" || fail "integrity"
 
 # 2. the TLS front
 health() { curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$@" "${ANKI_SYNC_TLS_URL}health"; }

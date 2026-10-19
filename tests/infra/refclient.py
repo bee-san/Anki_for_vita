@@ -23,7 +23,7 @@ Commands (one per call; the collection is opened and closed each time):
   media-sync                            media only
   dump                                  JSON: notetypes, decks, notes (fields by name), cards,
                                         revlog/graves counts, media files with SHA-1, col mod/scm/usn
-  integrity                             PRAGMA integrity_check of the file (no repair)
+  integrity                             PRAGMA integrity_check of a copy, through Anki's backend
 
 Never pointed at AnkiWeb: --server is required for every network command and must be
 http://127.0.0.1 / localhost or an https URL whose host is localhost.
@@ -185,8 +185,18 @@ def main(argv):
     args = ap.parse_args(argv)
 
     if args.cmd == "integrity":
-        con = sqlite3.connect(f"file:{args.col}?mode=ro", uri=True)
-        print(con.execute("pragma integrity_check").fetchone()[0])
+        # Through Anki's own backend, whose SQLite has its "unicase" collation (plain sqlite3 has not),
+        # on a copy, so that opening it changes nothing in the collection under test.
+        import shutil
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = os.path.join(tmp, "collection.anki2")
+            shutil.copyfile(args.col, copy)
+            col = Collection(copy)
+            try:
+                print(col.db.scalar("pragma integrity_check"))
+            finally:
+                col.close()
         return 0
     if args.cmd == "new" and os.path.exists(args.col):
         die(f"{args.col} exists")

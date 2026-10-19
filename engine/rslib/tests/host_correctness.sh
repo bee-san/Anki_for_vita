@@ -36,10 +36,12 @@ trap 'bash "$S" stop "$NAME" > /dev/null 2>&1' EXIT
 cd "$W"
 
 ref() { timeout 900 bash "$S" ref "$NAME" --col "$W/desk/collection.anki2" "$@" < /dev/null 2>> "$W/ref.stderr"; }
-# dev ARGS: the device; its stdout (one JSON line) is kept in $out and in driver.stdout
+# dev ARGS: the device; its stdout (one JSON line) is kept in $out and in driver.stdout. It trusts
+# the test CA for localhost only (rsl_config.extra_ca_host), as the app trusts a self-hosted
+# server's CA for its host name only.
 dev() {
     out=$(timeout 900 "$DRIVER" --col "$W/dev/collection.anki2" --endpoint "$ANKI_SYNC_TLS_URL" --ca "$ANKI_SYNC_CA" \
-          "$@" < /dev/null 2>> "$W/driver.stderr")
+          --ca-host localhost "$@" < /dev/null 2>> "$W/driver.stderr")
     local rc=$?
     echo "$out" >> "$W/driver.stdout"
     echo "  dev $*: rc=$rc $out"
@@ -459,7 +461,7 @@ EOF
 echo "== 10. TLS and http"
 for cert in wronghost expired selfsigned; do
     bash "$S" tls "$NAME" "$cert" > /dev/null
-    expect_rc 6 "a $cert certificate is refused (RSL_E_TLS)" sync
+    expect_rc 6 "the $cert certificate is refused (RSL_E_TLS)" sync
 done
 bash "$S" tls "$NAME" good > /dev/null
 out=$(timeout 60 "$DRIVER" --col "$W/dev/collection.anki2" --endpoint "$ANKI_SYNC_TLS_URL" sync < /dev/null 2>> "$W/driver.stderr"); rc=$?
@@ -471,6 +473,24 @@ echo "$out" >> "$W/driver.stdout"
 out=$(timeout 60 "$DRIVER" --col "$W/dev/collection.anki2" --endpoint "$ANKI_SYNC_URL" --ca "$ANKI_SYNC_CA" sync < /dev/null 2>> "$W/driver.stderr"); rc=$?
 echo "$out" >> "$W/driver.stdout"
 [ $rc -eq 1 ] && echo "$out" | grep -q 'only https' && ok "http:// is refused (RSL_E_ARG, only https://)" || bad "http://: exit $rc $out"
+# the extra CA for one host name only (rsl_config.extra_ca_host)
+tls_try() { # tls_try ARGS...: one sync with the given TLS options; sets out and rc
+    out=$(timeout 60 "$DRIVER" --col "$W/dev/collection.anki2" --endpoint "$ANKI_SYNC_TLS_URL" "$@" sync < /dev/null 2>> "$W/driver.stderr"); rc=$?
+    echo "$out" >> "$W/driver.stdout"
+    echo "  tls $*: rc=$rc $out"
+}
+tls_try --ca "$ANKI_SYNC_CA" --ca-host other.invalid
+[ $rc -eq 6 ] && ok "the test CA given for another host name only: localhost's certificate refused (exit 6)" || bad "CA for another host: exit $rc $out"
+tls_try --ca "$ANKI_SYNC_CA" --ca-host other.invalid --no-builtin-roots
+[ $rc -eq 6 ] && ok "  ... and with no built-in roots, any other host has no root at all (exit 6)" || bad "CA for another host, no built-in roots: exit $rc $out"
+tls_try --ca "$ANKI_SYNC_CA" --ca-host LocalHost.
+[ $rc -eq 0 ] && ok "the host name compares without letter case or a trailing dot (LocalHost.)" || bad "CA host LocalHost.: exit $rc $out"
+tls_try --ca "$ANKI_SYNC_CA" --ca-host sync.ankiweb.net
+[ $rc -eq 1 ] && [ "$(field "$out" op)" = new ] && echo "$out" | grep -q AnkiWeb && ok "extra roots for an AnkiWeb host name are refused by rsl_new (RSL_E_ARG)" || bad "CA host sync.ankiweb.net: exit $rc $out"
+tls_try --ca "$ANKI_SYNC_CA"
+[ $rc -eq 0 ] && ok "without extra_ca_host the extra CA serves every host (tests; the app always names its host)" || bad "CA without a host: exit $rc $out"
+tls_try --old-config --ca "$ANKI_SYNC_CA" --ca-host other.invalid
+[ $rc -eq 0 ] && ok "a caller built with the 0.2.0 header (smaller rsl_config): extra_ca_host is not read" || bad "old config size: exit $rc $out"
 timeout 10 "$DRIVER" --col "$W/dev/collection.anki2" --endpoint https://sync.ankiweb.net/ sync < /dev/null > /dev/null 2>&1; rc=$?
 [ $rc -eq 2 ] && ok "the test driver refuses a server that is not on this machine (AnkiWeb's name), before any request" || bad "the driver took a remote endpoint: exit $rc"
 expect_rc 0 "the good certificate again: sync" sync --media

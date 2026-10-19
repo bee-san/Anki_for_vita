@@ -105,7 +105,7 @@ index 29ad81f..44ff65e 100644
  
      if !is_nfc(output.as_ref()) {
 diff --git a/rslib/src/sync/collection/download.rs b/rslib/src/sync/collection/download.rs
-index 72d9f33..a7b1d9c 100644
+index 72d9f33..6588a12 100644
 --- a/rslib/src/sync/collection/download.rs
 +++ b/rslib/src/sync/collection/download.rs
 @@ -4,13 +4,12 @@
@@ -136,12 +136,12 @@ index 72d9f33..a7b1d9c 100644
 -            .data;
 -        // check file ok
 +        // Anki for Vita (engine/rslib): streamed into the temporary file as it arrives, never held
-+        // in memory whole
++        // in memory whole, through the temporary file's own handle (opening its path again could
++        // recreate it after a cancel has removed it)
          let temp_file = new_tempfile_in_parent_of(&col_path)?;
 -        write_file(temp_file.path(), out_data)?;
-+        server
-+            .download_to_file_with_progress(temp_file.path(), progress)
-+            .await?;
++        let file = tokio::fs::File::from_std(temp_file.as_file().try_clone()?);
++        server.download_to_file_with_progress(file, progress).await?;
 +        // Anki for Vita (engine/rslib): the check below is long and synchronous: name it first, and
 +        // stop here if a cancel came
 +        step.set(DatabaseCheckProgress::Integrity)?;
@@ -204,28 +204,21 @@ index 5247a80..ece4a1e 100644
              .upload_response()
          {
 diff --git a/rslib/src/sync/http_client/full_sync.rs b/rslib/src/sync/http_client/full_sync.rs
-index d1e7d56..b8435da 100644
+index d1e7d56..fd64eee 100644
 --- a/rslib/src/sync/http_client/full_sync.rs
 +++ b/rslib/src/sync/http_client/full_sync.rs
-@@ -67,6 +67,57 @@ impl HttpSyncClient {
+@@ -67,6 +67,50 @@ impl HttpSyncClient {
          }
      }
  
-+    /// Anki for Vita (engine/rslib): the full download written to `path` as it arrives.
++    /// Anki for Vita (engine/rslib): the full download written to `file` as it arrives.
 +    pub(in super::super) async fn download_to_file_with_progress(
 +        &self,
-+        path: &std::path::Path,
++        mut file: tokio::fs::File,
 +        progress: ThrottlingProgressHandler<FullSyncProgress>,
 +    ) -> HttpResult<u64> {
 +        use crate::sync::error::OrHttpErr;
 +        let (io_monitor, progress_fut) = self.full_sync_progress_monitor(false, progress);
-+        let mut file = tokio::fs::OpenOptions::new()
-+            .write(true)
-+            .create(true)
-+            .truncate(true)
-+            .open(path)
-+            .await
-+            .or_http_err(reqwest::StatusCode::SEE_OTHER, "temp file")?;
 +        let body = EmptyInput::request().data;
 +        let len = body.len() as u64;
 +        let output = self.request_streaming(

@@ -82,5 +82,8 @@ a reference for the sync flow; no code was copied from it.
 Vita), `engine/rslib/driver/`, `engine/rslib/tests/`, `engine/rslib/ci/` and the scripts were
 written for this project (first on bee-san/Rubi_for_vita's branch `exp/anki-sync-rust`) against
 rslib's public API, under AGPL-3.0-or-later. The VFS follows SQLite's documented VFS interface, and
-its mutexes follow `mutex_unix.c`'s design; no SQLite source was copied. No code was copied from
+its mutexes follow `mutex_unix.c`'s design; no SQLite source was copied. The bridge's `unicase`
+collation for `rsl_open`'s check of a recovered download is rslib's one-line comparison
+(`rslib/src/storage/sqlite.rs`, `unicase_compare`, Anki 26.09.3, AGPL-3.0-or-later), with the same
+crate. No code was copied from
 AnkiDroid or Anki-Android-Backend (GPL-3.0 / AGPL-3.0): their sync flow was read as a reference.

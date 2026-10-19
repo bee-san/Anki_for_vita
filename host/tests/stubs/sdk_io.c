@@ -106,6 +106,8 @@ SceOff sceIoLseek(SceUID fd, SceOff offset, int whence)
 
 int sceIoMkdir(const char *path, int mode) { return native(mkdir(path, (mode_t)mode)); }
 
+int sceIoRmdir(const char *path) { return native(rmdir(path)); }
+
 static void date_of(time_t t, SceDateTime *d)
 {
     struct tm tm;

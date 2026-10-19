@@ -58,21 +58,16 @@ add_executable(afv-counts-tests ${AFV_ROOT}/host/tests/test_counts.c)
 target_link_libraries(afv-counts-tests afv_app_common)
 add_test(NAME counts COMMAND afv-counts-tests)
 
-# The screens with the fake engine; once as the Vita builds them (http:// refused), once with the
-# host test flag AFV_SYNC_ALLOW_HTTP (only its own test runs there).
-foreach(_afv IN ITEMS app app-http)
-  add_executable(afv-${_afv}-tests ${AFV_ROOT}/host/tests/test_app.c ${AFV_ROOT}/src/app/app.c
-    ${AFV_ROOT}/host/tests/fake_engine.c)
-  target_link_libraries(afv-${_afv}-tests afv_app_common)
-endforeach()
-target_compile_definitions(afv-app-http-tests PRIVATE AFV_SYNC_ALLOW_HTTP=1)
+# The screens with the fake engine, as the Vita builds them.
+add_executable(afv-app-tests ${AFV_ROOT}/host/tests/test_app.c ${AFV_ROOT}/src/app/app.c
+  ${AFV_ROOT}/host/tests/fake_engine.c)
+target_link_libraries(afv-app-tests afv_app_common)
 add_test(NAME app COMMAND afv-app-tests)
 add_executable(afv-app-testbuild-tests ${AFV_ROOT}/host/tests/test_app.c ${AFV_ROOT}/src/app/app.c
   ${AFV_ROOT}/host/tests/fake_engine.c)
 target_link_libraries(afv-app-testbuild-tests afv_app_common_test)
 add_test(NAME app_testbuild COMMAND afv-app-testbuild-tests the_test_build_s_version the_self_test_page
   a_self_test_that_fails_and_one_stopped export_logs)
-add_test(NAME app_http COMMAND afv-app-http-tests an_http_address_with_the_test_flag)
 
 # The Vita entry (src/app/main.c) itself, its loop driven by the scripted controls.
 add_executable(afv-main-tests ${AFV_ROOT}/host/tests/test_main.c ${AFV_ROOT}/src/app/main.c ${AFV_ROOT}/src/app/app.c

@@ -17,12 +17,8 @@
 #include "arena.h"
 #include "engine.h"
 
-/* The engine's checks for the Self-test page (step: 0 a TLS handshake to tls_host with the certificate
- * check, 1 the bundled roots' count and pin, 2 a scratch collection opened, 3 a dry run of the inbox, 4
- * a dry run of the duplicate index): 0 passed, < 0 failed, line one sentence either way. The engine's
- * (anki-sync-c); src/app/engine_none.c's and the host tests' fake engine's; and src/app/selftest_none.c
- * for an engine that has none yet (vita/CMakeLists.txt). */
-int afv_sync_self_test(AfvArena *a, int step, const char *tls_host, const AfvSyncUi *ui, char *line, size_t cap);
+/* (The engine's checks are engine.h's afv_sync_self_test, steps AFV_SELF_*: the engine's, src/app/
+ * engine_none.c's in the build with no engine, and the host tests' fake engine's.) */
 
 #define AFV_SELFTEST_CHECKS 7 /* storage, the engine's five, memory */
 #define AFV_SELFTEST_LINES 8

@@ -17,7 +17,9 @@
 #define MISSING ((int)0x80010002u) /* ENOENT */
 #define EXISTS ((int)0x80010011u)  /* EEXIST */
 
-static const char *const engine_names[] = {"TLS", "Roots", "Collection", "Inbox dry run", "Index dry run"};
+static const char *const engine_names[AFV_SELF_STEPS] = {
+    [AFV_SELF_TLS] = "TLS", [AFV_SELF_ROOTS] = "Roots", [AFV_SELF_COLLECTION] = "Collection",
+    [AFV_SELF_INBOX] = "Inbox dry run", [AFV_SELF_INDEX] = "Index dry run"};
 
 static void add(AfvSelftest *t, const char *name, int ok, const char *fmt, ...) __attribute__((format(printf, 4, 5)));
 static void add(AfvSelftest *t, const char *name, int ok, const char *fmt, ...)
@@ -111,7 +113,7 @@ int afv_selftest_run(AfvArena *a, AfvSelftest *out, int (*stopped)(void *ud), vo
     memset(out, 0, sizeof(*out));
     afv_log("self-test: start");
     storage(out);
-    for (int step = 0; step < 5; step++) {
+    for (int step = 0; step < AFV_SELF_STEPS; step++) {
         char line[200];
         int rc;
         if (progress)

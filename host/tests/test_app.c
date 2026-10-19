@@ -3,7 +3,7 @@
  * thread: a test draws frames while a gated engine call waits, presses Cancel, or leaves the app.
  *
  * Every path of the pages: the layout of each page and question; signing in to AnkiWeb and to one's
- * own server, an http:// address refused (accepted only in the AFV_SYNC_ALLOW_HTTP build), bad
+ * own server, an http:// address refused (in every build), bad
  * addresses, the keyboard cancelled at each step, a wrong password, a stop; signing out (confirmed,
  * cancelled, a removal that fails) and an unreadable account; a sync with no changes, synced,
  * stopped half way, each error, the clock, a refused key; the full-sync question (both directions,
@@ -558,7 +558,7 @@ static void a_file_of_several_certificates_is_refused(void)
     password_wiped();
 }
 
-/* AnkiWeb never gets the pin: no question at its sign-in (nor for an address under ankiweb.net), and
+/* AnkiWeb never gets the pin: no question at its sign-in (nor for an address under ankiweb.net, in capitals), and
  * the Account page says the file is not used for it. */
 static void no_trust_question_for_ankiweb(void)
 {
@@ -579,7 +579,7 @@ static void no_trust_question_for_ankiweb(void)
     press(CROSS);
     press(SCE_CTRL_LEFT);
     press(CROSS); /* Sign out */
-    afv_test_ime_reply(ENTER_IME, "https://Sync.AnkiWeb.net./", 0);
+    afv_test_ime_reply(ENTER_IME, "https://Sync.AnkiWeb.NET/", 0);
     afv_test_ime_reply(ENTER_IME, USER, 0);
     afv_test_ime_reply(ENTER_IME, PASSWORD, 0);
     press(CROSS);
@@ -955,47 +955,89 @@ static void export_logs(void)
 }
 #endif
 
-/* http:// is refused (the Vita's build), or accepted in the host test build with AFV_SYNC_ALLOW_HTTP. */
-static void an_http_address_with_the_test_flag(void)
+/* http:// is refused in every build (the engine's endpoint grammar is https:// only), in any letter case. */
+static void an_http_address_is_refused(void)
 {
-    AfvFakeStep ok = {0};
-    ok.save = 1;
+    static const char *const http[] = {"http://192.168.1.5:8080", "HTTP://anki.example.net/"};
     boot();
-    afv_fake_script(&ok);
-    afv_test_ime_reply(ENTER_IME, "http://192.168.1.5:8080", 0);
-    afv_test_ime_reply(ENTER_IME, USER, 0);
-    afv_test_ime_reply(ENTER_IME, PASSWORD, 0);
-    press(CROSS);
-    press(SCE_CTRL_RIGHT);
-    press(CROSS);
-#ifdef AFV_SYNC_ALLOW_HTTP
-    wait_idle();
-    TEST_CHECK_(afv_fake_ncalls == 1 && !strcmp(afv_fake_calls[0].endpoint, "http://192.168.1.5:8080/"), "%s",
-                afv_fake_calls[0].endpoint);
-    TEST_CHECK(shown("Server: 192.168.1.5"));
-#else
-    TEST_CHECK_(strstr(footer(), "Only https:// addresses") != NULL, "%s", footer());
-    TEST_CHECK(footer_color() == AFV_OFF && afv_test_sdk.ime_calls == 1 && afv_test_sdk.threads_created == 0 &&
+    for (unsigned i = 0; i < sizeof(http) / sizeof(http[0]); i++) {
+        afv_test_ime_reply(ENTER_IME, http[i], 0);
+        press(CROSS);
+        if (!focused_button("My own server"))
+            press(SCE_CTRL_RIGHT);
+        press(CROSS);
+        TEST_CHECK_(strstr(footer(), "Only https:// addresses") != NULL, "%s", footer());
+    }
+    TEST_CHECK(footer_color() == AFV_OFF && afv_test_sdk.ime_calls == 2 && afv_test_sdk.threads_created == 0 &&
                afv_test_sdk.blocks_allocated == 0 && afv_fake_ncalls == 0);
-#endif
     nothing_held("http://");
 }
 
 static void other_bad_addresses(void)
 {
     static const char *const bad[] = {"ftp://anki.example.net/", "anki.example.net", "https://", "https:///x",
-                                      "https://a b.example/", "https://\xc3\xa4.example/"};
+                                      "https://a b.example/", "https://\xc3\xa4.example/",
+                                      /* audit-afv-app F1's probes: userinfo, \\, %, a port not a number */
+                                      "https://alice:s3cret@anki.example.net/", "https://evil.example\\@sync.ankiweb.net/",
+                                      "https://sync.ankiweb.net\\@evil.example/", "https://sync.ankiweb%2Enet/",
+                                      "https://anki.example.net\\users\\alice", "https://anki.example.net:notaport/",
+                                      "https://anki.example.net:0/", "https://anki.example.net:65536/",
+                                      "https://anki.example.net:123456/", "https://anki.example.net/?x=1",
+                                      "https://anki.example.net/#top", "https://.example.net/", "https://a..b/",
+                                      "https://-a.example/", "https://a.example-/", "https://[2001:db8::g]/", "https://[]/",
+                                      "https://anki.example.net/a b", "https://anki_x.example/",
+                                      "https://anki.example.net./"};
     boot();
     for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
         afv_test_ime_reply(ENTER_IME, bad[i], 0);
         press(CROSS);
-        press(SCE_CTRL_RIGHT);
+        if (!focused_button("My own server")) /* (after the first, the question starts on it) */
+            press(SCE_CTRL_RIGHT);
         press(CROSS);
         TEST_CHECK_(footer_color() == AFV_OFF && (strstr(footer(), "Type the server's address as https://") ||
-                                                 strstr(footer(), "no spaces")), "'%s': %s", bad[i], footer());
+                                                 strstr(footer(), "no spaces") || strstr(footer(), "user name or password (@)")),
+                    "'%s': %s", bad[i], footer());
+        TEST_CHECK_(afv_fake_ncalls == 0 && !there(AFV_APP_ACCOUNT), "'%s' was taken", bad[i]);
     }
     TEST_CHECK(afv_test_sdk.ime_calls == (int)(sizeof(bad) / sizeof(bad[0])) && afv_test_sdk.threads_created == 0);
     nothing_held("bad addresses");
+}
+
+/* The grammar's good addresses: the scheme and the host written in lower case (N4), the port kept, a
+ * path of the safe set kept with a "/" added, an IPv6 literal; the page and the log name the host. */
+static void good_addresses_are_written_one_way(void)
+{
+    static const struct { const char *typed, *stored, *host; } good[] = {
+        {"HTTPS://Anki.Example.NET:27701/sync-prefix", "https://anki.example.net:27701/sync-prefix/", "anki.example.net"},
+        {"Https://[2001:DB8::1]:8080/", "https://[2001:db8::1]:8080/", "[2001:db8::1]"},
+        {"https://192.168.1.10", "https://192.168.1.10/", "192.168.1.10"},
+        {"https://a-b.example/x_y/z~1/", "https://a-b.example/x_y/z~1/", "a-b.example"},
+    };
+    boot();
+    for (unsigned i = 0; i < sizeof(good) / sizeof(good[0]); i++) {
+        AfvFakeStep ok = {0};
+        char line[160];
+        ok.save = 1;
+        afv_fake_script(&ok);
+        afv_test_ime_reply(ENTER_IME, good[i].typed, 0);
+        afv_test_ime_reply(ENTER_IME, USER, 0);
+        afv_test_ime_reply(ENTER_IME, PASSWORD, 0);
+        press(CROSS);
+        if (!focused_button("My own server"))
+            press(SCE_CTRL_RIGHT);
+        press(CROSS);
+        wait_idle();
+        TEST_CHECK_(!strcmp(afv_fake_calls[i].endpoint, good[i].stored), "'%s' -> '%s'", good[i].typed,
+                    afv_fake_calls[i].endpoint);
+        snprintf(line, sizeof(line), "Server: %s", good[i].host);
+        TEST_CHECK_(shown(line), "%s", line);
+        snprintf(line, sizeof(line), "sign in: server %s rc=0", good[i].host);
+        TEST_CHECK_(log_has(line), "%s", line);
+        press(CROSS);
+        press(SCE_CTRL_LEFT);
+        press(CROSS); /* sign out for the next */
+    }
+    nothing_held("good addresses");
 }
 
 static void the_keyboard_cancelled_at_each_step(void)
@@ -1677,7 +1719,7 @@ TEST_LIST = {
     {"the_pages_and_their_layout", the_pages_and_their_layout},
     {"sign_in_to_ankiweb", sign_in_to_ankiweb},
     {"sign_in_to_my_own_server", sign_in_to_my_own_server},
-    {"an_http_address_with_the_test_flag", an_http_address_with_the_test_flag},
+    {"an_http_address_is_refused", an_http_address_is_refused},
     {"the_extra_roots_trusted_at_a_sign_in", the_extra_roots_trusted_at_a_sign_in},
     {"the_extra_roots_not_trusted_or_cancelled", the_extra_roots_not_trusted_or_cancelled},
     {"no_trust_question_for_ankiweb", no_trust_question_for_ankiweb},
@@ -1695,6 +1737,7 @@ TEST_LIST = {
     {"export_logs", export_logs},
 #endif
     {"other_bad_addresses", other_bad_addresses},
+    {"good_addresses_are_written_one_way", good_addresses_are_written_one_way},
     {"the_keyboard_cancelled_at_each_step", the_keyboard_cancelled_at_each_step},
     {"a_wrong_password", a_wrong_password},
     {"a_sign_in_stopped", a_sign_in_stopped},

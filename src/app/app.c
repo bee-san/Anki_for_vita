@@ -11,6 +11,7 @@
 #include <psp2/rtc.h>
 #include <psp2/touch.h>
 #include <psp2/display.h>
+#include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,9 +31,6 @@
 #include "stick_scroll.h"
 #include "text_entry.h"
 
-#if defined(__vita__) && defined(AFV_SYNC_ALLOW_HTTP)
-#error "AFV_SYNC_ALLOW_HTTP is a host test flag: a Vita build never accepts http:// (AGENTS.md)"
-#endif
 
 #ifdef AFV_TEST_BUILD
 static const char *const tabs[AFV_PAGES] = {"Account", "Sync", "Inbox", "About", "Self-test"};
@@ -600,44 +598,71 @@ static int type(const char *title, const char *initial, int kind, unsigned max, 
     return 0;
 }
 
-/* An address typed for one's own server: https:// (http:// only in a host test build), a host, no
- * space; a "/" added at its end, as Anki's own settings take it. 1, or 0 with the reason said. */
+/* An address typed for one's own server, by the engine's one grammar (src/core/account.h
+ * afv_endpoint_ok, afv_endpoint_lower; audit-afv-app F1: the host the pages show, log and pin is the one
+ * the bridge connects to): https:// host [:port] [path], host [A-Za-z0-9.-] or a bracketed IPv6 literal,
+ * port 1-65535, path "/" then [A-Za-z0-9._~/-]; nothing else (no user name or password, \, %, ?, #,
+ * space). The scheme is taken in any letter case and written https:// (N4; never http://, in any
+ * build: the engine's grammar has none), a "/" is added at the end as Anki's own settings take it, and
+ * the host is stored in lower case. 1 with ep rewritten, or 0 with the reason said. */
+static int starts_nocase(const char *s, const char *w)
+{
+    for (; *w; s++, w++)
+        if (tolower((unsigned char)*s) != *w)
+            return 0;
+    return 1;
+}
+
 static int address_ok(char *ep, size_t cap)
 {
-    char host[AFV_ENDPOINT_MAX];
-    size_t n = strlen(ep);
-    int http = !strncmp(ep, "http://", 7) || !strncmp(ep, "HTTP://", 7);
-    if (http) {
-#ifdef AFV_SYNC_ALLOW_HTTP
-        memcpy(ep, "http", 4);
-#else
+    static const char usage[] = "Type the server's address as https://name/ (or https://name:port/path/).";
+    char check[AFV_ENDPOINT_MAX + 2], out[AFV_ENDPOINT_MAX + 2];
+    const char *rest, *colon;
+    size_t n;
+    if (starts_nocase(ep, "http://")) {
         say(1, "Only https:// addresses: the password and the server's key must be encrypted on the way.");
         return 0;
-#endif
-    } else if (strncmp(ep, "https://", 8) && strncmp(ep, "HTTPS://", 8)) {
-        say(1, "Type the server's address as https://name/ (or https://name:port/).");
-        return 0;
-    } else {
-        memcpy(ep, "https", 5);
     }
-    for (size_t i = 0; i < n; i++)
-        if ((unsigned char)ep[i] <= 0x20 || (unsigned char)ep[i] >= 0x7F) {
+    if (!starts_nocase(ep, "https://")) {
+        say(1, "%s", usage);
+        return 0;
+    }
+    rest = ep + 8;
+    for (const char *c = rest; *c; c++) {
+        if (*c == '@') {
+            say(1, "An address cannot hold a user name or password (@): the user name is asked next.");
+            return 0;
+        }
+        if ((unsigned char)*c <= 0x20 || (unsigned char)*c >= 0x7F) {
             say(1, "A server's address has no spaces or accented letters.");
             return 0;
         }
-    afv_endpoint_host(ep, host, sizeof(host));
-    if (!host[0]) {
-        say(1, "Type the server's address as https://name/ (or https://name:port/).");
-        return 0;
-    }
-    if (ep[n - 1] != '/') {
-        if (n + 2 > cap) {
-            say(1, "That address is too long. Nothing was changed.");
+        if (strchr("\\%?#", *c)) {
+            say(1, "A server's address cannot hold \\, %%, ? or #. %s", usage);
             return 0;
         }
-        ep[n] = '/';
-        ep[n + 1] = '\0';
     }
+    n = (size_t)snprintf(check, sizeof(check), "https://%s", rest);
+    if (n >= sizeof(check) - 1 || n + 1 >= cap) {
+        say(1, "That address is too long. Nothing was changed.");
+        return 0;
+    }
+    if (check[n - 1] != '/' && n > 8) { /* (the grammar's path then holds that "/") */
+        check[n++] = '/';
+        check[n] = '\0';
+    }
+    if (afv_endpoint_lower(check, out, sizeof(out)) < 0) {
+        colon = strchr(check + 8, check[8] == '[' ? ']' : ':');
+        if (colon && check[8] == '[')
+            colon = colon[1] == ':' ? colon + 1 : NULL;
+        say(1, colon ? "The port after ':' is a number from 1 to 65535. %s" : "%s", usage);
+        return 0;
+    }
+    if (strlen(out) + 1 > cap || strlen(out) >= AFV_ENDPOINT_MAX) {
+        say(1, "That address is too long. Nothing was changed.");
+        return 0;
+    }
+    snprintf(ep, cap, "%s", out);
     return 1;
 }
 

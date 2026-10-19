@@ -29,6 +29,7 @@ int sceIoRead(SceUID fd, void *data, SceSize size);
 int sceIoWrite(SceUID fd, const void *data, SceSize size);
 SceOff sceIoLseek(SceUID fd, SceOff offset, int whence);
 int sceIoMkdir(const char *path, int mode);
+int sceIoRmdir(const char *path);
 int sceIoGetstat(const char *path, SceIoStat *st);
 int sceIoRename(const char *from, const char *to);
 int sceIoRemove(const char *path);

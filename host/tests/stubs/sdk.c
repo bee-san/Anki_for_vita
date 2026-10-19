@@ -357,14 +357,14 @@ int sceDisplayWaitVblankStart(void)
 /* ---------------- the keyboard ---------------- */
 
 typedef struct { int button, init_rc; char text[1024]; } Reply;
-static Reply replies[24];
+static Reply replies[64];
 static int reply_count, reply_next, polls;
 static uint16_t *input;
 static AfvTestImeCall *current;
 
 void afv_test_ime_reply(int button, const char *text, int init_rc)
 {
-    if (reply_count < 24) {
+    if (reply_count < (int)(sizeof(replies) / sizeof(replies[0]))) {
         replies[reply_count].button = button;
         replies[reply_count].init_rc = init_rc;
         snprintf(replies[reply_count].text, sizeof(replies[reply_count].text), "%s", text ? text : "");

@@ -22,7 +22,7 @@ static int at_gate, opened;
 static AfvFs card_fs;     /* src/vita/vita_fs.c: sceIo, the scripted card's */
 static int64_t last_sync; /* the engine keeps it in status.json; the fake in memory */
 static int in_call; /* a sign-in, a sync or a self-test is inside the fake (under gate_lock) */
-int afv_fake_selftest_rc[5], afv_fake_selftest_calls;
+int afv_fake_selftest_rc[AFV_SELF_STEPS], afv_fake_selftest_calls;
 char afv_fake_selftest_host[64];
 int afv_fake_overlaps;
 int afv_fake_busy_reads, afv_fake_reads, afv_fake_read_fails;
@@ -371,7 +371,7 @@ int afv_sync_self_test(AfvArena *a, int step, const char *tls_host, const AfvSyn
     enter(1);
     afv_fake_selftest_calls++;
     snprintf(afv_fake_selftest_host, sizeof(afv_fake_selftest_host), "%s", tls_host ? tls_host : "");
-    rc = step < 0 || step > 4 ? AFV_E_PARSE : !a || !a->base ? AFV_E_OOM : afv_fake_selftest_rc[step];
+    rc = step < 0 || step >= AFV_SELF_STEPS ? AFV_E_PARSE : !a || !a->base ? AFV_E_OOM : afv_fake_selftest_rc[step];
     snprintf(line, cap, "fake check %d: %s.", step, rc ? "it failed" : "it passed");
     enter(0);
     return rc;

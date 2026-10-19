@@ -24,6 +24,7 @@
 #include <stdint.h>
 
 #include "arena.h"
+#include "errors.h"
 #include "fs.h"
 
 #define AFV_APP_NAME "Anki for Vita"

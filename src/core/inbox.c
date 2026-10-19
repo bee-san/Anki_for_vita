@@ -10,7 +10,9 @@
 #include "names.h"
 #include "port.h"
 
-#define HEADROOM (2u * 1024u * 1024u) /* the arena kept free when a batch is full */
+/* The arena kept free when a batch is full: what processing it may take at once (a media file, a
+ * note type definition, the duplicate pass's keys and a result). */
+#define HEADROOM (AFV_INBOX_MEDIA_MAX + AFV_INBOX_NOTETYPE_MAX + 1024u * 1024u)
 #define DUP_GROUPS 8
 
 /* A note handed in. */
@@ -40,6 +42,7 @@ typedef struct {
     int dup_of;            /* an earlier note of the batch it duplicates, -1 none */
     int same_guid;         /* the duplicate pass met its own GUID: it is in the collection */
     int64_t dup_nid;       /* a note of the collection, with another GUID, with the same keys */
+    int written;   /* its result is in the outbox already (this run) */
 } Note;
 
 enum { S_NONE, S_ADDED, S_EXISTS, S_DUPLICATE, S_REJECTED };
@@ -96,9 +99,16 @@ void afv_inbox_derive_guid(const char *client, const char *id, char out[16])
 
 /* ---------------- a note's file ---------------- */
 
+/* A string of the file with a NUL inside (\u0000): refused, as C strings would cut it short. */
+static int has_nul(const AfvJp *p)
+{
+    return p->str_len && memchr(p->str, 0, p->str_len) != NULL;
+}
+
+/* The current string, copied (NULL: out of memory, or a NUL inside it). */
 static char *dup_str(AfvArena *a, const AfvJp *p)
 {
-    return afv_arena_strndup(a, p->str, p->str_len);
+    return has_nul(p) ? NULL : afv_arena_strndup(a, p->str, p->str_len);
 }
 
 static int printable_ascii(const char *s, size_t n)
@@ -133,7 +143,7 @@ static int parse(AfvArena *a, Note *nt, const char *json, size_t n)
                 goto bad;
             v = (int)x;
         } else if (afv_jp_str_is(&p, "id")) {
-            if (afv_jp_next(&p) != AFV_JP_STR || strcmp(p.str, nt->id))
+            if (afv_jp_next(&p) != AFV_JP_STR || p.str_len != strlen(nt->id) || strcmp(p.str, nt->id))
                 goto bad_id;
             seen_id = 1;
         } else if (afv_jp_str_is(&p, "guid")) {
@@ -197,7 +207,7 @@ static int parse(AfvArena *a, Note *nt, const char *json, size_t n)
                 goto bad;
             afv_arena_sink_init(&tags, a, AFV_INBOX_JSON_MAX);
             while ((more = afv_jp_array_next(&p)) == 1) {
-                if (afv_jp_next(&p) != AFV_JP_STR || !p.str_len || strpbrk(p.str, " \t\r\n\x1f"))
+                if (afv_jp_next(&p) != AFV_JP_STR || !p.str_len || has_nul(&p) || strpbrk(p.str, " \t\r\n\x1f"))
                     goto bad;
                 if (tags.len)
                     afv_sink_put(&tags.sink, " ", 1);
@@ -274,7 +284,7 @@ oom:
     return AFV_E_OOM;
 bad:
     nt->status = S_REJECTED;
-    nt->message = "the file is not a valid version-1 note";
+    nt->message = has_nul(&p) ? "a string in the file holds a NUL character" : "the file is not a valid version-1 note";
     return 0;
 }
 
@@ -481,7 +491,9 @@ static int resolve_notetype(Batch *b, Note *nt)
     }
     if (!(out = (AfvNotetype *)afv_arena_alloc(b->a, sizeof(*out))))
         return AFV_E_OOM;
-    rc = st->notetype_find(st->ud, nt->nt_id, NULL, out); /* by id first */
+    rc = AFV_STORE_NONE;
+    if (nt->nt_id) /* by id first */
+        rc = st->notetype_find(st->ud, nt->nt_id, NULL, out);
     if (rc == AFV_STORE_NONE && nt->nt_name)
         rc = st->notetype_find(st->ud, 0, nt->nt_name, out);
     if (rc == AFV_STORE_NONE && nt->definition) { /* neither: the client's definition, a new one */
@@ -668,11 +680,12 @@ static int process(Batch *b)
         if (nt->status)
             continue;
         if ((rc = resolve_notetype(b, nt))) {
-            if (rc < 0 && rc != AFV_E_PARSE)
+            if (rc < 0 && rc != AFV_E_PARSE && rc != AFV_E_TOO_LARGE)
                 return rc;
             nt->status = S_REJECTED;
-            nt->message = rc == AFV_E_PARSE ? "the note type definition is not one Anki accepts"
-                                            : "the note type is not in the collection, and no definition came with it";
+            nt->message = rc == AFV_E_PARSE       ? "the note type definition is not one Anki accepts"
+                          : rc == AFV_E_TOO_LARGE ? "the note type has more fields than the app handles (64)"
+                                                  : "the note type is not in the collection, and no definition came with it";
             rc = 0;
             continue;
         }
@@ -723,7 +736,7 @@ static int process(Batch *b)
             rc = read_media(b, nt, nt->media[m], &data, &len);
             if (rc == 1) {
                 nt->status = S_REJECTED;
-                nt->message = "a media file is missing, empty or over 16 MiB";
+                nt->message = "a media file is missing, empty or over 8 MiB";
                 rc = 0;
             } else if (!rc && !(rc = st->media_status(st->ud, nt->media[m], data, len, &status)) &&
                        status == AFV_MEDIA_DIFFERENT) {
@@ -759,7 +772,7 @@ static int process(Batch *b)
             if (rc == 1) {
                 rc = 0;
                 nt->status = S_REJECTED;
-                nt->message = "a media file is missing, empty or over 16 MiB";
+                nt->message = "a media file is missing, empty or over 8 MiB";
             } else if (!rc && !(rc = st->media_status(st->ud, nt->media[m], data, len, &status)) &&
                        status == AFV_MEDIA_ABSENT) {
                 rc = st->add_media(st->ud, nt->media[m], data, len);
@@ -780,6 +793,13 @@ static int process(Batch *b)
             break;
         /* added before but never synced: still "added" (docs/interface.md) */
         nt->status = existed && !nt->prev_added ? S_EXISTS : S_ADDED;
+        if (!existed)
+            b->k->inserted++;
+        /* its result at once, so that an interruption between an add and its result is one note
+         * wide (that note is then reported "exists" by the next run: docs/engine.md) */
+        if ((rc = write_result(b->env, nt->client, nt->id, nt->status, 0, nt->nid, nt->message)))
+            break;
+        nt->written = 1;
     }
     /* 4. the results */
     for (int i = 0; i < b->n; i++) {
@@ -787,7 +807,7 @@ static int process(Batch *b)
         int wrc;
         if (!nt->status)
             continue;
-        if ((wrc = write_result(b->env, nt->client, nt->id, nt->status, 0, nt->nid, nt->message))) {
+        if (!nt->written && (wrc = write_result(b->env, nt->client, nt->id, nt->status, 0, nt->nid, nt->message))) {
             if (!rc)
                 rc = wrc;
             continue;

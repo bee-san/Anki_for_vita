@@ -9,6 +9,7 @@
  *
  * --stop-after N: the ui's stop at the engine's N-th check (a cancel at a known point);
  * --measure: the run's figures as JSON. Exit: 0 done, 3 a full sync is required, 1 an error. */
+#define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

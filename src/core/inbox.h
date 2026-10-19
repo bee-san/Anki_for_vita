@@ -18,13 +18,14 @@
 
 #define AFV_INBOX_JSON_MAX (64u * 1024u)
 #define AFV_INBOX_NOTETYPE_MAX (256u * 1024u)
-#define AFV_INBOX_MEDIA_MAX (16u * 1024u * 1024u) /* one media file, read whole to compare and add */
+#define AFV_INBOX_MEDIA_MAX (8u * 1024u * 1024u) /* one media file, read whole into the arena to compare and add */
 #define AFV_INBOX_BATCH 128
 #define AFV_INBOX_MEDIA_PER_NOTE 32
 #define AFV_INBOX_DUP_FIELDS 4
 
 typedef struct {
     int added, exists, duplicate, rejected; /* this run's results */
+    int inserted;                           /* notes the collection took in this run (new to it) */
     int final_now;                          /* results made final by afv_inbox_finalize */
     int pending;                            /* inbox notes whose result is not final */
 } AfvInboxCounts;

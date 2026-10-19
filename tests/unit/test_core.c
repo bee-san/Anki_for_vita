@@ -384,6 +384,19 @@ static int f_media_status(void *ud, const char *name, const void *data, size_t l
     return 0;
 }
 
+static int f_remove_media(void *ud, const char *name)
+{
+    Fake *f = (Fake *)ud;
+    for (int i = 0; i < f->n_media; i++)
+        if (!strcmp(f->media[i], name)) {
+            f->n_media--;
+            memmove(f->media[i], f->media[i + 1], sizeof(f->media[0]) * (size_t)(f->n_media - i));
+            memmove(f->media_bytes[i], f->media_bytes[i + 1], sizeof(f->media_bytes[0]) * (size_t)(f->n_media - i));
+            return 0;
+        }
+    return 0;
+}
+
 static int f_add_media(void *ud, const char *name, const void *data, size_t len)
 {
     Fake *f = (Fake *)ud;
@@ -445,7 +458,7 @@ static void test_inbox(void)
     static const char *const basic[] = {"Front", "Back"};
     static const char *const lapis[] = {"Expression", "ExpressionReading", "Picture"};
     static Fake f;
-    AfvStore st = {&f, f_nt_find, f_nt_add, f_foreach, f_add_note, f_media_status, f_add_media};
+    AfvStore st = {&f, f_nt_find, f_nt_add, f_foreach, f_add_note, f_media_status, f_add_media, f_remove_media};
     AfvFs fs;
     AfvArena a;
     AfvInboxEnv env;
@@ -689,6 +702,43 @@ static void test_inbox(void)
         snprintf(p, sizeof(p), "%s/outbox/rubi/j1.json", root);
         remove(p);
         CHECK(afv_inbox_finalize(&env, &a, &k) == 0 && result_is("rubi", "j1", "added", 1) && !inbox_has("rubi", "j1.json"));
+    }
+    /* E1: a first duplicate_check field that is empty once normalised compares nothing: no duplicate */
+    f.notes[f.n_notes].nid = 1792399600000LL;
+    f.notes[f.n_notes].ntid = 1001;
+    snprintf(f.notes[f.n_notes].guid, sizeof(f.notes[0].guid), "EMPTY-FRONT");
+    snprintf(f.notes[f.n_notes].flds, sizeof(f.notes[0].flds), "<img src=\"a.jpg\">\x1f" "same");
+    f.n_notes++;
+    note_file("rubi", "q1", "{\"v\":1,\"id\":\"q1\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                            "\"fields\":{\"Front\":\"<br>\",\"Back\":\"same\"},\"duplicate_check\":{\"fields\":[\"Front\",\"Back\"]},"
+                            "\"created\":1792399601}");
+    CHECK(afv_inbox_add(&env, &a, &k) == 0 && result_is("rubi", "q1", "added", 0));
+    /* B1: an add that stopped while copying a note's media file left it half-copied; the journal
+     * names the note, so the leftover is replaced and the note added (not rejected) */
+    {
+        char p[600];
+        int found = 0;
+        snprintf(f.media[f.n_media], 64, "half.jpg");
+        snprintf(f.media_bytes[f.n_media], 64, "WHO"); /* (the first bytes of WHOLE) */
+        f.n_media++;
+        client_file("rubi", "media", "half.jpg", "WHOLE");
+        snprintf(p, sizeof(p), "%s/private/inbox/rubi/.adding.json", root);
+        put(p, "{\"v\":1,\"time_ms\":1792400000000,\"ids\":[\"h1\"]}");
+        note_file("rubi", "h1", "{\"v\":1,\"id\":\"h1\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                                "\"fields\":{\"Front\":\"h\"},\"media\":[\"half.jpg\"],\"created\":1792399500}");
+        CHECK(afv_inbox_add(&env, &a, &k) == 0 && result_is("rubi", "h1", "added", 0));
+        for (int i = 0; i < f.n_media; i++)
+            if (!strcmp(f.media[i], "half.jpg"))
+                found = !strcmp(f.media_bytes[i], "WHOLE");
+        CHECK(found);
+        /* without the journal, a different file of that name is another program's: rejected */
+        snprintf(f.media[f.n_media], 64, "theirs.jpg");
+        snprintf(f.media_bytes[f.n_media], 64, "THEIRS");
+        f.n_media++;
+        client_file("rubi", "media", "theirs.jpg", "MINE");
+        note_file("rubi", "h2", "{\"v\":1,\"id\":\"h2\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                                "\"fields\":{\"Front\":\"t\"},\"media\":[\"theirs.jpg\"],\"created\":1792399501}");
+        CHECK(afv_inbox_add(&env, &a, &k) == 0 && result_is("rubi", "h2", "rejected", 0));
     }
     /* a stop between the final record and its report: the record says final, the report and the
      * inbox file are the old ones; the next run writes the report as the record has it, then removes

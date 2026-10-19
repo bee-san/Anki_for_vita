@@ -206,12 +206,13 @@ The keys:
   type whose listed fields equal this note's, after the normalisation of the duplicate index
   (below): the first listed field compared as an index key, the second (when there is one) as its
   reading, with katakana folded to hiragana, and any others as keys. A field over 4,096 bytes is not
-  compared, so it finds no note. When there is a note, this one is not added, and its result is
+  compared, so it finds no note, and neither does a first listed field that is empty once normalised. When there is a note, this one is not added, and its result is
   `duplicate`. Absent, there is no such check. The GUID check always applies.
 
 The note gets the cards Anki makes for it, and at least one, as Anki does. Its media files go into
 the collection's media and sync with it; a media file whose name the collection already has with
-other bytes rejects the note.
+other bytes rejects the note, unless it is the half copy an add of this app left when it stopped,
+which is replaced.
 
 ## What a sync does with the inbox
 
@@ -288,10 +289,13 @@ A client asks once, and again whenever it wants other fields:
 - `reading` (optional): a second field paired with `key`.
 
 After every sync that leaves the collection in step with the server, the app writes
-`index/<client>.idx`. For each note of those note types it holds:
+`index/<client>.idx`. Each note of those note types gives it one key:
 
-- the `key` field's text, normalised;
-- when `reading` is given and the note's reading is not empty, the pair (key, reading).
+- when `reading` is given and the note's reading is not empty, the pair (key, reading), normalised;
+- otherwise the `key` field's text, normalised.
+
+So a client looks a word up with its reading: a form looked up alone does not find the notes that
+have one.
 
 The binary format and the normalisation are specified exactly in `docs/duplicate-index.md`, with a
 reference implementation in Python, so that a client's reader can be written and tested on its own.

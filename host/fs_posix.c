@@ -5,6 +5,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -18,20 +19,25 @@ typedef struct {
 } PosixFile;
 
 static PosixFile files[8];
+static pthread_mutex_t files_mu = PTHREAD_MUTEX_INITIALIZER; /* (the table, for a reader on another thread: F1) */
 
 static int p_open(void *ud, const char *path, int mode, void **fh)
 {
     int fd;
     (void)ud;
-    fd = mode == 'w' ? open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644) : open(path, O_RDONLY);
+    /* the app's private files are its own (0600), and a link put in their place is never followed */
+    fd = mode == 'w' ? open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600) : open(path, O_RDONLY | O_NOFOLLOW);
     if (fd < 0)
         return AFV_E_SYNC_LOCAL;
+    pthread_mutex_lock(&files_mu);
     for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++)
         if (!files[i].fd) {
             files[i].fd = fd + 1; /* (0: free) */
             *fh = &files[i];
+            pthread_mutex_unlock(&files_mu);
             return 0;
         }
+    pthread_mutex_unlock(&files_mu);
     close(fd);
     return AFV_E_SYNC_LOCAL;
 }
@@ -73,7 +79,9 @@ static int p_close(void *ud, void *fh, int flush)
         rc = AFV_E_SYNC_LOCAL;
     if (close(f->fd - 1))
         rc = AFV_E_SYNC_LOCAL;
+    pthread_mutex_lock(&files_mu);
     f->fd = 0;
+    pthread_mutex_unlock(&files_mu);
     return rc;
 }
 

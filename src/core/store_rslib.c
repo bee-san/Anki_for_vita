@@ -129,9 +129,24 @@ static int add_media(void *ud, const char *name, const void *data, size_t len)
     return strcmp(final_name, name) ? AFV_E_SYNC_LOCAL : 0;
 }
 
-void afv_store_rslib(AfvStoreRslib *s, AfvStore *store, rsl_ctx *ctx)
+static int remove_media(void *ud, const char *name)
+{
+    AfvStoreRslib *s = (AfvStoreRslib *)ud;
+    char p[AFV_PATH_MAX];
+    size_t d = strlen(s->media_dir), n = strlen(name);
+    if (d + 1 + n + 1 > sizeof(p))
+        return AFV_E_SYNC_LOCAL;
+    memcpy(p, s->media_dir, d);
+    p[d] = '/';
+    memcpy(p + d + 1, name, n + 1);
+    return s->fs->remove(s->fs->ud, p) ? AFV_E_SYNC_LOCAL : 0;
+}
+
+void afv_store_rslib(AfvStoreRslib *s, AfvStore *store, rsl_ctx *ctx, const AfvFs *fs, const char *media_dir)
 {
     s->ctx = ctx;
+    s->fs = fs;
+    s->media_dir = media_dir;
     memset(store, 0, sizeof(*store));
     store->ud = s;
     store->notetype_find = nt_find;
@@ -140,4 +155,5 @@ void afv_store_rslib(AfvStoreRslib *s, AfvStore *store, rsl_ctx *ctx)
     store->add_note = add_note;
     store->media_status = media_status;
     store->add_media = add_media;
+    store->remove_media = remove_media;
 }

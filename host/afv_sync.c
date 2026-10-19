@@ -15,6 +15,7 @@
  * --measure: the run's figures as JSON. Exit: 0 done, 3 a full sync is required, 1 an error. */
 #define _GNU_SOURCE /* (RTLD_DEFAULT for dlsym) */
 #include <dlfcn.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +28,30 @@
 #include "fs_posix.h"
 
 static unsigned char arena_mem[16u * 1024u * 1024u] __attribute__((aligned(64)));
+static unsigned char hammer_mem[256u * 1024u] __attribute__((aligned(64)));
+
+/* --hammer (audit F1's scenario): while the sync runs, another thread does what the app's pages do,
+ * reading the account and the extra-roots file; and the sync's progress calls try a sign-out and a
+ * trust change, which must be refused (busy) while the sync runs. */
+static int hammer_on;
+static volatile int hammer_stop;
+static long hammer_loads, hammer_load_errors, hammer_busy, hammer_not_busy;
+
+static void *hammer(void *arg)
+{
+    AfvArena a;
+    (void)arg;
+    afv_arena_init(&a, hammer_mem, sizeof(hammer_mem));
+    while (!hammer_stop) {
+        AfvSyncAccount acc;
+        AfvExtraRoots er;
+        int rc = afv_sync_account_load(&acc);
+        hammer_loads++;
+        if (rc || !acc.signed_in || afv_sync_extra_roots_info(&a, &er))
+            hammer_load_errors++;
+    }
+    return NULL;
+}
 static FILE *log_file;
 static int stop_after = -1, checks;
 
@@ -49,6 +74,16 @@ static int64_t tool_time(void *ud)
 static void tool_progress(void *ud, int stage, uint64_t done, uint64_t total)
 {
     (void)ud, (void)stage, (void)done, (void)total;
+    if (hammer_on) { /* (inside the sync: both must be refused) */
+        if (afv_sync_sign_out() == AFV_E_BUSY)
+            hammer_busy++;
+        else
+            hammer_not_busy++;
+        if (afv_sync_trust(NULL, NULL) == AFV_E_BUSY)
+            hammer_busy++;
+        else
+            hammer_not_busy++;
+    }
 }
 
 static int tool_stopped(void *ud)
@@ -167,13 +202,26 @@ int main(int argc, char **argv)
         AfvSyncResult r;
         int mode = has_arg(argc, argv, "--download") ? AFV_SYNC_FULL_DOWNLOAD
                    : has_arg(argc, argv, "--upload") ? AFV_SYNC_FULL_UPLOAD : AFV_SYNC_NORMAL;
+        pthread_t th;
+        int hammering = has_arg(argc, argv, "--hammer") && !pthread_create(&th, NULL, hammer, NULL);
+        hammer_on = hammering;
         rc = afv_sync_run(&a, mode, &ui, &r);
+        hammer_on = 0;
+        if (hammering) {
+            hammer_stop = 1;
+            pthread_join(th, NULL);
+            fprintf(stderr, "hammer: %ld account loads, %ld failed; sign-out refused busy %ld times, not refused %ld\n",
+                    hammer_loads, hammer_load_errors, hammer_busy, hammer_not_busy);
+        }
         printf("{\"rc\":%d,\"outcome\":%d,\"upload_ok\":%d,\"download_ok\":%d,\"added\":%d,\"present\":%d,"
                "\"duplicate\":%d,\"rejected\":%d,\"done\":%d,\"pending\":%d,\"notes\":%lld,\"message\":",
                r.rc, r.outcome, r.upload_ok, r.download_ok, r.notes_added, r.notes_present, r.notes_duplicate,
                r.notes_rejected, r.notes_done, r.notes_pending, (long long)r.notes);
         json_out(r.message);
         printf("}\n");
+        if (hammering)
+            printf("{\"hammer\":{\"loads\":%ld,\"load_errors\":%ld,\"busy\":%ld,\"not_busy\":%ld}}\n", hammer_loads,
+                   hammer_load_errors, hammer_busy, hammer_not_busy);
         if (!rc && r.outcome == AFV_SYNC_FULL_REQUIRED)
             rc = 3;
     } else {

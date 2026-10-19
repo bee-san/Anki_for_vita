@@ -5,6 +5,7 @@
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/threadmgr.h>
+#include <pthread.h>
 #include <string.h>
 
 #include "errors.h"
@@ -19,23 +20,31 @@ typedef struct {
 } VitaFile;
 
 static VitaFile files[AFV_VITA_FS_FILES];
+static pthread_mutex_t files_mu = PTHREAD_MUTEX_INITIALIZER; /* (the table, for a reader on another thread: F1) */
 
 static int v_open(void *ud, const char *path, int mode, void **fh)
 {
     SceUID fd;
     (void)ud;
+    pthread_mutex_lock(&files_mu);
     for (size_t i = 0; i < AFV_VITA_FS_FILES; i++) {
         if (files[i].used)
             continue;
+        files[i].used = 1; /* (claimed before the open, under the lock) */
+        pthread_mutex_unlock(&files_mu);
         fd = mode == 'w' ? sceIoOpen(path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666)
                          : sceIoOpen(path, SCE_O_RDONLY, 0);
-        if (fd < 0)
+        if (fd < 0) {
+            pthread_mutex_lock(&files_mu);
+            files[i].used = 0;
+            pthread_mutex_unlock(&files_mu);
             return AFV_E_SYNC_LOCAL;
+        }
         files[i].fd = fd;
-        files[i].used = 1;
         *fh = &files[i];
         return 0;
     }
+    pthread_mutex_unlock(&files_mu);
     return AFV_E_SYNC_LOCAL; /* the table is full */
 }
 
@@ -76,8 +85,10 @@ static int v_close(void *ud, void *fh, int flush)
         rc = AFV_E_SYNC_LOCAL;
     if (sceIoClose(f->fd) < 0)
         rc = AFV_E_SYNC_LOCAL;
+    pthread_mutex_lock(&files_mu);
     f->used = 0;
     f->fd = -1;
+    pthread_mutex_unlock(&files_mu);
     return rc;
 }
 

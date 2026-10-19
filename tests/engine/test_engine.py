@@ -476,6 +476,24 @@ def check_index(srv, v, what, words):
         shutil.rmtree(d, ignore_errors=True)
 
 
+def scenario_concurrent(srv, v, desk):
+    """Audit F1: the app's pages read the account and the roots, and may ask for a sign-out, while a
+    sync runs on the worker: the reads work, the sign-out is refused busy, the sync is unharmed."""
+    for i in range(60):
+        v.inbox("rubi", "c%02d" % i, {"notetype": {"name": "Basic"}, "fields": {"Front": "並%d" % i, "Back": "x"}})
+    env = dict(os.environ)
+    p = run([AFV_SYNC, "--root", v.root, "sync", "--hammer"], env=env, ok=(0, 1, 3))
+    lines = p.stdout.decode().strip().splitlines()
+    r = json.loads(lines[0]) if lines else {}
+    h = json.loads(lines[1]).get("hammer", {}) if len(lines) > 1 else {}
+    check(p.returncode == 0 and r.get("rc") == 0, "concurrent: the sync succeeds while a page reads (%s)" % r)
+    check(h.get("loads", 0) > 0 and h.get("load_errors") == 0, "concurrent: every account read during the sync worked (%s)" % h)
+    check(h.get("not_busy") == 0 and h.get("busy", 0) > 0, "concurrent: a sign-out during the sync is refused busy (%s)" % h)
+    check(all((v.result("rubi", "c%02d" % i) or {}).get("synced") is True for i in range(60)),
+          "concurrent: the 60 notes are all added and synced")
+    check(v.account().get("hkey"), "concurrent: still signed in")
+
+
 def scenario_redownload(srv, v, desk):
     """Notes the server never got come back from the inbox after a full download replaces the collection."""
     v.inbox("rubi", "s01", {"notetype": {"name": "Basic"}, "fields": {"Front": "春", "Back": "はる"}})
@@ -634,6 +652,7 @@ def main():
         srv.tls()
         scenario_accounts(srv, work)
         v, desk = scenario_main(srv, work)
+        scenario_concurrent(srv, v, desk)
         scenario_redownload(srv, v, desk)
         scenario_upload(srv, v, desk)
         scenario_interrupted(srv, v, desk)

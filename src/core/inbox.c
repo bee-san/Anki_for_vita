@@ -47,6 +47,7 @@ typedef struct {
     int unknown_v;         /* "v" is not 1: an interface version this app does not know (left in place) */
     int recovering;        /* in the journal of a run that stopped while adding it, without a record */
     const char *nt_why;    /* the rule its note type definition breaks, or NULL */
+    uint32_t media_replace; /* media[m]: the leftover of an add of this app that stopped (replaced) */
 } Note;
 
 enum { S_NONE, S_ADDED, S_EXISTS, S_DUPLICATE, S_REJECTED };
@@ -1096,6 +1097,10 @@ static int process(Batch *b)
             if (!(nt->dup_norm[k] = afv_arena_strndup(b->a, nt->ordered[nt->dup_idx[k]], n)))
                 return AFV_E_OOM;
             nt->dup_len[k] = afv_index_normalize(nt->dup_norm[k], n, reading_flag(k));
+            if (k == 0 && !nt->dup_len[0]) {
+                nt->dup_ok = 0; /* (an empty key compares nothing: docs/interface.md, E1) */
+                break;
+            }
         }
         if (nt->n_dup && nt->dup_ok)
             nt->dup_hash = key_hash(nt->nt->id, nt->dup_norm, nt->dup_len, nt->n_dup);
@@ -1110,8 +1115,14 @@ static int process(Batch *b)
                 rc = 0;
             } else if (!rc && !(rc = st->media_status(st->ud, nt->media[m], data, len, &status)) &&
                        status == AFV_MEDIA_DIFFERENT) {
-                nt->status = S_REJECTED;
-                nt->message = "a media file of that name, with other bytes, is in the collection";
+                if (nt->recovering) {
+                    /* the note of an add that stopped (its journal names it): the file is the half
+                     * copy that add left, not another program's, so it is replaced (B1) */
+                    nt->media_replace |= 1u << m;
+                } else {
+                    nt->status = S_REJECTED;
+                    nt->message = "a media file of that name, with other bytes, is in the collection";
+                }
             }
             afv_arena_release(b->a, mark);
         }
@@ -1145,9 +1156,14 @@ static int process(Batch *b)
                 rc = 0;
                 nt->status = S_REJECTED;
                 nt->message = "a media file is missing, empty or over 8 MiB";
-            } else if (!rc && !(rc = st->media_status(st->ud, nt->media[m], data, len, &status)) &&
-                       status == AFV_MEDIA_ABSENT) {
-                rc = st->add_media(st->ud, nt->media[m], data, len);
+            } else if (!rc && !(rc = st->media_status(st->ud, nt->media[m], data, len, &status))) {
+                if (status == AFV_MEDIA_DIFFERENT && (nt->media_replace & (1u << m)) &&
+                    !(rc = st->remove_media(st->ud, nt->media[m]))) {
+                    say(b->env, "inbox: a media file an earlier add left half-copied is replaced");
+                    status = AFV_MEDIA_ABSENT;
+                }
+                if (!rc && status == AFV_MEDIA_ABSENT)
+                    rc = st->add_media(st->ud, nt->media[m], data, len);
             }
             afv_arena_release(b->a, mark);
         }

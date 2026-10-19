@@ -29,7 +29,7 @@ as Anki stores them. Results are `RSL_OK` (0) or a negative `RSL_E_*` code, with
 
 | Call | What |
 | --- | --- |
-| `rsl_new(config)`, `rsl_free` | the runtime and the TLS client: extra roots (PEM), built-in roots on or off, I/O timeout, SQLite page cache and soft heap limit |
+| `rsl_new(config)`, `rsl_free` | the runtime and the TLS client: extra roots (PEM) and the one host name they are for, built-in roots on or off, I/O timeout, SQLite page cache and soft heap limit |
 | `rsl_open(col, media_dir, media_db)`, `rsl_close` | a collection (made when missing) and its media |
 | `rsl_login(endpoint, user, password)` → hkey | `/sync/hostKey`; the password is not kept |
 | `rsl_sync(auth, flags)` → `NO_CHANGES`, `NORMAL_DONE`, `FULL_REQUIRED` with `upload_ok`/`download_ok`; `new_endpoint`, `server_message` | a normal sync, then media with `RSL_SYNC_MEDIA` |
@@ -63,7 +63,7 @@ handshake; an expired or not-yet-valid certificate usually means a wrong clock),
 
 ## Patches, and carrying them on an Anki update
 
-`patches/anki-26.09.3.patch`: 212 added and 17 removed lines in 11 files of Anki's tree.
+`patches/anki-26.09.3.patch`: 205 added and 17 removed lines in 11 files of Anki's tree.
 
 | File | Why |
 | --- | --- |
@@ -73,7 +73,7 @@ handshake; an expired or not-yet-valid certificate usually means a wrong clock),
 | `rslib/src/lib.rs` | `pub mod progress`: the bridge polls progress and cancels |
 | `rslib/src/media/files.rs` | `normalize_filename` public: `rsl_media_status` looks a name up as `add_file` does |
 | `rslib/src/error/network.rs` | a network error keeps its causes (rustls's), so a refused certificate is told apart from an unreachable server |
-| `rslib/src/sync/http_client/{io_monitor,mod,full_sync}.rs`, `rslib/src/sync/collection/download.rs`, `upload.rs` | full uploads and downloads streamed between the socket and files (as released, rslib holds the whole collection in memory); the step progress before the integrity check and VACUUM |
+| `rslib/src/sync/http_client/{io_monitor,mod,full_sync}.rs`, `rslib/src/sync/collection/download.rs`, `upload.rs` | full uploads and downloads streamed between the socket and files (as released, rslib holds the whole collection in memory), the download through its temporary file's own handle (opening the path again could recreate the file after a cancel removed it); the step progress before the integrity check and VACUUM |
 
 `patches/ring-0.17.14.patch` (6 lines): the Vita added to the targets that get ring's ARM assembly
 (`linux32` format; it is ARM EABI and ELF). Not patches, but part of the build: SQLite built with
@@ -177,8 +177,12 @@ checked (rustls-webpki). No proxy from the environment; HTTP/1 only, as Anki's o
   compiled in and pinned by `Cargo.lock`. A new release updates them by updating the crate (and the
   lock). Without the `roots-builtin` feature, or with `RSL_TLS_NO_BUILTIN_ROOTS`, only the PEM file
   given as `extra_ca_pem` is trusted.
-- **A self-hosted server's CA**: `rsl_config.extra_ca_pem`, a PEM file added to the built-in roots
-  (or alone). It applies to every connection of that context (see the next section).
+- **A self-hosted server's CA**: `rsl_config.extra_ca_pem`, a PEM file, trusted for the one host
+  name in `rsl_config.extra_ca_host` (with the built-in roots, or alone): any other host, such as
+  one a server's redirect (`new_endpoint`) names, gets only the built-in roots, through the
+  bridge's own rustls verifier (`HostScopedVerifier`: rustls's WebPKI verifier with the one root set
+  or the other). An AnkiWeb host name is refused (`RSL_E_ARG`). Without `extra_ca_host` the extra
+  roots serve every host of the context: for tests only.
 - **http://**: refused (`RSL_E_ARG`) unless the bridge is built with `insecure-http`, which only the
   host tests may use; it does not compile for the Vita.
 - **The clock**: certificates are checked against the console's time. A wrong clock fails every
@@ -209,9 +213,9 @@ The bridge is Anki's engine and nothing more. The C layer (`src/core/`, docs/int
   would not follow); a cap on a media file's size (the bridge and rslib hold one file whole);
 - **the account**: storing the host key and the endpoint (`private/account.json`, atomically), a
   `new_endpoint` stored and used from then on, signing out on `RSL_E_AUTH`;
-- **the extra CA's rules** (AGENTS.md): the bridge trusts `extra_ca_pem` for every host of its
-  context, so the C layer passes it only for the one host name the user confirmed, never for
-  `sync.ankiweb.net`, and only after checking the file's SHA-256 against `account.json`'s pin;
+- **the extra CA's rules** (AGENTS.md): the bridge trusts `extra_ca_pem` only for
+  `extra_ca_host`, and never for AnkiWeb; the C layer gives the host name the user confirmed, and
+  passes the file only after checking its SHA-256 against `account.json`'s pin;
 - **the sync flow**, as AnkiDroid's: asking the user the full-sync direction when the result is
   `FULL_REQUIRED` (the bridge refuses a direction rslib would not offer), media after the
   collection, the inbox's notes again after a full download (the bridge never re-adds them);

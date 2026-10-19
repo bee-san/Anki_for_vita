@@ -24,6 +24,7 @@ Anki is cloned at its tag and its commit is checked; the toolchain is installed 
 | rustls-webpki (certificate chain and host name checks) | 0.103.15 | crates.io | `Cargo.lock`, `f3c3cf1d8b1e7d4927e2d154c3fcb02979afb9939629c62cd9048d4f07b60ac2` | ISC |
 | webpki-roots (Mozilla's root set, compiled in) | 1.0.2 | crates.io | `Cargo.lock`, `7e8983c3ab33d6fb807cfcdad2491c4ea8cbc8ed839181c7dfd9c67c83e261b2` | CDLA-Permissive-2.0 |
 | reqwest (HTTP client; `rustls-tls-webpki-roots`, `rustls-tls-manual-roots`) | 0.12.23 | crates.io | `Cargo.lock`, `d429f34c8092b2d42c7c93cec323bb4adeb7c67698f70839adec842ec10c7ceb` | MIT OR Apache-2.0 |
+| rustls-pemfile (the extra roots' PEM file, for the bridge's own verifier) | 2.2.0 | crates.io | `Cargo.lock` | Apache-2.0 OR ISC OR MIT |
 | hyper / hyper-util / hyper-rustls / tokio-rustls | 1.7.0 / 0.1.16 / 0.27.7 / 0.26.2 | crates.io | `Cargo.lock`: `eb3aa54a…`, `8d9b0527…`, `e3c93eb6…`, `8e727b36…` | MIT / MIT / Apache-2.0 OR ISC OR MIT / MIT OR Apache-2.0 |
 | tokio (current-thread runtime, without `signal` on the Vita) / mio | 1.47.1 / 1.0.4 | crates.io | `Cargo.lock`: `89e49afd…`, `78bed444…` | MIT / MIT |
 | SQLite (bundled C, built with `SQLITE_OS_OTHER` and the bridge's VFS for the Vita) | 3.49.2, inside libsqlite3-sys 0.34.0 (rusqlite 0.36.0) | crates.io | `Cargo.lock`: libsqlite3-sys `91632f3b4fb6bd1d72aa3d78f41ffecfcf2b1a6648d8c241dbe7dbfaf4875e15`, rusqlite `3de23c33…` | SQLite: public domain; the crates: MIT |

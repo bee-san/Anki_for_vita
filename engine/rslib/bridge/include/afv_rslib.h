@@ -15,7 +15,8 @@
  * TLS: https:// only (an http:// endpoint is refused unless the bridge was built with the
  * `insecure-http` feature, for host tests; a Vita build cannot have it), rustls with certificate
  * chain and host name verification against the roots compiled in (webpki-roots, Mozilla's set,
- * pinned by Cargo.lock) and/or a PEM file of extra roots (a self-hosted server's own CA).
+ * pinned by Cargo.lock) and/or a PEM file of extra roots (a self-hosted server's own CA), which
+ * rsl_config.extra_ca_host limits to that server's host name.
  *
  * Strings are UTF-8 and NUL-terminated. Note fields are joined by 0x1F (Anki's own storage form),
  * and so are a note type's field names. */
@@ -30,7 +31,8 @@ extern "C" {
 #endif
 
 /* 2: rsl_note.notetype_id and .created, note types (find, get, foreach, add from schema 11), notes
- * (foreach), media (status, sha1), rsl_collection_info, RSL_PROGRESS_STEP. */
+ * (foreach), media (status, sha1), rsl_collection_info, RSL_PROGRESS_STEP; since afv_rslib 0.2.1,
+ * rsl_config.extra_ca_host (a field appended: rsl_config.size tells the two apart). */
 #define RSL_ABI_VERSION 2
 
 /* Results: 0 or a negative code. rsl_last_error() has a message without secrets. */
@@ -69,6 +71,12 @@ typedef struct rsl_config {
     uint32_t sqlite_soft_heap_kib; /* SQLite's soft heap limit (it frees clean cached pages to stay
                                     under it: the downloaded file's integrity check); 0: none.
                                     The Vita: 4096 */
+    /* afv_rslib 0.2.1 (a caller built with the 0.2.0 header passes the smaller size: NULL here) */
+    const char *extra_ca_host;   /* the one host name extra_ca_pem is trusted for: any other host,
+                                    such as one a server's redirect names, gets only the built-in
+                                    roots (none with RSL_TLS_NO_BUILTIN_ROOTS). RSL_E_ARG for an
+                                    AnkiWeb name. NULL: extra_ca_pem for every host (tests); the
+                                    app always gives the host the user confirmed (AGENTS.md) */
 } rsl_config;
 
 typedef struct rsl_auth {

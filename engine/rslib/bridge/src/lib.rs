@@ -111,9 +111,9 @@ const GUID_MAX: usize = 64;
 const TICK: Duration = Duration::from_millis(100);
 
 #[cfg(not(feature = "insecure-http"))]
-const VERSION: &CStr = c"afv_rslib 0.2.0 (rslib 26.09.3 29bb700b)";
+const VERSION: &CStr = c"afv_rslib 0.2.1 (rslib 26.09.3 29bb700b)";
 #[cfg(feature = "insecure-http")]
-const VERSION: &CStr = c"afv_rslib 0.2.0 (rslib 26.09.3 29bb700b) +insecure-http";
+const VERSION: &CStr = c"afv_rslib 0.2.1 (rslib 26.09.3 29bb700b) +insecure-http";
 
 /// A marker that only an insecure-http build has: CI's Vita check looks for its text.
 #[cfg(feature = "insecure-http")]
@@ -129,6 +129,151 @@ pub struct RslConfig {
     io_timeout_secs: u32,
     sqlite_cache_kib: u32,
     sqlite_soft_heap_kib: u32,
+    // since 0.2.1: a caller built with the 0.2.0 header passes a smaller size, and has none
+    extra_ca_host: *const c_char,
+}
+
+/// sizeof(rsl_config) in afv_rslib 0.2.0, before extra_ca_host
+const CONFIG_SIZE_0_2_0: usize = std::mem::offset_of!(RslConfig, extra_ca_host);
+
+/// rsl_config's fields, read only as far as the caller's `size` says it has them.
+#[derive(Default)]
+struct Cfg<'a> {
+    flags: u32,
+    extra_ca_pem: Option<&'a str>,
+    io_timeout_secs: u32,
+    sqlite_cache_kib: u32,
+    sqlite_soft_heap_kib: u32,
+    extra_ca_host: Option<&'a str>,
+}
+
+unsafe fn read_config<'a>(p: *const RslConfig) -> R<Cfg<'a>> {
+    use std::ptr::addr_of;
+    if p.is_null() {
+        return Ok(Cfg::default());
+    }
+    let size = addr_of!((*p).size).read_unaligned() as usize;
+    if size < CONFIG_SIZE_0_2_0 {
+        return fail(RSL_E_ARG, "config: size");
+    }
+    let host = if size >= std::mem::size_of::<RslConfig>() {
+        opt_cstr(addr_of!((*p).extra_ca_host).read_unaligned(), "extra_ca_host")?
+    } else {
+        None
+    };
+    Ok(Cfg {
+        flags: addr_of!((*p).flags).read_unaligned(),
+        extra_ca_pem: opt_cstr(addr_of!((*p).extra_ca_pem).read_unaligned(), "extra_ca_pem")?,
+        io_timeout_secs: addr_of!((*p).io_timeout_secs).read_unaligned(),
+        sqlite_cache_kib: addr_of!((*p).sqlite_cache_kib).read_unaligned(),
+        sqlite_soft_heap_kib: addr_of!((*p).sqlite_soft_heap_kib).read_unaligned(),
+        extra_ca_host: host.filter(|h| !h.is_empty()),
+    })
+}
+
+/// rsl_config.extra_ca_host as a server name compares: lower case, no trailing dot, an IPv6
+/// address without its brackets. Never AnkiWeb (AGENTS.md: a self-hosted server's CA is used for
+/// that server's host name only, never for sync.ankiweb.net).
+fn extra_ca_host_name(host: &str) -> R<String> {
+    let mut h = host.trim_end_matches('.').to_ascii_lowercase();
+    if h.starts_with('[') && h.ends_with(']') {
+        h = h[1..h.len() - 1].to_string();
+    }
+    if h.is_empty() || h.len() > 253 || !h.bytes().all(|b| b.is_ascii_alphanumeric() || b"-.:".contains(&b)) {
+        return fail(RSL_E_ARG, "extra_ca_host: not a host name");
+    }
+    if h == "ankiweb.net" || h.ends_with(".ankiweb.net") {
+        return fail(RSL_E_ARG, "extra_ca_host: extra roots are never used for AnkiWeb");
+    }
+    Ok(h)
+}
+
+/// The certificate verifier of a context with rsl_config.extra_ca_host: the extra roots (with the
+/// built-in ones) for that one host name, and only the built-in roots for any other host, such
+/// as one a server's redirect (new_endpoint) names. Both are rustls's own WebPKI verifier: whole
+/// chain, host name, dates.
+#[derive(Debug)]
+struct HostScopedVerifier {
+    host: String,
+    for_host: Arc<rustls::client::WebPkiServerVerifier>,
+    others: Option<Arc<rustls::client::WebPkiServerVerifier>>,
+}
+
+impl rustls::client::danger::ServerCertVerifier for HostScopedVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        server_name: &rustls::pki_types::ServerName<'_>,
+        ocsp_response: &[u8],
+        now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        let name = server_name.to_str();
+        let v = if name.trim_end_matches('.').eq_ignore_ascii_case(&self.host) {
+            Some(&self.for_host)
+        } else {
+            self.others.as_ref()
+        };
+        match v {
+            Some(v) => v.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now),
+            // RSL_TLS_NO_BUILTIN_ROOTS: no root for any other host
+            None => Err(rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer)),
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.for_host.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.for_host.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.for_host.supported_verify_schemes()
+    }
+}
+
+/// The TLS configuration of a context with extra roots for one host (rustls with ring, TLS 1.2
+/// and 1.3, as reqwest's own).
+fn host_scoped_tls(builtin: bool, extra: Vec<rustls::pki_types::CertificateDer<'static>>, host: String) -> R<rustls::ClientConfig> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut base = rustls::RootCertStore::empty();
+    #[cfg(feature = "roots-builtin")]
+    if builtin {
+        base.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    }
+    #[cfg(not(feature = "roots-builtin"))]
+    let _ = builtin;
+    let mut with_extra = base.clone();
+    for c in extra {
+        with_extra
+            .add(c)
+            .or_else(|_| fail(RSL_E_ARG, "extra_ca_pem: a certificate is not a usable root"))?;
+    }
+    let verifier = |roots: rustls::RootCertStore| {
+        rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+            .build()
+            .or_else(|e| fail(RSL_E_TLS, format!("TLS verifier: {e}")))
+    };
+    let for_host = verifier(with_extra)?;
+    let others = if base.is_empty() { None } else { Some(verifier(base)?) };
+    Ok(rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .or_else(|e| fail(RSL_E_TLS, format!("TLS: {e}")))?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(HostScopedVerifier { host, for_host, others }))
+        .with_no_client_auth())
 }
 
 #[repr(C)]
@@ -557,21 +702,13 @@ fn sha1_of_file(path: &Path) -> R<[u8; 20]> {
 }
 
 impl RslCtx {
-    fn new(cfg: Option<&RslConfig>) -> R<RslCtx> {
-        let (flags, extra, timeout, cache_kib, soft_kib) = match cfg {
-            Some(c) => {
-                if (c.size as usize) < std::mem::size_of::<RslConfig>() {
-                    return fail(RSL_E_ARG, "config: size");
-                }
-                (
-                    c.flags,
-                    unsafe { opt_cstr(c.extra_ca_pem, "extra_ca_pem")? },
-                    c.io_timeout_secs,
-                    c.sqlite_cache_kib,
-                    c.sqlite_soft_heap_kib,
-                )
-            }
-            None => (0, None, 0, 0, 0),
+    fn new(cfg: Cfg<'_>) -> R<RslCtx> {
+        let (flags, extra, timeout, cache_kib, soft_kib) =
+            (cfg.flags, cfg.extra_ca_pem, cfg.io_timeout_secs, cfg.sqlite_cache_kib, cfg.sqlite_soft_heap_kib);
+        let extra_host = match cfg.extra_ca_host {
+            Some(_) if extra.is_none() => return fail(RSL_E_ARG, "extra_ca_host needs extra_ca_pem"),
+            Some(h) => Some(extra_ca_host_name(h)?),
+            None => None,
         };
         sqlite_preinit()?;
         if soft_kib > 0 {
@@ -596,7 +733,18 @@ impl RslCtx {
         if flags & RSL_TLS_NO_BUILTIN_ROOTS != 0 {
             b = b.tls_built_in_root_certs(false);
         }
-        if let Some(path) = extra {
+        if let (Some(host), Some(path)) = (extra_host, extra) {
+            // the extra roots for that one host only: rustls with the bridge's verifier
+            let pem = std::fs::read(path).or_else(|_| fail(RSL_E_IO, "extra_ca_pem: cannot read"))?;
+            let certs: Vec<_> = rustls_pemfile::certs(&mut &pem[..])
+                .collect::<Result<_, _>>()
+                .or_else(|_| fail(RSL_E_ARG, "extra_ca_pem: not a PEM certificate bundle"))?;
+            if certs.is_empty() {
+                return fail(RSL_E_ARG, "extra_ca_pem: no certificate");
+            }
+            let tls = host_scoped_tls(flags & RSL_TLS_NO_BUILTIN_ROOTS == 0, certs, host)?;
+            b = b.use_preconfigured_tls(tls);
+        } else if let Some(path) = extra {
             let pem = std::fs::read(path).or_else(|_| fail(RSL_E_IO, "extra_ca_pem: cannot read"))?;
             let certs = reqwest::Certificate::from_pem_bundle(&pem)
                 .or_else(|_| fail(RSL_E_ARG, "extra_ca_pem: not a PEM certificate bundle"))?;
@@ -1132,8 +1280,7 @@ pub extern "C" fn rsl_abi_version() -> c_int {
 
 #[no_mangle]
 pub unsafe extern "C" fn rsl_new(cfg: *const RslConfig, err: *mut c_char, err_len: usize) -> *mut RslHandle {
-    let cfg = if cfg.is_null() { None } else { Some(&*cfg) };
-    match RslCtx::new(cfg) {
+    match read_config(cfg).and_then(RslCtx::new) {
         Ok(c) => {
             copy_out_raw(err, err_len, "");
             Box::into_raw(Box::new(RslHandle {

@@ -7,6 +7,8 @@
  *     --endpoint URL      the sync server (https://localhost:PORT/ in the tests)
  *     --ca PEM            extra trusted roots (the test server's CA)
  *     --no-builtin-roots  trust only --ca
+ *     --ca-host HOST      trust --ca for that host name only (rsl_config.extra_ca_host)
+ *     --old-config        pass rsl_config's size as a caller built with afv_rslib 0.2.0's header
  *     --hkey-file F       where login stores the host key (default COL.hkey), mode 0600
  *     --cancel-after N    cancel at the Nth progress callback (the interrupted-sync tests)
  *     --cancel-kind K     count only callbacks of that kind (1 normal, 2 full, 3 media, 4 step)
@@ -30,6 +32,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,6 +51,8 @@
 static const char *g_col = "collection.anki2";
 static const char *g_endpoint = NULL;
 static const char *g_ca = NULL;
+static const char *g_ca_host = NULL;
+static int g_old_config = 0;
 static const char *g_hkey_file = NULL;
 static int g_no_builtin = 0;
 static int g_cancel_after = -1;
@@ -381,6 +386,8 @@ int run_driver(int argc, char **argv)
             g_endpoint = argv[++i];
         else if (!strcmp(o, "--ca") && i + 1 < argc)
             g_ca = argv[++i];
+        else if (!strcmp(o, "--ca-host") && i + 1 < argc)
+            g_ca_host = argv[++i];
         else if (!strcmp(o, "--hkey-file") && i + 1 < argc)
             g_hkey_file = argv[++i];
         else if (!strcmp(o, "--cancel-after") && i + 1 < argc)
@@ -389,6 +396,8 @@ int run_driver(int argc, char **argv)
             g_cancel_kind = atoi(argv[++i]);
         else if (!strcmp(o, "--no-builtin-roots"))
             g_no_builtin = 1;
+        else if (!strcmp(o, "--old-config"))
+            g_old_config = 1;
         else if (!strcmp(o, "--metrics"))
             g_metrics = 1;
         else if (!strcmp(o, "--soft-heap") && i + 1 < argc)
@@ -431,7 +440,9 @@ int run_driver(int argc, char **argv)
     struct mem_mark m0, m1, m2;
     mem_read(&m0);
     rsl_config cfg = {sizeof cfg, g_no_builtin ? RSL_TLS_NO_BUILTIN_ROOTS : 0, g_ca, 0, (uint32_t)g_cache_kib,
-                      (uint32_t)(g_soft_heap_mib * 1024)};
+                      (uint32_t)(g_soft_heap_mib * 1024), g_ca_host};
+    if (g_old_config)
+        cfg.size = (uint32_t)offsetof(rsl_config, extra_ca_host);
     char err[512];
     rsl_ctx *ctx = rsl_new(&cfg, err, sizeof err);
     if (!ctx) {

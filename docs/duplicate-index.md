@@ -19,12 +19,14 @@ read as a big-endian number, `BE32(d)` the first 4.
 ```
 
 The client writes it (atomically, as every interface file) and rewrites it only to ask for other
-fields. The app reads it as strict JSON (RFC 8259: no `NaN`, no BOM, UTF-8 that Python's strict
-decoder accepts, at most 64 KiB, at most 64 nested containers), and takes the file as a request only
-when all of this holds; otherwise it builds no index for that client:
+fields. The app reads it as strict JSON (RFC 8259: no `NaN`, no BOM) under the interface's rules for
+its JSON files: UTF-8 that Python's strict decoder accepts, at most 64 KiB, at most 64 nested
+containers, no key twice in any object (keys compared as their decoded text), and no NUL (U+0000)
+and no lone surrogate (an escape such as `\ud800`) in any string. It takes the file as a request
+only when all of this holds; otherwise, a `v` it does not know included, it builds no index for that
+client:
 
-- the top level is an object; keys it does not know are ignored; a key given twice counts by its last
-  value;
+- the top level is an object; keys it does not know are ignored;
 - `"v"` is the number `1`, written so (not `1.0`, not `true`);
 - `"key"`: a string of 1-128 bytes of UTF-8, the key field's name;
 - `"reading"` (optional): a string of 0-128 bytes, the reading field's name; `""` or `null` for none;
@@ -100,6 +102,16 @@ without copying the word (`feed`).
 
 A word (form, reading) is **in the collection** when its pair key is in the index, or its form key is
 (a note with that form and no reading).
+
+### The same normalisation in `duplicate_check`
+
+An inbox note's `duplicate_check` ([docs/interface.md](interface.md)) compares fields after this
+normalisation: the first listed field as an index key (normalised as a form), the second, when there
+is one, as its reading (normalised as a reading: furigana reduced to the reading, katakana folded to
+hiragana), and any others as keys. A field over 4,096 bytes is not compared, so the check finds no
+note, as such a field gives the index no key. The code is the index's own:
+`afv_index_normalize(s, n, reading)` in `src/index/afv_index.h`, `normalize(field, reading)` in
+`tools/afv_index.py`, reading 1 (True) for the second field only.
 
 ## The file: `ROOT/index/<client>.idx`
 
@@ -231,8 +243,9 @@ A publication (`afv_index_publish_begin`, or `afv_index_publish` from a source) 
 the way [docs/interface.md](interface.md) has a file that replaces one written, because the Vita's
 `sceIoRename` refuses an existing name:
 
-1. a leftover of an earlier publication is finished (`<client>.idx` and `<client>.idx.old`: the
-   `.old` goes) or undone (only the `.old`: it is renamed back);
+1. a leftover of an earlier publication is removed (a `<client>.idx.tmp`), finished
+   (`<client>.idx` and `<client>.idx.old`: the `.old` goes) or undone (only the `.old`: it is renamed
+   back);
 2. the new index is written to `<client>.idx.tmp`, flushed, closed, read back and checked whole
    (`afv_index_check`, as a lookup would read any part of it);
 3. `<client>.idx` is renamed to `<client>.idx.old`, the `.tmp` to `<client>.idx`, and the memory card

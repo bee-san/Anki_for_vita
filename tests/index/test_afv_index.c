@@ -476,11 +476,11 @@ static void test_requests(void)
         "{\"v\": 1, \"key\": \"Expression\", \"reading\": null}",
         "{\"v\": 1, \"key\": \"Expression\", \"reading\": \"\"}",
         "{\"v\": 1, \"key\": \"Expression\", \"notetypes\": []}",
-        "{\"v\": 1, \"key\": \"Expression\", \"x\": {\"a\": [1, 2.5e-3, true, false, null, \"\\ud800\"]}}",
+        "{\"v\": 1, \"key\": \"Expression\", \"x\": {\"a\": [1, 2.5e-3, true, false, null, \"\\ud83d\\ude00\"]}}",
         "{\"v\": 1, \"key\": \"\\u0045xpression\"}",
-        "{\"v\": 1, \"key\": 5, \"key\": \"Expression\"}",                       /* the last one counts */
         "{\"v\": 1, \"key\": \"\\ud83d\\ude00\", \"notetypes\": [\"日本語\", \"Kiku\"]}",
-        "{\"k\\u0000ey\": 3, \"v\": 1, \"key\": \"x\"}",                          /* another key's name */
+        "{\"v\": 1, \"key\": \"x\", \"a\": {\"key\": 1}, \"b\": [{\"key\": 2}, {\"key\": 3}]}", /* other objects' */
+        "{\"v\": 1, \"key\": \"x\", \"Key\": \"y\", \"k\\u00e9y\": 1, \"k\xC3\xA8y\": 2}",          /* other keys */
     };
     static const char *const invalid[] = {
         "", "[]", "{}", "1", "{\"v\": 1}", "{\"key\": \"x\"}", "{\"v\": 2, \"key\": \"x\"}",
@@ -496,6 +496,15 @@ static void test_requests(void)
         "\xEF\xBB\xBF{\"v\": 1, \"key\": \"x\"}", "{\"v\": 1, \"key\": \"\xC3\x28\"}", "{\"v\": 1, \"key\": \"\xED\xA0\x80\"}",
         "{\"v\": 1, \"key\": \"x\", \"y\": \"a\nb\"}", "{\"v\": 1, \"key\": \"x\", \"y\": \"\\x\"}",
         "{\"v\": 1, \"key\": \"x\", \"y\": [1, 2}", "{'v': 1, 'key': 'x'}",
+        /* the interface's rules for any of its JSON files: no key twice in any object (as decoded text),
+         * no NUL and no lone surrogate in any string */
+        "{\"v\": 1, \"key\": 5, \"key\": \"Expression\"}", "{\"v\": 1, \"key\": \"x\", \"\\u006bey\": \"x\"}",
+        "{\"v\": 1, \"key\": \"x\", \"a\": {\"y\": 1, \"z\": [{}], \"y\": 2}}",
+        "{\"v\": 1, \"key\": \"x\", \"a\": [{\"\\u00e9\": 1, \"\xC3\xA9\": 2}]}",
+        "{\"v\": 1, \"key\": \"x\", \"a\": {\"\\ud83d\\ude00\": 1, \"\xF0\x9F\x98\x80\": 2}}",
+        "{\"k\\u0000ey\": 3, \"v\": 1, \"key\": \"x\"}", "{\"v\": 1, \"key\": \"x\", \"a\": \"\\u0000\"}",
+        "{\"v\": 1, \"key\": \"x\", \"a\": [[\"\\ud800\"]]}", "{\"v\": 1, \"key\": \"x\", \"a\": {\"b\": \"\\udc00\"}}",
+        "{\"v\": 1, \"key\": \"x\", \"a\": \"\\ud83d\\u0041\"}", "{\"\\udfff\": 1, \"v\": 1, \"key\": \"x\"}",
     };
     AfvIndexRequest a, b;
     for (size_t i = 0; i < sizeof(valid) / sizeof(valid[0]); i++)
@@ -505,7 +514,7 @@ static void test_requests(void)
     REQUIRE(parse(valid[0], &a) == 0);
     CHECK(!strcmp(a.key, "Expression") && !strcmp(a.reading, "ExpressionReading") && a.n_notetypes == 1 &&
           !strcmp(a.notetypes[0], "Lapis"));
-    REQUIRE(parse(valid[8], &a) == 0);
+    REQUIRE(parse(valid[7], &a) == 0);
     CHECK(!strcmp(a.key, "\xF0\x9F\x98\x80") && a.n_notetypes == 2 && !strcmp(a.notetypes[0], "日本語"));
     /* the limits: 16 note types, 128-byte names, 64 nested containers, 64 KiB */
     {

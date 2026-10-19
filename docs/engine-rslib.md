@@ -9,11 +9,11 @@ interface ([docs/interface.md](interface.md)); this page is the bridge's.
   (`csrc/sqlite_vfs.c`).
 - `engine/rslib/patches/`: the patches to Anki and to ring. `engine/rslib/Cargo.lock`: Anki's lock
   plus the bridge.
-- `engine/rslib/build.sh`: every build and test from a fresh checkout (`setup host host-vfs unit
-  vita vita-link check-vita test ram licences`). `engine/rslib/ci/`: the pinned toolchain, the
+- `engine/rslib/build.sh`: every build and test from a fresh checkout (`setup host host-vfs
+  host-asan unit vita vita-link check-vita test ram licences`). `engine/rslib/ci/`: the pinned toolchain, the
   prefetch for CI images, the Vita checks.
-- CI: `ci/jobs/rslib-host.sh` (both host builds, the bridge's unit tests, and the suite against
-  tests/infra's local server)
+- CI: `ci/jobs/rslib-host.sh` (three host builds, one with the C code under ASan and UBSan, the
+  bridge's unit tests, and the suite with each build against tests/infra's local server)
   and `ci/jobs/rslib-vita.sh` (the Vita library and test SELF, built twice, and its checks). Both
   run with no network: their images hold the toolchain and every download.
 
@@ -26,11 +26,13 @@ Every call blocks its thread until it is done. One `rsl_ctx` serves one thread a
 made on a busy context (from inside a callback, or from a second thread) returns `RSL_E_STATE` and
 does nothing. Strings are UTF-8; a note's fields and a note type's field names are joined by 0x1F,
 as Anki stores them. Results are `RSL_OK` (0) or a negative `RSL_E_*` code, with a message from
-`rsl_last_error` that never holds the password, the host key or a file name.
+`rsl_last_error` that never holds the password, the host key or a file name. No panic crosses the
+ABI: the Vita profiles build with `panic = "abort"`, and on the host every entry point is an
+`extern "C"` function, at whose boundary Rust aborts an unwinding panic (since Rust 1.81).
 
 | Call | What |
 | --- | --- |
-| `rsl_new(config)`, `rsl_free` | the runtime and the TLS client: extra roots (PEM) and the one host name they are for, built-in roots on or off, I/O timeout, SQLite page cache and soft heap limit |
+| `rsl_new(config)`, `rsl_free` | the runtime and the TLS client: extra roots (a PEM file, or since 0.2.2 its bytes) and the one host name they are for, built-in roots on or off, I/O timeout, SQLite page cache and soft heap limit |
 | `rsl_open(col, media_dir, media_db)`, `rsl_close` | a collection (made when missing) and its media |
 | `rsl_login(endpoint, user, password)` → hkey | `/sync/hostKey`; the password is not kept |
 | `rsl_sync(auth, flags)` → `NO_CHANGES`, `NORMAL_DONE`, `FULL_REQUIRED` with `upload_ok`/`download_ok`; `new_endpoint`, `server_message` | a normal sync, then media with `RSL_SYNC_MEDIA` |
@@ -64,7 +66,7 @@ handshake; an expired or not-yet-valid certificate usually means a wrong clock),
 
 ## Patches, and carrying them on an Anki update
 
-`patches/anki-26.09.3.patch`: 205 added and 17 removed lines in 11 files of Anki's tree.
+`patches/anki-26.09.3.patch`: 217 added and 18 removed lines in 12 files of Anki's tree.
 
 | File | Why |
 | --- | --- |
@@ -74,7 +76,8 @@ handshake; an expired or not-yet-valid certificate usually means a wrong clock),
 | `rslib/src/lib.rs` | `pub mod progress`: the bridge polls progress and cancels |
 | `rslib/src/media/files.rs` | `normalize_filename` public: `rsl_media_status` looks a name up as `add_file` does |
 | `rslib/src/error/network.rs` | a network error keeps its causes (rustls's), so a refused certificate is told apart from an unreachable server |
-| `rslib/src/sync/http_client/{io_monitor,mod,full_sync}.rs`, `rslib/src/sync/collection/download.rs`, `upload.rs` | full uploads and downloads streamed between the socket and files (as released, rslib holds the whole collection in memory), the download through its temporary file's own handle (opening the path again could recreate the file after a cancel removed it); the step progress before the integrity check and VACUUM |
+| `rslib/src/sync/http_client/{io_monitor,mod,full_sync}.rs`, `rslib/src/sync/collection/download.rs`, `upload.rs` | full uploads and downloads streamed between the socket and files (as released, rslib holds the whole collection in memory), the download through its temporary file's own handle (opening the path again could recreate the file after a cancel removed it) and no longer than the `anki-original-size` the server declared (Anki's server sets it to the body's size); the step progress before the integrity check and VACUUM |
+| `rslib/src/sync/request/header_and_stream.rs` | the client's zstd decoder accepts a window of at most 8 MiB (2^23: every level up to 19; Anki's server compresses at the default level, a 2 MiB window), not zstd's own limit of 128 MiB, which a hostile server could use to break the memory budget |
 
 `patches/ring-0.17.14.patch` (6 lines): the Vita added to the targets that get ring's ARM assembly
 (`linux32` format; it is ARM EABI and ELF). Not patches, but part of the build: SQLite built with
@@ -105,20 +108,21 @@ workspace entries, the tokio `signal` lines and the two `pub` changes.
 
 Peak heap of a sync call on the host, every malloc'd byte counted (Rust, SQLite, zstd, rustls and
 ring: `heapcount.so`), with the Vita's SQLite settings (`sqlite_cache_kib` 2048,
-`sqlite_soft_heap_kib` 4096). "Work" is the peak minus the 1.7 MiB an open collection holds.
-Measured on the host, 2026-10-19 (`tests/ram.sh`, the Vita-VFS host build), with collections made by
-the pinned anki package (Basic notes shaped like mined ones, a third of the cards with four
-reviews; the 10k one with 20 MB of media in 340 files). MiB:
+`sqlite_soft_heap_kib` 4096). "Work" is the peak minus the 1.6 MiB an open collection holds.
+Measured on the host, 2026-10-19 (`tests/ram.sh`, the Vita-VFS host build of the bridge at
+6dd73dd, in CI's container), with collections made by the pinned anki package (Basic notes shaped
+like mined ones, a third of the cards with four reviews; the 10k one with 20 MB of media in 340
+files). MiB:
 
 | Call | 1,000 notes | 10,000 notes | 50,000 notes (a 34 MB file) |
 | --- | ---: | ---: | ---: |
-| full download | 5.23 (work 3.57) | 7.06 (5.40) | 7.06 (5.40) |
-| normal sync (20 notes, 20 reviews from the desktop) | 5.80 (4.10) | 6.82 (5.12) | 7.56 (5.86) |
-| full upload | 5.38 (3.68) | 5.59 (3.89) | 5.59 (3.89) |
-| `rsl_notes_foreach`, every note | 2.17 (0.47) | 3.73 (2.03) | 3.73 (2.03) |
-| media sync, 340 files / 20 MB down | | 6.05 (4.35) | |
+| full download | 5.13 (work 3.57) | 6.88 (5.32) | 6.88 (5.32) |
+| normal sync (20 notes, 20 reviews from the desktop) | 5.67 (4.07) | 6.72 (5.12) | 7.43 (5.82) |
+| full upload | 5.29 (3.68) | 5.49 (3.89) | 5.49 (3.89) |
+| `rsl_notes_foreach`, every note | 2.07 (0.47) | 3.63 (2.03) | 3.63 (2.03) |
+| media sync, 340 files / 20 MB down | | 5.95 (4.35) | |
 
-The process's whole peak RSS, code included, was 11.2-24.1 MiB. What grows from 1,000 to 10,000
+The process's whole peak RSS, code included, was 11.6-23.8 MiB. What grows from 1,000 to 10,000
 notes is SQLite's page cache filling to its 2 MiB cap; from 10,000 to 50,000 the peaks are flat
 (the normal sync's +0.7 MiB is the same cache). As released, without the streaming patch and these
 two settings, a 50,000-note full upload peaked at 72.3 MiB and a full download at 38.5 MiB
@@ -129,7 +133,7 @@ The buffers, by name:
   gets the same size (its pages are written to a file in the collection's directory,
   `SQLITE_TEMP_STORE=1`);
 - a full transfer: tokio's 8 KiB copy buffer, a 64 KiB file reader, zstd's window (2 MiB at the
-  default level);
+  default level; the decoder refuses a frame that asks for more than 8 MiB);
 - a normal sync: rslib's chunks of 250 objects; the deck, config and note type lists are sent
   whole;
 - media: rslib's batches of at most 25 files or 2.5 MB; one file is held whole in its zip, up to
@@ -138,9 +142,9 @@ The buffers, by name:
   time; `rsl_notes_foreach` holds one note's fields.
 
 **On the Vita** [estimate]: everything comes from newlib's malloc, so the engine needs a newlib heap
-of at least the measured peak (7.6 MiB at 50,000 notes) plus the allocator's overhead and
+of at least the measured peak (7.4 MiB at 50,000 notes) plus the allocator's overhead and
 fragmentation; 16 MiB is a reasonable start, out of the game budget's 256 MiB. Pointer sizes and the
-allocator differ from the host's; to measure on a console. The test SELF's code segment is 4.06 MB
+allocator differ from the host's; to measure on a console. The test SELF's code segment is 4.07 MB
 (text, below), which the process loads and keeps.
 
 ## The Vita build
@@ -148,20 +152,24 @@ allocator differ from the host's; to measure on a console. The test SELF's code 
 `armv7-sony-vita-newlibeabihf` (a Tier-3 target: Rust nightly-2026-10-11 with `-Z build-std`), profile
 `vita-z` (`opt-level = "z"`, fat LTO, one codegen unit, `panic = "abort"`), every build path remapped
 (`--remap-path-prefix`, `-ffile-prefix-map`). Linked with the C test driver into a normal
-application's SELF, in CI's image (VitaSDK 2026.08 by digest), measured:
+application's SELF, in CI's image (VitaSDK 2026.08 by digest), measured at 6dd73dd:
 
 | | bytes |
 | --- | ---: |
-| `libafv_rslib.a` | 14,696,816 |
-| test driver ELF: text (code, rodata, exidx) / data / bss | 4,063,500 / 11,020 / 296,388 |
-| `.text` / `.rodata` | 2,683,200 / 1,306,976 |
-| SELF (`vita-make-fself -c`) | 2,876,616 |
+| `libafv_rslib.a` | 14,721,612 |
+| test driver ELF: text (code, rodata, exidx) / data / bss | 4,069,012 / 11,020 / 296,404 |
+| `.text` / `.rodata` | 2,687,040 / 1,308,384 |
+| SELF (`vita-make-fself -c`) | 2,880,781 |
 
 The checks (`ci/check_vita.py`, in the CI job): the only network libraries the ELF imports are
 SceNet and SceNetCtl (all imports: SceIofilemgr, SceLibKernel, SceLibRng, SceNet, SceNetCtl,
 SceProcessmgr, SceRtcUser, SceSysmem, SceSysmodule, SceThreadmgr, SceThreadmgrCoredumpTime); no
 `insecure-http` code or text (that feature is a compile error for the Vita); no build path; and two
 clean builds in two directories give byte-identical library, ELF and SELF.
+
+**The C code written here** (the VFS, the test driver, heapcount) is C99, built with `-Wall -Wextra
+-Werror`; on the host the VFS and the driver also run the whole suite under ASan and UBSan
+(`build.sh host-asan`, in the rslib-host job; SQLite, zstd and ring keep their own builds).
 
 **SQLite on the Vita** (`csrc/sqlite_vfs.c`): `SQLITE_OS_OTHER` with a VFS over newlib's file calls
 (sceIo below), randomness from `sceKernelGetRandomNumber`, time from `gettimeofday`, and pthread
@@ -178,8 +186,9 @@ checked (rustls-webpki). No proxy from the environment; HTTP/1 only, as Anki's o
   compiled in and pinned by `Cargo.lock`. A new release updates them by updating the crate (and the
   lock). Without the `roots-builtin` feature, or with `RSL_TLS_NO_BUILTIN_ROOTS`, only the PEM file
   given as `extra_ca_pem` is trusted.
-- **A self-hosted server's CA** (`rsl_config.extra_ca_pem`, a PEM file, with
-  `rsl_config.extra_ca_host`). AGENTS.md's rules for it are enforced in two places:
+- **A self-hosted server's CA** (`rsl_config.extra_ca_pem`, a PEM file, or since 0.2.2
+  `extra_ca_pem_data`/`_len`, its bytes, at most 1 MiB; with `rsl_config.extra_ca_host`).
+  AGENTS.md's rules for it are enforced in two places:
   - **The bridge, on every TLS connection**, in its own rustls verifier (`HostScopedVerifier`:
     rustls's WebPKI verifier with the extra roots added, or the built-in roots alone), whatever its
     caller does:
@@ -197,10 +206,20 @@ checked (rustls-webpki). No proxy from the environment; HTTP/1 only, as Anki's o
       matching (`cargo test --lib`).
   - **The C layer, across syncs and files**: it stores `new_endpoint` and does not move the pin to
     the new host (the user confirms a CA for the new host again); it gives the host name the user
-    confirmed as `extra_ca_host`; and it passes `extra_ca_pem` only after checking the file's
-    SHA-256 against `account.json`'s pin.
+    confirmed as `extra_ca_host`; and it reads the file once, checks those bytes' SHA-256 against
+    `account.json`'s pin, and passes the same bytes as `extra_ca_pem_data` (a path would be read
+    again by `rsl_new`, after the check: another app could swap the file in between).
 - **http://**: refused (`RSL_E_ARG`) unless the bridge is built with `insecure-http`, which only the
-  host tests may use; it does not compile for the Vita.
+  host tests may use; it does not compile for the Vita. The TLS client itself is https-only, so a
+  server's 308 to an `http://` address is not followed either (tested: the sync fails, and no new
+  endpoint is reported).
+- **A server's redirect**: rslib follows a 308 at `/sync/meta` and the bridge reports the new
+  address in `rsl_sync_out.new_endpoint` for the caller to store, whole or not at all (one that does
+  not fit the 256-byte field is not reported: the old address keeps redirecting).
+- **Secrets**: the password reaches rslib's login request only; rslib copies it into that request
+  (a `String` and the JSON body) and frees both after the request, without zeroing them [code read:
+  `rslib/src/sync/login.rs`]: the bridge cannot wipe those copies. The bridge keeps no copy, and
+  scrubs the password, the user name and the host key from every message it returns.
 - **The clock**: certificates are checked against the console's time. A wrong clock fails every
   certificate (`RSL_E_TLS`, its message saying the certificate is expired or not yet valid), and rslib refuses
   a sync whose clock is more than 300 s off the server's (`RSL_E_CLOCK`).
@@ -229,10 +248,11 @@ The bridge is Anki's engine and nothing more. The C layer (`src/core/`, docs/int
   would not follow); a cap on a media file's size (the bridge and rslib hold one file whole);
 - **the account**: storing the host key and the endpoint (`private/account.json`, atomically), a
   `new_endpoint` stored and used from then on, signing out on `RSL_E_AUTH`;
-- **the extra CA's rules across syncs** (AGENTS.md; "TLS" above): the bridge trusts `extra_ca_pem`
+- **the extra CA's rules across syncs** (AGENTS.md; "TLS" above): the bridge trusts the extra roots
   only for `extra_ca_host`, never for AnkiWeb and never for a redirect's other host; the C layer
-  gives the host name the user confirmed, passes the file only after checking its SHA-256 against
-  `account.json`'s pin, and does not carry the pin over to a `new_endpoint` on another host;
+  gives the host name the user confirmed, passes the bytes whose SHA-256 it checked against
+  `account.json`'s pin (`extra_ca_pem_data`), and does not carry the pin over to a `new_endpoint`
+  on another host;
 - **the sync flow**, as AnkiDroid's: asking the user the full-sync direction when the result is
   `FULL_REQUIRED` (the bridge refuses a direction rslib would not offer), media after the
   collection, the inbox's notes again after a full download (the bridge never re-adds them);

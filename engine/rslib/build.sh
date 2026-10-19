@@ -20,6 +20,8 @@
 #   host-vfs   the same with the Vita's SQLite VFS (SQLITE_OS_OTHER, bridge/csrc/sqlite_vfs.c),
 #              in WORK/host-vfs
 #   unit       the bridge's own Rust unit tests (cargo test --lib: the extra roots' host scope)
+#   host-asan  the host-vfs build with the C code written here (the VFS, the driver) under ASan and
+#              UBSan (AGENTS.md), in WORK/host-asan; test runs the suite with it when SUITES says
 #   vita       the staticlib for armv7-sony-vita-newlibeabihf with each profile of PROFILES
 #              (default "vita-z vita-s": opt-level z / s, lto fat, codegen-units 1, panic abort),
 #              every build path remapped (--remap-path-prefix, -ffile-prefix-map) to /afv/...
@@ -50,6 +52,7 @@ JOBS=${JOBS:-5}
 VITASDK=${VITASDK:-/usr/local/vitasdk}
 PROFILES=${PROFILES:-"vita-z vita-s"}
 SUITES=${SUITES:-"host host-vfs"}
+SANITIZE=address,undefined
 ANKI_TAG=26.09.3
 ANKI_COMMIT=29bb700b951e3f0c0cb69b77c0180fc1fe33e6ba
 ANKI_GIT=${ANKI_GIT:-https://github.com/ankitects/anki.git}
@@ -131,11 +134,14 @@ step_setup() {
     rustc +"$HOST_TOOLCHAIN" -V && rustc +"$VITA_TOOLCHAIN" -V && "$PROTOC_BINARY" --version
 }
 
-host_driver() { # host_driver TARGET_DIR OUT_DIR
+host_driver() { # host_driver TARGET_DIR OUT_DIR [CFLAGS...]
     mkdir -p "$2"
-    cc -O2 -Wall -Wextra -Werror -std=gnu99 -I"$HERE/bridge/include" -o "$2/rsl_driver" "$HERE/driver/rsl_driver.c" \
-        "$1/release/libafv_rslib.a" -lpthread -ldl -lm
-    cc -O2 -Wall -shared -fPIC -o "$2/heapcount.so" "$HERE/driver/heapcount.c"
+    local t=$1 o=$2
+    shift 2
+    cc -O2 -Wall -Wextra -Werror -std=c99 "$@" -I"$HERE/bridge/include" -o "$o/rsl_driver" "$HERE/driver/rsl_driver.c" \
+        "$t/release/libafv_rslib.a" -lpthread -ldl -lm
+    set -- "$t" "$o"
+    cc -O2 -Wall -Wextra -Werror -std=c99 -shared -fPIC -o "$2/heapcount.so" "$HERE/driver/heapcount.c"
     cp "$1/release/libafv_rslib.a" "$HERE/bridge/include/afv_rslib.h" "$2/"
 }
 
@@ -143,6 +149,14 @@ step_host() {
     (cd "$ANKI" && CARGO_TARGET_DIR=$WORK/target-host cargo +"$HOST_TOOLCHAIN" build --locked -p afv_rslib --release \
         --features heap-stats -j"$JOBS" < /dev/null)
     host_driver "$WORK/target-host" "$WORK/host"
+}
+
+step_host_asan() {
+    (cd "$ANKI" && CARGO_TARGET_DIR=$WORK/target-host-asan LIBSQLITE3_FLAGS=$SQLITE_VITA_FLAGS AFV_SANITIZE=$SANITIZE \
+        cargo +"$HOST_TOOLCHAIN" build --locked -p afv_rslib --release --features heap-stats,vfs -j"$JOBS" < /dev/null)
+    host_driver "$WORK/target-host-asan" "$WORK/host-asan" -fsanitize=$SANITIZE -fno-omit-frame-pointer \
+        -fno-sanitize-recover=all -g
+    rm -f "$WORK/host-asan/heapcount.so"   # an LD_PRELOAD before ASan's runtime is refused: not used there
 }
 
 step_unit() {
@@ -189,9 +203,9 @@ step_vita_link() {
         local out=$WORK/vita/$p lib=$WORK/target-vita/$VITA_TARGET/$p/libafv_rslib.a
         mkdir -p "$out"
         cp "$lib" "$out/libafv_rslib.a"
-        (cd "$HERE" && arm-vita-eabi-gcc -Os -Wall -Wextra -Werror -std=gnu99 -ffunction-sections -fdata-sections \
+        (cd "$HERE" && arm-vita-eabi-gcc -Os -Wall -Wextra -Werror -std=c99 -ffunction-sections -fdata-sections \
             -DRSL_DRIVER_NO_MAIN -Ibridge/include -c driver/rsl_driver.c -o "$out/rsl_driver.o" &&
-            arm-vita-eabi-gcc -Os -Wall -Wextra -Werror -std=gnu99 -c driver/vita_main.c -o "$out/vita_main.o")
+            arm-vita-eabi-gcc -Os -Wall -Wextra -Werror -std=c99 -c driver/vita_main.c -o "$out/vita_main.o")
         arm-vita-eabi-gcc -Wl,-q -Wl,--gc-sections \
             -o "$out/rsl_driver.elf" "$out/vita_main.o" "$out/rsl_driver.o" "$out/libafv_rslib.a" -lpthread -lm
         vita-elf-create "$out/rsl_driver.elf" "$out/rsl_driver.velf" > "$out/velf.log"
@@ -257,13 +271,14 @@ step_licences() {
         python3 "$HERE/ci/crate_licences.py" "$HERE/Cargo.lock" > "$HERE/licences-vita.tsv"
 }
 
-[ $# -gt 0 ] || { sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ $# -gt 0 ] || { sed -n '2,47p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 for s in "$@"; do
     case $s in
         setup) step_setup ;;
         host) step_host ;;
         host-vfs) step_host_vfs ;;
         unit) step_unit ;;
+        host-asan) step_host_asan ;;
         vita) step_vita ;;
         vita-link) step_vita_link ;;
         check-vita) step_check_vita ;;

@@ -7,8 +7,9 @@
 #   - DEST/ring-0.17.14.crate: ring 0.17.14, its SHA-256 the one Anki's Cargo.lock has;
 #   - DEST/cargo: a CARGO_HOME with every crate engine/rslib/Cargo.lock names (`cargo fetch
 #     --locked`, each download checked against the lock's SHA-256; the one git crate at its locked
-#     commit), for every target. Rust's own library sources for -Z build-std come vendored with the
-#     nightly's rust-src (library/vendor), so the Vita build needs nothing more.
+#     commit), for every target; and the crates Rust's standard library depends on, as the
+#     nightly's rust-src locks them (library/Cargo.lock), which -Z build-std fetches from crates.io
+#     for the Vita build.
 # engine/rslib/build.sh takes them with AFV_PREFETCH=DEST (and then runs cargo offline). Inputs:
 # this directory's ../Cargo.lock, ../patches/ and ../bridge/Cargo.toml (the Dockerfiles COPY just
 # those, so the image changes only when they do), and the toolchain at AFV_TOOLCHAIN
@@ -41,6 +42,8 @@ cp "$HERE/bridge/Cargo.toml" "$ws/anki/afv_bridge/Cargo.toml"
 tar -xzf "$DEST/ring-0.17.14.crate" -C "$ws/anki/afv_vendor"
 patch -s -d "$ws/anki/afv_vendor/ring-0.17.14" -p1 < "$HERE/patches/ring-0.17.14.patch"
 (cd "$ws/anki" && cargo +1.97.1 fetch --locked < /dev/null)
+sysroot=$(rustc +nightly-2026-10-11 --print sysroot)
+cargo +nightly-2026-10-11 fetch --locked --manifest-path "$sysroot/lib/rustlib/src/rust/library/Cargo.toml" < /dev/null
 # the registry's crate files and index cache, and the git crate, for any user (CI jobs run as the
 # calling user): cargo takes its lock files there and unpacks crates beside them
 chmod -R a+rwX "$DEST"

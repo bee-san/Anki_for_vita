@@ -34,7 +34,9 @@ rslib, which Ankitects publish under the AGPL-3.0-or-later. Issue #1 chose it (d
 2026-10-19). An app that links it is a combined work under the AGPL, so the whole app is
 AGPL-3.0-or-later. Using Anki's own engine keeps every protocol and merge rule Anki's; the app
 does not reimplement them. `engine/rslib/` (the bridge, and Anki's source with its patches; see
-[docs/engine-rslib.md](docs/engine-rslib.md)) is under the same licence.
+[docs/engine-rslib.md](docs/engine-rslib.md)) is under the same licence. So is the C layer that the app's
+screens call (`src/core/`, see [docs/engine.md](docs/engine.md)): it keeps the account, runs a sync and takes
+the file interface's inbox ([docs/interface.md](docs/interface.md)) over the bridge.
 
 What that means for a release:
 - Whoever receives the app also receives the right to its complete source: this repository at the

@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "errors.h"
@@ -145,6 +146,23 @@ static int p_list(void *ud, const char *dir, int (*fn)(void *ctx, const char *na
     return rc < 0 ? rc : 0;
 }
 
+static int p_seek(void *ud, void *fh, uint64_t off)
+{
+    PosixFile *f = (PosixFile *)fh;
+    (void)ud;
+    return lseek(f->fd - 1, (off_t)off, SEEK_SET) == (off_t)off ? 0 : AFV_E_SYNC_LOCAL;
+}
+
+static void p_sleep_ms(void *ud, unsigned ms)
+{
+    struct timespec t;
+    (void)ud;
+    t.tv_sec = ms / 1000;
+    t.tv_nsec = (long)(ms % 1000) * 1000000L;
+    while (nanosleep(&t, &t) && errno == EINTR)
+        ;
+}
+
 static int p_mkdir(void *ud, const char *dir)
 {
     (void)ud;
@@ -164,4 +182,6 @@ void afv_fs_posix(AfvFs *fs)
     fs->sync = p_sync;
     fs->list = p_list;
     fs->mkdir = p_mkdir;
+    fs->seek = p_seek;
+    fs->sleep_ms = p_sleep_ms;
 }

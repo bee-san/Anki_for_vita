@@ -70,48 +70,12 @@ int afv_utf8_valid(const char *s, size_t n)
     return 1;
 }
 
-/* A code point that an NFC string never has on its own after a base it could compose with: the
- * combining marks of the decomposed forms a desktop (macOS's file names, NFD) writes for accented
- * Latin, kana with (han)dakuten and Hangul. A conservative check of NFC: a name with one is refused
- * (rslib normalize_nfc_filename would change it). */
-static int decomposed_mark(unsigned long c)
-{
-    return (c >= 0x0300 && c <= 0x036F) ||  /* combining diacritical marks */
-           (c >= 0x1AB0 && c <= 0x1AFF) || (c >= 0x1DC0 && c <= 0x1DFF) || (c >= 0x20D0 && c <= 0x20FF) ||
-           (c >= 0xFE20 && c <= 0xFE2F) ||  /* combining half marks */
-           c == 0x3099 || c == 0x309A ||    /* combining kana (han)dakuten */
-           (c >= 0x1100 && c <= 0x11FF) || (c >= 0xA960 && c <= 0xA97F) || (c >= 0xD7B0 && c <= 0xD7FF); /* jamo */
-}
-
-/* Capitals that rslib's lower-casing retry would change (ASCII, Latin-1, Greek, Cyrillic and
- * full-width Latin: the scripts a name is written in; others are not checked). */
-static int capital(unsigned long c)
-{
-    return (c >= 'A' && c <= 'Z') || (c >= 0xC0 && c <= 0xDE && c != 0xD7) || (c >= 0x391 && c <= 0x3A9) ||
-           (c >= 0x400 && c <= 0x42F) || (c >= 0xFF21 && c <= 0xFF3A);
-}
-
-/* Code points that are no character: noncharacters, the private planes' last two, and the planes
- * Unicode leaves unassigned (4-13). A conservative stand-in for rslib's unassigned check. */
-static int unassigned(unsigned long c)
-{
-    return (c >= 0xFDD0 && c <= 0xFDEF) || (c & 0xFFFE) == 0xFFFE || (c >= 0x40000 && c <= 0xDFFFF);
-}
-
 static int ascii_lower_eq(const char *s, size_t n, const char *w)
 {
-    size_t k = strlen(w);
-    if (n != k)
-        return 0;
-    for (size_t i = 0; i < n; i++) {
-        char c = s[i] >= 'A' && s[i] <= 'Z' ? (char)(s[i] + 32) : s[i];
-        if (c != w[i])
-            return 0;
-    }
-    return 1;
+    return strlen(w) == n && !memcmp(s, w, n);
 }
 
-/* A Windows device name, alone or before a dot (rslib appends "_" to it). */
+/* A Windows device name, alone or before a dot (rslib appends "_" to it). The name is lower case. */
 static int device_name(const char *s, size_t n)
 {
     static const char *const names[] = {"con", "prn", "aux", "nul"};
@@ -120,47 +84,26 @@ static int device_name(const char *s, size_t n)
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
         if (ascii_lower_eq(s, stem, names[i]))
             return 1;
-    if (stem == 4 && (ascii_lower_eq(s, 3, "com") || ascii_lower_eq(s, 3, "lpt")) && s[3] >= '1' && s[3] <= '9')
-        return 1;
-    return 0;
+    return stem == 4 && (!memcmp(s, "com", 3) || !memcmp(s, "lpt", 3)) && s[3] >= '1' && s[3] <= '9';
 }
 
 const char *afv_name_media_why(const char *s, size_t n)
 {
-    const unsigned char *p = (const unsigned char *)s;
-    size_t left = n;
     if (!n)
         return "a media file name is empty";
     if (n > AFV_MEDIA_NAME_MAX)
-        return "a media file name is over 120 bytes";
-    if ((n == 1 && s[0] == '.') || (n == 2 && s[0] == '.' && s[1] == '.'))
-        return "a media file name is . or ..";
-    while (left) {
-        unsigned long cp;
-        size_t k = next_cp(p, left, &cp);
-        if (!k)
-            return "a media file name is not valid UTF-8";
-        if (cp < 0x20 || cp == 0x7F || (cp >= 0x80 && cp <= 0x9F))
-            return "a media file name holds a control character";
-        if (cp == 0xA0)
-            return "a media file name holds a no-break space";
-        if (cp < 0x80 && strchr("[]<>:\"/?*^\\|", (int)cp))
-            return "a media file name holds one of [ ] < > : \" / ? * ^ \\ |";
-        if (capital(cp))
-            return "a media file name is not lower case";
-        if (decomposed_mark(cp))
-            return "a media file name is not in NFC";
-        if (unassigned(cp))
-            return "a media file name holds an unassigned code point";
-        p += k;
-        left -= k;
+        return "a media file name is over 120 characters";
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'))
+            return "a media file name has a character other than a-z, 0-9, '.', '_' and '-'";
     }
-    if (s[n - 1] == '.' || s[n - 1] == ' ')
-        return "a media file name ends in a dot or a space";
+    if (s[0] == '.' || s[n - 1] == '.')
+        return "a media file name starts or ends with a dot";
     if (device_name(s, n))
         return "a media file name is a Windows device name";
-    if (ascii_lower_eq(s, n, "thumbs.db") || ascii_lower_eq(s, n, ".ds_store"))
-        return "a media file name is one Anki never syncs";
+    if (ascii_lower_eq(s, n, "thumbs.db"))
+        return "a media file name is thumbs.db, which Anki never syncs";
     return NULL;
 }
 

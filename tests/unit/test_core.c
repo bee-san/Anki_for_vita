@@ -51,7 +51,7 @@ static void test_names(void)
     }
 #define M(s) afv_name_media(s, sizeof(s) - 1)
     CHECK(M("shot_9f0c2e41.jpg"));
-    CHECK(M("一緒.mp3"));
+    CHECK(!M("一緒.mp3"));                     /* (only a-z 0-9 . _ -) */
     CHECK(!M("."));
     CHECK(!M(".."));
     CHECK(!M("../x.jpg"));
@@ -64,7 +64,9 @@ static void test_names(void)
     CHECK(!M("Shot.jpg"));                      /* capitals: rslib would store shot.jpg */
     CHECK(!M("a[1].jpg"));
     CHECK(!M("x.jpg."));
-    CHECK(M(" x.jpg")); /* (the interface forbids only a trailing space or dot) */
+    CHECK(!M(" x.jpg"));
+    CHECK(!M(".hidden.jpg"));
+    CHECK(M("a-b_c.d.jpg"));
     CHECK(!M("a\xC0\xAF.jpg"));                 /* overlong '/' */
     CHECK(!M("a\xE0\x80\xAF.jpg"));             /* overlong, three bytes */
     CHECK(!M("a\xED\xA0\x80.jpg"));             /* a surrogate */
@@ -72,7 +74,7 @@ static void test_names(void)
     CHECK(!M("a\xC2" ".jpg"));                     /* cut short */
     CHECK(!M("e\xCC\x81.jpg"));                 /* e + U+0301: NFD */
     CHECK(!M("\xE3\x81\x8B\xE3\x82\x99.jpg"));  /* ka + U+3099: NFD of ga */
-    CHECK(M("\xE3\x81\x8C.jpg"));               /* ga, NFC */
+    CHECK(!M("\xE3\x81\x8C.jpg"));              /* (not a-z 0-9 . _ -) */
     CHECK(!M("con"));
     CHECK(!M("con.txt"));
     CHECK(!M("lpt9.jpg"));
@@ -82,12 +84,12 @@ static void test_names(void)
     CHECK(!M(".ds_store"));
     CHECK(!M("a\xC2\xA0" "b.jpg"));               /* no-break space */
     CHECK(!M("\xC3\x89t\xC3\xA9.jpg"));       /* capital E acute */
-    CHECK(M("\xC3\xA9t\xC3\xA9.jpg"));        /* lower case e acute, NFC */
+    CHECK(!M("\xC3\xA9t\xC3\xA9.jpg"));
     CHECK(!M("a\xEF\xBF\xBE.jpg"));            /* U+FFFE */
     CHECK(!M("a<b>.jpg"));
     CHECK(!M("a^b.jpg"));
     CHECK(M("vitajp_0123456789abcdef0123456789abcdef.jpg"));
-    CHECK(afv_name_media_why("Shot.jpg", 8) && strstr(afv_name_media_why("Shot.jpg", 8), "lower case"));
+    CHECK(afv_name_media_why("Shot.jpg", 8) && strstr(afv_name_media_why("Shot.jpg", 8), "a-z"));
     {
         char n[122];
         memset(n, 'a', 121);
@@ -463,7 +465,13 @@ static void test_inbox(void)
     /* a later version of the interface: left in place, whatever its shape */
     note_file("rubi", "v2", "{\"v\":2,\"id\":\"v2\",\"whatever\":[1,2,3]}");
     note_file("rubi", "t1", "{\"v\":1,\"id\":\"t1\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
-                            "\"fields\":{\"Front\":\"a\"},\"tags\":[\"a\\\"b\"],\"created\":1792399223}");
+                            "\"fields\":{\"Front\":\"a\"},\"tags\":[\"a\\u3000b\"],\"created\":1792399223}");
+    note_file("rubi", "t2", "{\"v\":1,\"id\":\"t2\",\"notetype\":{\"name\":\"Basic\",\"name\":\"Basic\"},\"deck\":\"Default\","
+                            "\"fields\":{\"Front\":\"a\"},\"created\":1792399224}");
+    note_file("rubi", "t3", "{\"v\":1,\"id\":\"t3\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                            "\"fields\":{\"Front\":\"a\"},\"created\":1000000000}");
+    note_file("rubi", "t4", "{\"v\":1,\"id\":\"t4\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                            "\"fields\":{\"Front\":\"a\"},\"duplicate_check\":{\"fields\":[]},\"created\":1792399225}");
     client_file("rubi", "media", "p1.jpg", "JPEGBYTES");
     note_file("rubi", "a5", "{\"v\":1,\"id\":\"a5\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
                             "\"fields\":{\"Front\":\"y\"},\"media\":[\"../evil.jpg\"],\"created\":1792399211}");
@@ -538,7 +546,8 @@ static void test_inbox(void)
     CHECK(result_is("rubi", "d1", "rejected", 0) && result_is("rubi", "d2", "rejected", 0) && result_is("rubi", "d3", "rejected", 0));
     CHECK(f.n_nts == 3); /* (only Mining was added: no stray note type) */
     CHECK(!result_is("rubi", "v2", "rejected", 0) && !result_is("rubi", "v2", "added", 0) && inbox_has("rubi", "v2.json"));
-    CHECK(result_is("rubi", "t1", "rejected", 0));
+    CHECK(result_is("rubi", "t1", "rejected", 0) && result_is("rubi", "t2", "rejected", 0) &&
+          result_is("rubi", "t3", "rejected", 0) && result_is("rubi", "t4", "rejected", 0));
     /* a second run before any sync: the same notes, the store says they exist: still "added" */
     f.adds = 0;
     CHECK(afv_inbox_add(&env, &a, &k) == 0);
@@ -555,7 +564,10 @@ static void test_inbox(void)
     CHECK(afv_inbox_add(&env, &a, &k) == 0 && k.exists == 1 && result_is("other", "b3", "exists", 0));
     {
         int pending = -1;
-        CHECK(afv_inbox_pending(&env, &a, &pending) == 0 && pending == 1);
+        {
+            int unknown = -1;
+            CHECK(afv_inbox_pending(&env, &a, &pending, &unknown) == 0 && pending == 1 && unknown == 1);
+        }
     }
     /* a run that stopped between its adds and their records left its journal: j1 was added by it
      * (its note id is created * 1000), j2's GUID is a desktop note's: added, exists */

@@ -149,10 +149,31 @@ static int64_t last_sync_of(AfvArena *a)
     return v;
 }
 
-static void write_status(int signed_in, const char *endpoint, int64_t last_sync, const char *result, int pending)
+/* status.json (docs/interface.md), with the inbox's counts as they are now. */
+static void write_status(int signed_in, const char *endpoint, int64_t last_sync, const char *result, AfvArena *a)
 {
     char buf[512], host[AFV_ENDPOINT_MAX], p[AFV_PATH_MAX];
+    int64_t pending = 0, unknown = 0;
+    AfvInboxEnv env;
     Fixed f;
+    memset(&env, 0, sizeof(env));
+    env.fs = P.fs;
+    env.root = P.root;
+    if (afv_arena_free(a) >= 1024u * 1024u) { /* (the walk reads inbox files whole) */
+        int pn = 0, un = 0;
+        if (!afv_inbox_pending(&env, a, &pn, &un)) {
+            pending = pn;
+            unknown = un;
+        }
+    } else { /* a sign-out, with a small scratch: the inbox has not changed, the last counts hold */
+        char *json;
+        size_t mark = afv_arena_mark(a), len;
+        if (!path(p, sizeof(p), "status.json") && !afv_fs_read(P.fs, a, p, 4096, 1, &json, &len)) {
+            json_get(json, len, "pending", NULL, 0, &pending);
+            json_get(json, len, "unknown", NULL, 0, &unknown);
+        }
+        afv_arena_release(a, mark);
+    }
     fixed_init(&f, buf, sizeof(buf));
     host_of(endpoint ? endpoint : "", host, sizeof(host));
     afv_sink_puts(&f.sink, signed_in ? "{\"v\":1,\"signed_in\":true,\"server\":" : "{\"v\":1,\"signed_in\":false,\"server\":");
@@ -163,6 +184,8 @@ static void write_status(int signed_in, const char *endpoint, int64_t last_sync,
     afv_sink_puts(&f.sink, result);
     afv_sink_puts(&f.sink, "\",\"pending\":");
     afv_sink_i64(&f.sink, pending);
+    afv_sink_puts(&f.sink, ",\"unknown\":");
+    afv_sink_i64(&f.sink, unknown);
     afv_sink_puts(&f.sink, "}\n");
     if (!f.sink.err && !path(p, sizeof(p), "status.json") && afv_fs_replace(P.fs, p, buf, f.len))
         elog("status.json could not be written");
@@ -260,7 +283,7 @@ int afv_sync_sign_out(void)
     int rc = sign_out_files();
     afv_arena_init(&a, scratch, sizeof(scratch));
     if (!rc) {
-        write_status(0, "", last_sync_of(&a), "ok", 0);
+        write_status(0, "", last_sync_of(&a), "ok", &a);
         elog("account: signed out");
     }
     return rc;
@@ -428,7 +451,7 @@ int afv_sync_sign_in(AfvArena *a, const char *endpoint, const char *user, const 
     rsl_free(ctx);
     elog("account: sign-in %s (%d)", rc ? "failed" : "done", rc);
     if (!rc)
-        write_status(1, endpoint, last_sync_of(a), "ok", 0);
+        write_status(1, endpoint, last_sync_of(a), "ok", a);
     return rc;
 }
 
@@ -632,7 +655,7 @@ done:
     r->notes_present = k.exists;
     r->notes_duplicate = k.duplicate;
     r->notes_rejected = k.rejected;
-    if (afv_inbox_pending(&env, a, &pending))
+    if (afv_inbox_pending(&env, a, &pending, NULL))
         pending = 0;
     r->notes_pending = pending;
     r->rc = rc;
@@ -643,7 +666,7 @@ done:
     } else if (rc && !r->message[0]) {
         afv_snprintf(r->message, sizeof(r->message), "The sync failed.");
     }
-    write_status(rr != RSL_E_AUTH, acc.endpoint, last_sync, result_name(rc, r->outcome), pending);
+    write_status(rr != RSL_E_AUTH, acc.endpoint, last_sync, result_name(rc, r->outcome), a);
     wipe(&acc, sizeof(acc));
     record_stats(a);
     afv_arena_release(a, mark);

@@ -289,6 +289,7 @@ def scenario_accounts(srv, work):
     st = v.status()
     check(st.get("signed_in") is True and st.get("server") == "localhost", "status.json: signed in, the server by host only")
     # a refused host key signs out (AnkiDroid's flow)
+    acc = v.account()
     acc["hkey"] = "0" * len(acc["hkey"])
     with open(v.path("private", "account.json"), "w") as f:
         json.dump(acc, f)

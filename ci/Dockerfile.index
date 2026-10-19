@@ -1,7 +1,13 @@
-# ci/jobs/index.sh's container: Ubuntu 24.04 (GitHub's ubuntu-24.04 runner's), pinned by digest as
-# ci/Dockerfile's, with a C compiler (its AddressSanitizer and UndefinedBehaviorSanitizer), CMake and
-# Python 3 (its sqlite3 for the reference's collections).
+# ci/jobs/index.sh's container: ci/Dockerfile's (Ubuntu 24.04 pinned by digest, ci/apt-packages.txt and
+# the pinned anki package in /opt/venv-anki, ci/requirements-anki.txt) and a C toolchain with its
+# AddressSanitizer and UndefinedBehaviorSanitizer, and CMake.
 FROM ubuntu@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
+COPY ci/apt-packages.txt /tmp/apt-packages.txt
 RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 build-essential cmake \
+    && DEBIAN_FRONTEND=noninteractive xargs -a /tmp/apt-packages.txt apt-get install -y --no-install-recommends \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential cmake \
     && rm -rf /var/lib/apt/lists/*
+COPY ci/requirements-anki.txt /tmp/requirements-anki.txt
+RUN python3 -m venv /opt/venv-anki \
+    && /opt/venv-anki/bin/pip install --no-cache-dir --require-hashes --only-binary=:all: -r /tmp/requirements-anki.txt \
+    && /opt/venv-anki/bin/python -c "import anki.buildinfo as b; assert b.version == '26.09.3', b.version"

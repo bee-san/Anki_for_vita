@@ -1,0 +1,23 @@
+# builds
+/build/
+/build-*/
+*.velf
+*.self
+*.vpk
+*.suprx
+*.skprx
+eboot.bin
+param.sfo
+# pinned external sources, toolchains and test data fetched at build/test time
+/.refs/
+/.venv*/
+__pycache__/
+*.pyc
+# scratch collections, accounts and logs from local test runs
+*.anki2
+*.anki2-journal
+*.anki2-wal
+*.colpkg
+*.apkg
+account.json
+*.log

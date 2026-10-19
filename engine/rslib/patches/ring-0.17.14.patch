@@ -1,0 +1,15 @@
+--- a/build.rs	2006-07-24 01:21:28.000000000 +0000
++++ b/build.rs	2026-10-19 09:34:10.936446297 +0000
+@@ -195,6 +195,12 @@
+         arch: ARM,
+         perlasm_format: "linux32",
+     },
++    // Anki for Vita (engine/rslib): the PS Vita (armv7-sony-vita-newlibeabihf) is ARM EABI/ELF too.
++    AsmTarget {
++        oss: &["vita"],
++        arch: ARM,
++        perlasm_format: "linux32",
++    },
+     AsmTarget {
+         oss: APPLE_ABI,
+         arch: AARCH64,

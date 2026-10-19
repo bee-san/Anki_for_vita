@@ -12,7 +12,7 @@ TEXT = DOC.read_text(encoding="utf-8")
 ROOT = "ux0:data/Anki_for_vita/"
 BASE91 = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&()*+,-./:;<=>?@[]^_`{|}~"
 CLIENT = re.compile(r"^[a-z0-9_-]{1,32}$")
-ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+ID = re.compile(r"^[a-z0-9_-]{1,64}$")  # lower case: the memory card may not tell case apart
 STATUSES = {"added", "exists", "duplicate", "rejected"}
 RESULTS = {"ok", "error", "cancelled", "full_sync_needed"}
 
@@ -50,6 +50,7 @@ class InterfaceDoc(unittest.TestCase):
 
     def test_the_paths_are_under_root(self):
         self.assertIn(f"Everything is under `{ROOT.rstrip('/')}/`", TEXT)
+        self.assertIn("`<id>`: 1-64 characters of `[a-z0-9_-]`", TEXT)  # the rule ID checks
         table = TEXT.split("## Where", 1)[1].split("Names:", 1)[0]
         paths = re.findall(r"^\| `([^`]+)` \|", table, re.M)
         self.assertGreaterEqual(len(paths), 8)
@@ -111,7 +112,7 @@ class InterfaceDoc(unittest.TestCase):
         self.assertEqual(len(BASE91), 91)
         self.assertEqual(len(set(BASE91)), 91)
         self.assertIn("``" + BASE91[62:] + "``", TEXT)  # the alphabet's marks, as the document gives them
-        m = re.search(r"client\s+`([a-z0-9_-]+)`\s+and\s+id\s+`([A-Za-z0-9_-]+)`\s+give\s+`` (\S+) ``", TEXT)
+        m = re.search(r"client\s+`([a-z0-9_-]+)`\s+and\s+id\s+`([a-z0-9_-]+)`\s+give\s+`` (\S+) ``", TEXT)
         self.assertIsNotNone(m, "the worked example is missing")
         client, note_id, guid = m.groups()
         self.assertRegex(client, CLIENT)

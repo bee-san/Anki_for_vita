@@ -34,14 +34,16 @@ interface, and a client never reads or writes them.
 Names:
 
 - `<client>`: 1-32 characters of `[a-z0-9_-]`. Rubi uses `rubi`.
-- `<id>`: 1-64 characters of `[A-Za-z0-9_-]`, chosen by the client and stable. The same id is the
-  same note, so handing a note in twice is harmless.
+- `<id>`: 1-64 characters of `[a-z0-9_-]`, chosen by the client and stable. The same id is the
+  same note, so handing a note in twice is harmless. Lower case only: names that differ only in
+  letter case may be one file on the memory card.
 - `<name>` of a media file: the name the note's fields use. Rules:
   - at most 120 bytes of UTF-8, in NFC (Anki's own limit);
   - no `/`, `\`, `:` or control character;
   - not `.` or `..`.
   - One name is one file. A client never reuses a name for other bytes; names made from the
     file's own hash avoid that.
+  - No two names of a client differ only in letter case.
 - `<file>` of a note type: like a media name, ending in `.json`.
 
 Every JSON file is UTF-8, has `"v": 1`, and holds at most 64 KiB (a note type definition at most

@@ -789,8 +789,10 @@ probe localhost "$ANKI_SYNC_TLS_PORT" --ca "$ANKI_SYNC_CA" --ca-host localhost
 bash "$S" tls "$NAME" good > /dev/null
 probe 127.0.0.1 1 --ca "$ANKI_SYNC_CA" --ca-host localhost
 [ "$(field "$out" rc)" = -4 ] && [ "$(field "$out" subject)" = "" ] && ok "  ... a closed port: RSL_E_NETWORK, no certificate" || bad "probe closed port: rc $rc $out"
-timeout 10 "$DRIVER" --col "$W/dev2/collection.anki2" tls-probe sync.ankiweb.net 443 < /dev/null > /dev/null 2>&1; rc=$?
-[ $rc -eq 2 ] && ok "  ... the test driver refuses to probe a host that is not on this machine (AnkiWeb's name)" || bad "probe of a remote host: exit $rc"
+timeout 10 "$DRIVER" --col "$W/noprobe/collection.anki2" tls-probe sync.ankiweb.net 443 < /dev/null > /dev/null 2>&1; rc=$?
+[ $rc -eq 2 ] && [ ! -e "$W/noprobe" ] &&
+    ok "  ... the test driver refuses to probe a host that is not on this machine (AnkiWeb's name), before it makes a context or opens a collection" ||
+    bad "probe of a remote host: exit $rc"
 
 # rsl_builtin_roots: the compiled-in roots' number and SHA-256 (the self-test page's pin)
 d2 roots

@@ -445,6 +445,19 @@ int run_driver(int argc, char **argv)
                         "AnkiWeb or any remote server)\n");
         return 2;
     }
+    if (!strcmp(cmd, "tls-probe")) { /* the host checked before anything is made, as the endpoint */
+        char url[300];
+        if (argc - i < 2) {
+            fprintf(stderr, "rsl_driver: tls-probe HOST PORT\n");
+            return 2;
+        }
+        snprintf(url, sizeof url, "https://%s:%s/", argv[i], argv[i + 1]);
+        long port = atol(argv[i + 1]);
+        if (!endpoint_allowed(url) || port <= 0 || port > 65535) {
+            fprintf(stderr, "rsl_driver: refusing a host that is not on this machine\n");
+            return 2;
+        }
+    }
     if (!strcmp(cmd, "abi")) {
         printf("{\"op\":\"abi\",\"rc\":0,\"abi\":%d,\"header_abi\":%d,\"version\":\"%s\"}\n", rsl_abi_version(),
                RSL_ABI_VERSION, rsl_version());
@@ -769,19 +782,8 @@ int run_driver(int argc, char **argv)
         else
             printf("{\"op\":\"media-registered\",\"rc\":0,\"registered\":%d}\n", reg);
     } else if (!strcmp(cmd, "tls-probe")) {
-        if (argc - i < 2) {
-            fprintf(stderr, "rsl_driver: tls-probe HOST PORT\n");
-            return 2;
-        }
-        char url[300];
-        snprintf(url, sizeof url, "https://%s:%s/", argv[i], argv[i + 1]);
-        long port = atol(argv[i + 1]);
-        if (!endpoint_allowed(url) || port <= 0 || port > 65535) {
-            fprintf(stderr, "rsl_driver: refusing a host that is not on this machine\n");
-            return 2;
-        }
         rsl_tls_probe_out o;
-        rc = rsl_tls_probe(ctx, argv[i], (uint16_t)port, &o);
+        rc = rsl_tls_probe(ctx, argv[i], (uint16_t)atol(argv[i + 1]), &o);
         char msg[512] = "";
         if (rc)
             rsl_last_error(ctx, msg, sizeof msg);

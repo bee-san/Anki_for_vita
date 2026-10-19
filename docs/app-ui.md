@@ -15,7 +15,7 @@ opens on the Sync page when an account is stored, else on Account.
 
 | Page | What it shows | Enter, or a touch on its card |
 | --- | --- | --- |
-| **Account** | "Not signed in", "Signed in as *user*" or "The account file cannot be read"; the server (AnkiWeb with its host, or one's own server's host name); the last sync. Below: the AnkiWeb note (signed out, or signed in to AnkiWeb): *Anki for Vita is not an approved AnkiWeb client yet: AnkiWeb may refuse it. A self-hosted Anki sync server works.* While `private/extra_roots.pem` is there: *Extra certificate authorities in use* (AGENTS.md). | Sign in, or Sign out |
+| **Account** | "Not signed in", "Signed in as *user*" or "The account file cannot be read"; the server (AnkiWeb with its host, or one's own server's host name); the last sync. Below: the AnkiWeb note (signed out, or signed in to AnkiWeb): *Anki for Vita is not an approved AnkiWeb client yet: AnkiWeb may refuse it. A self-hosted Anki sync server works.* Then the extra-roots card (below). | Sign in, or Sign out; △: the extra-roots pin |
 | **Sync** | "Sync now"; the inbox's notes waiting (a listing of `inbox/<client>/*.json`), the last sync's time and how the last try ended; while it runs, its stage and progress (bytes for a full download or upload, counts otherwise) and a bar; a short "How it works". | Sync now |
 | **Inbox** | One row per client (an app that hands in notes), four rows in view: *n waiting, n added, n not synced yet, n duplicate, n rejected*, and beside the client's name *n for a newer app* (notes of a `v` this app does not know: the page says to update it) and *n unreadable*, counted on the worker from the inbox and the outbox (`src/app/counts.c`, docs/interface.md). Up/Down (they wrap), the left stick (it stops at the ends) and a touch choose a row; Start counts again. | none |
 | **About** | The version; what the app does; the file interface; the AnkiWeb note; the licence, **AGPL-3.0-or-later** (the app links Anki's rslib), and where the source is. | none |
@@ -139,13 +139,43 @@ Not verified (no console): the PVF font's widths (the tests use stub metrics), t
 and options on firmware, `sceShellUtilLock` from a normal unsafe application, the frame rate, and
 every console figure above marked as an estimate.
 
+## The extra-roots file
+
+`private/extra_roots.pem` is a self-hosted server's own CA (AGENTS.md, Security; docs/engine.md). Any
+app can write it, so it is trusted only when the user turns it on for one server, never for AnkiWeb
+(`afv_host_is_ankiweb`: `ankiweb.net` and every name under it), and the engine pins the file's SHA-256
+with that host in `account.json`.
+
+- **At a sign-in to one's own server** with the file there: after the address and before the user
+  name and password, the question *Trust this certificate authority?* shows the host, the first
+  certificate's subject (one line) and its whole SHA-256 fingerprint (two lines of 16 pairs), and
+  *Any app can write that file: trust it only if it is your server's CA.* "Don't trust it" is focused;
+  "Trust it" passes the SHA-256 shown to `afv_sync_sign_in_trusting`; Cancel ends the sign-in. An
+  AnkiWeb sign-in, or an address under `ankiweb.net`, asks nothing.
+- **The Account page's card**, from `afv_sync_extra_roots_info` and the account's `extra_roots` and
+  `extra_roots_changed`: *CA in use for host* with the subject and fingerprint; *Not trusted for host
+  (△)*; in red, the file *changed since you trusted it* (its new subject and fingerprint) or *is gone*:
+  syncs are refused, and the Sync page says so before starting one; *never used for AnkiWeb*; *a
+  sign-in to your server asks about it* (signed out); *cannot be read*.
+- **△** (signed in to one's own server): *Stop trusting it* (`afv_sync_trust(NULL)`), *Trust it* for a
+  file not trusted yet or changed (`afv_sync_trust` with the SHA-256 the question showed: a file that
+  changed again meanwhile is refused and nothing changes), Cancel focused.
+
+The file is read on the main thread for the Account page and the questions, with an arena of 160 KiB
+taken for the call (`ROOTS_ARENA`: the file, at most 64 KiB, and its first certificate's DER, with
+room; `src/core/roots.c`). The log says only that the pin went on or off, never the subject, the
+fingerprint or the host.
+
 ## The engine
 
 The pages call `src/core/engine.h` (feat/engine's, self-contained: `arena.h` and `fs.h`):
 `afv_engine_start` with the platform (`src/app/main.c`: the Vita's root, `src/vita/vita_fs.c`'s files, the
-app's log, the clock in seconds UTC; `net_start`, which starts SceNet before the first network call,
-comes with the engine's Vita port), then `afv_sync_account_load` (with `extra_roots`, which the
-Account page shows), `afv_sync_sign_out`, `afv_sync_sign_in`, `afv_sync_run`, `afv_sync_arena_bytes`.
+app's log, the clock in seconds UTC; `net_start`, which starts SceNet before the first network call: `src/vita/vita_net.c`'s
+`afv_vita_net_start` in the build with the engine), then `afv_sync_account_load`
+(with the pin's `extra_roots` and `extra_roots_changed`), `afv_sync_sign_out`,
+`afv_sync_sign_in_trusting`, `afv_sync_extra_roots_info`, `afv_sync_trust`, `afv_sync_run`,
+`afv_sync_arena_bytes`. A sync brings the collection up to date, then adds the inbox's notes, then
+sends them (docs/interface.md); the progress line follows the stages, the duplicate index's included.
 The stages are `AFV_SYNC_STAGE_*`, with bytes for a full download or upload; a result's `message` is
 one or two sentences, the server's own as given.
 
@@ -156,18 +186,24 @@ The Vita build's engine is a choice (`vita/CMakeLists.txt` `AFV_ENGINE`):
   Sign out removes it); a sign-in or a sync says that this build cannot. The host tests' fake engine
   (`host/tests/fake_engine.c`) keeps its account there too.
 - `rslib` with `AFV_RSLIB_VITA_LIB` (the bridge's `libafv_rslib.a` for `armv7-sony-vita-newlibeabihf`,
-  `engine/rslib/build.sh setup vita`): feat/engine's C layer (`src/core`, `src/index`, `src/vita/vita_fs.c`)
-  and `src/vita/net.c` (`net_start`: SceNet's module, `sceNetInit` with a 256 KiB static pool,
-  `sceNetCtlInit`, once), with newlib's heap at 48 MiB and the worker's stack at 2 MiB [estimates]. The
+  `engine/rslib/build.sh setup vita`): feat/engine's C layer (`src/core`, `src/index`, `src/vita`: its
+  `vita/build.sh` list), `src/vita/vita_net.c` starting SceNet (its module, `sceNetInit` with a 256 KiB
+  static pool, `sceNetCtlInit`, once), with newlib's heap at 48 MiB and the worker's stack at 2 MiB
+  [estimates]. Every build also has the C layer's bridge-free `jstream`, `names`, `roots` and
+  `afv_sha256`: the Inbox page reads a note's `v` with the engine's own rule (inbox.c's `top_v`: valid
+  UTF-8, 2 or more is a later version), and AnkiWeb's hosts are the engine's. The
   app is AGPL-3.0-or-later then. `tools/check_app_imports.py` checks the eboot: no network library
   without the engine; SceNet and SceNetCtl, never SceHttp or SceSsl, with it.
 
-**The rslib link, measured** (the vitasdk 2026.08 container, 2026-10-19): with the bridge of
-exp/engine-rslib `f108493` (ABI 2, vita-z, `libafv_rslib.a` 14,711,508 B, sha256 `a610b420…b7c4`,
-built by CI's rslib-vita job), `eboot.bin` is 2,945,065 B, the VPK 2,927,997 B; the ELF's text
-4,153,268 B, data 13,020 B, bss 603,892 B (SceNet's pool included); 23 import libraries, the network's
-SceNet and SceNetCtl only. CI's `app-vita-rslib` job builds the bridge and links it so
-(`ci/jobs/app-vita-rslib.sh`); `app-vita` stays the build with no engine.
+**The rslib link, measured** (the vitasdk 2026.08 container, 2026-10-19, head `542d487`): with the
+bridge CI's rslib-vita job built reproducibly from exp/engine-rslib `d198ef8` (ABI 2, vita-z,
+`libafv_rslib.a` 14,696,816 B, sha256 `772d0293…ef58`), `eboot.bin` is 2,963,277 B (sha256
+`c4f53dce…ecf5`), the VPK 2,946,268 B; the ELF's text 4,164,940 B, data 13,020 B, bss 735,860 B
+(SceNet's 256 KiB pool and the Inbox count's 128 KiB of note buffers included); 23 import libraries,
+the network's SceNet and SceNetCtl only. CI's `app-vita-rslib` job (`ci/jobs/app-vita-rslib.sh`, with
+no network: `ci/Dockerfile.app-vita-rslib` is engine-vita's image with libvita2d) builds the bridge
+from the tree as engine-vita does and links the app with it; `app-vita` stays the build with no engine
+(its image carries libvita2d too).
 
 What the engine's link still needs:
 

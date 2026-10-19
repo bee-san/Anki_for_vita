@@ -119,6 +119,20 @@ int afv_sync_sign_in_trusting(AfvArena *a, const char *endpoint, const char *use
                               const char *trust_sha256, const AfvSyncUi *ui, char *msg, size_t cap);
 /* The signed-in account's pin: trust_sha256 (the file as it is now, confirmed again) or NULL (off). */
 int afv_sync_trust(AfvArena *a, const char *trust_sha256);
+/* The Self-test page's steps (a debug build): one call a step, on the worker with a job's arena, alone
+ * (AFV_E_BUSY while a sync runs). 0 pass, < 0 fail; line: one sentence for the page and the log, with
+ * counts and step names only (never a secret, a user name or card text).
+ *   AFV_SELF_TLS: a TLS handshake and certificate check with tls_host, port 443, no request;
+ *   AFV_SELF_ROOTS: the bundled roots' count and their pin;
+ *   AFV_SELF_COLLECTION: a scratch collection made under private/selftest/, opened, closed, removed;
+ *   AFV_SELF_INBOX: every client's inbox files read and checked by the interface's rules that need no
+ *     collection, counts only, nothing changed;
+ *   AFV_SELF_INDEX: every request read and its index built from the collection into nothing (no file
+ *     written), keys counted.
+ * TLS and ROOTS need the bridge's probe calls: until it has them they return AFV_E_NO_ENGINE. */
+enum { AFV_SELF_TLS, AFV_SELF_ROOTS, AFV_SELF_COLLECTION, AFV_SELF_INBOX, AFV_SELF_INDEX, AFV_SELF_STEPS };
+int afv_sync_self_test(AfvArena *a, int step, const char *tls_host, const AfvSyncUi *ui, char *line, size_t cap);
+
 /* 1 when host is AnkiWeb's (sync.ankiweb.net, ankiweb.net or under it, any letter case): never a pin. */
 int afv_host_is_ankiweb(const char *host);
 

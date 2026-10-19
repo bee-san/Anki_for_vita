@@ -1466,3 +1466,100 @@ int afv_inbox_pending(const AfvInboxEnv *env, AfvArena *a, int *pending, int *un
 {
     return walk_final(env, a, NULL, 0, pending, unknown);
 }
+
+/* ---------------- the Self-test page's dry run ---------------- */
+
+typedef struct {
+    const AfvInboxEnv *env;
+    AfvArena *a;
+    AfvInboxDry *out;
+    const char *client;
+} Dry;
+
+static int dry_note(void *ctx, const char *name, int is_dir)
+{
+    Dry *d = (Dry *)ctx;
+    size_t len = strlen(name), mark = afv_arena_mark(d->a), n;
+    char p[AFV_PATH_MAX], *json;
+    Note *nt;
+    int rc;
+    if (is_dir || len < 6 || strcmp(name + len - 5, ".json"))
+        return 0;
+    if (!afv_name_id(name, len - 5)) {
+        d->out->left++;
+        return 0;
+    }
+    d->out->notes++;
+    if (!(nt = (Note *)afv_arena_alloc(d->a, sizeof(*nt))))
+        return AFV_E_OOM;
+    memset(nt, 0, sizeof(*nt));
+    memcpy(nt->client, d->client, strlen(d->client) + 1);
+    memcpy(nt->id, name, len - 5);
+    nt->id[len - 5] = '\0';
+    if (path(p, sizeof(p), "%s/inbox/%s/%s", d->env->root, d->client, name)) {
+        afv_arena_release(d->a, mark);
+        return 0;
+    }
+    rc = afv_fs_read(d->env->fs, d->a, p, AFV_INBOX_JSON_MAX, 0, &json, &n);
+    if (rc == AFV_E_TOO_LARGE) {
+        d->out->rejected++;
+    } else if (!rc && !(rc = parse(d->a, nt, json, n))) {
+        if (nt->unknown_v) {
+            d->out->unknown++;
+        } else if (nt->status) {
+            d->out->rejected++;
+        } else {
+            int bad = 0;
+            for (int m = 0; m < nt->n_media && !bad; m++) { /* (the media files there, at most 8 MiB, not empty) */
+                uint64_t size = 0;
+                bad = path(p, sizeof(p), "%s/inbox/%s/media/%s", d->env->root, d->client, nt->media[m]) ||
+                      d->env->fs->size(d->env->fs->ud, p, &size) || !size || size > AFV_INBOX_MEDIA_MAX;
+            }
+            if (!bad && nt->definition) {
+                char *def;
+                size_t dl;
+                const char *why = NULL;
+                bad = path(p, sizeof(p), "%s/inbox/%s/notetypes/%s", d->env->root, d->client, nt->definition) ||
+                      afv_fs_read(d->env->fs, d->a, p, AFV_INBOX_NOTETYPE_MAX, 0, &def, &dl) ||
+                      check_definition(d->a, def, dl, nt, &why) != 0;
+            }
+            if (bad)
+                d->out->rejected++;
+            else
+                d->out->ok++;
+        }
+    }
+    afv_arena_release(d->a, mark);
+    return rc < 0 && rc != AFV_E_TOO_LARGE && rc != AFV_FS_ABSENT ? rc : 0;
+}
+
+static int dry_client(void *ctx, const char *name, int is_dir)
+{
+    Dry *d = (Dry *)ctx;
+    char dir[AFV_PATH_MAX];
+    if (!is_dir)
+        return 0;
+    if (!afv_name_client(name)) {
+        d->out->left++;
+        return 0;
+    }
+    d->out->clients++;
+    d->client = name;
+    if (path(dir, sizeof(dir), "%s/inbox/%s", d->env->root, name))
+        return 0;
+    return d->env->fs->list(d->env->fs->ud, dir, dry_note, d);
+}
+
+int afv_inbox_dry_run(const AfvInboxEnv *env, AfvArena *a, AfvInboxDry *out)
+{
+    char dir[AFV_PATH_MAX];
+    Dry d;
+    memset(out, 0, sizeof(*out));
+    d.env = env;
+    d.a = a;
+    d.out = out;
+    d.client = NULL;
+    if (path(dir, sizeof(dir), "%s/inbox", env->root))
+        return AFV_E_SYNC_LOCAL;
+    return env->fs->list(env->fs->ud, dir, dry_client, &d);
+}

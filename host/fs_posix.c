@@ -171,6 +171,12 @@ static void p_sleep_ms(void *ud, unsigned ms)
         ;
 }
 
+static int p_rmdir(void *ud, const char *dir)
+{
+    (void)ud;
+    return rmdir(dir) && errno != ENOENT ? AFV_E_SYNC_LOCAL : 0;
+}
+
 static int p_mkdir(void *ud, const char *dir)
 {
     (void)ud;
@@ -192,4 +198,5 @@ void afv_fs_posix(AfvFs *fs)
     fs->mkdir = p_mkdir;
     fs->seek = p_seek;
     fs->sleep_ms = p_sleep_ms;
+    fs->rmdir = p_rmdir;
 }

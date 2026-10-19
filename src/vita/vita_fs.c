@@ -174,6 +174,13 @@ static void v_sleep_ms(void *ud, unsigned ms)
     sceKernelDelayThread((SceUInt)ms * 1000u);
 }
 
+static int v_rmdir(void *ud, const char *dir)
+{
+    int rc = sceIoRmdir(dir);
+    (void)ud;
+    return rc < 0 && (unsigned)rc != SCE_ENOENT ? AFV_E_SYNC_LOCAL : 0;
+}
+
 static int v_mkdir(void *ud, const char *dir)
 {
     int rc = sceIoMkdir(dir, 0777);
@@ -196,4 +203,5 @@ void afv_vita_fs(AfvFs *fs)
     fs->mkdir = v_mkdir;
     fs->seek = v_seek;
     fs->sleep_ms = v_sleep_ms;
+    fs->rmdir = v_rmdir;
 }

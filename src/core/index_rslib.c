@@ -215,8 +215,29 @@ static void say(void (*log)(void *, const char *), void *ud, const char *fmt, ..
     log(ud, line);
 }
 
+/* The Self-test page's dry run: a sink that keeps nothing. */
+static int null_write(void *ud, uint64_t off, const void *p, size_t n)
+{
+    (void)ud, (void)off, (void)p, (void)n;
+    return 0;
+}
+
+static int index_all(rsl_ctx *ctx, const AfvFs *fs, const char *root, AfvArena *a, int64_t mod_ms, int64_t now_ms,
+                     int64_t notes, void (*log)(void *ud, const char *line), void *log_ud, AfvIndexRun *run, int dry);
+
 int afv_index_rslib(rsl_ctx *ctx, const AfvFs *fs, const char *root, AfvArena *a, int64_t mod_ms, int64_t now_ms,
                     int64_t notes, void (*log)(void *ud, const char *line), void *log_ud, AfvIndexRun *run)
+{
+    return index_all(ctx, fs, root, a, mod_ms, now_ms, notes, log, log_ud, run, 0);
+}
+
+int afv_index_rslib_dry(rsl_ctx *ctx, const AfvFs *fs, const char *root, AfvArena *a, int64_t notes, AfvIndexRun *run)
+{
+    return index_all(ctx, fs, root, a, 0, 0, notes, NULL, NULL, run, 1);
+}
+
+static int index_all(rsl_ctx *ctx, const AfvFs *fs, const char *root, AfvArena *a, int64_t mod_ms, int64_t now_ms,
+                     int64_t notes, void (*log)(void *ud, const char *line), void *log_ud, AfvIndexRun *run, int dry)
 {
     size_t mark = afv_arena_mark(a);
     char dir[AFV_PATH_MAX];
@@ -270,9 +291,16 @@ int afv_index_rslib(rsl_ctx *ctx, const AfvFs *fs, const char *root, AfvArena *a
         memset(&ifs, 0, sizeof(ifs));
         ifs.fs = fs;
         ifs.dir = dir;
-        fs->mkdir(fs->ud, dir);
+        if (!dry)
+            fs->mkdir(fs->ud, dir);
         memset(&stats, 0, sizeof(stats));
-        if (!(b = afv_index_publish_begin(mem, mem_size, &params, &ifs_calls, dir, cl.names[i]))) {
+        if (dry) {
+            static const AfvIndexSink none = {NULL, null_write};
+            b = afv_index_begin(mem, mem_size, &params, &none);
+        } else {
+            b = afv_index_publish_begin(mem, mem_size, &params, &ifs_calls, dir, cl.names[i]);
+        }
+        if (!b) {
             prc = AFV_E_SYNC_LOCAL;
         } else {
             int first = 1;

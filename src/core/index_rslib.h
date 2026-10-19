@@ -29,4 +29,8 @@ typedef struct {
 int afv_index_rslib(rsl_ctx *ctx, const AfvFs *fs, const char *root, AfvArena *a, int64_t mod_ms, int64_t now_ms,
                     int64_t notes, void (*log)(void *ud, const char *line), void *log_ud, AfvIndexRun *run);
 
+/* The Self-test page's dry run: every request parsed and its index built from the collection into
+ * a sink that keeps nothing (no file written); run counts requests and keys. */
+int afv_index_rslib_dry(rsl_ctx *ctx, const AfvFs *fs, const char *root, AfvArena *a, int64_t notes, AfvIndexRun *run);
+
 #endif

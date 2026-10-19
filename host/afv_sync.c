@@ -137,7 +137,7 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++) {
         if (argv[i][0] == '-') {
             if (!strcmp(argv[i], "--root") || !strcmp(argv[i], "--server") || !strcmp(argv[i], "--user") ||
-                !strcmp(argv[i], "--stop-after") || !strcmp(argv[i], "--trust-roots"))
+                !strcmp(argv[i], "--stop-after") || !strcmp(argv[i], "--trust-roots") || !strcmp(argv[i], "--tls-host"))
                 i++;
             continue;
         }
@@ -185,6 +185,25 @@ int main(int argc, char **argv)
         rc = afv_sync_account_load(&acc);
         printf("{\"rc\":%d,\"signed_in\":%d,\"extra_roots\":%d,\"extra_roots_changed\":%d,\"last_sync\":%lld}\n", rc,
                acc.signed_in, acc.extra_roots, acc.extra_roots_changed, (long long)acc.last_sync);
+    } else if (!strcmp(cmd, "self-test")) {
+        static const char *const steps[] = {"tls", "roots", "collection", "inbox", "index"};
+        const char *which = NULL;
+        char line[400];
+        int step = -1;
+        for (int i = 1; i < argc; i++)
+            if (!strcmp(argv[i], "self-test") && i + 1 < argc)
+                which = argv[i + 1];
+        for (int i = 0; which && i < AFV_SELF_STEPS; i++)
+            if (!strcmp(which, steps[i]))
+                step = i;
+        if (step < 0) {
+            fprintf(stderr, "afv-sync: self-test tls|roots|collection|inbox|index\n");
+            return 2;
+        }
+        rc = afv_sync_self_test(&a, step, arg_value(argc, argv, "--tls-host"), &ui, line, sizeof(line));
+        printf("{\"rc\":%d,\"line\":", rc);
+        json_out(line);
+        printf("}\n");
     } else if (!strcmp(cmd, "roots")) {
         AfvExtraRoots er;
         rc = afv_sync_extra_roots_info(&a, &er);

@@ -60,6 +60,18 @@ int afv_inbox_finalize(const AfvInboxEnv *env, AfvArena *a, AfvInboxCounts *k);
 /* The inbox notes not final yet, and the files of a later version left alone (status.json's pending
  * and unknown), without changing anything. unknown may be NULL. */
 int afv_inbox_pending(const AfvInboxEnv *env, AfvArena *a, int *pending, int *unknown);
+/* The Self-test page's dry run: every client's inbox files read and checked by the interface's rules
+ * that need no collection (the file, the limits, the names, the media files there, a definition),
+ * counts only; nothing is written, removed or added. */
+typedef struct {
+    int clients;   /* inbox/<client>/ folders with a valid name */
+    int notes;     /* note files with a valid id */
+    int ok;        /* would be taken (the collection decides the rest: note type, fields, GUID, duplicates) */
+    int rejected;  /* would be rejected by a rule checked here */
+    int unknown;   /* of a later version, left in place */
+    int left;      /* names that break the rules, left alone */
+} AfvInboxDry;
+int afv_inbox_dry_run(const AfvInboxEnv *env, AfvArena *a, AfvInboxDry *out);
 /* The interface's GUID of a note without one: base91 (Anki's alphabet), most significant digit
  * first, of the first 64 bits (big-endian) of the SHA-256 of "<client>:<id>". */
 void afv_inbox_derive_guid(const char *client, const char *id, char out[16]);

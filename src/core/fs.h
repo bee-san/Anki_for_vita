@@ -27,6 +27,7 @@ typedef struct {
     int (*mkdir)(void *ud, const char *dir);                     /* an existing one is 0 */
     int (*seek)(void *ud, void *fh, uint64_t off);               /* the next read or write at off */
     void (*sleep_ms)(void *ud, unsigned ms);                     /* a reader's wait (may be NULL) */
+    int (*rmdir)(void *ud, const char *dir);                     /* an empty folder; absent is 0 */
 } AfvFs;
 
 #define AFV_PATH_MAX 512

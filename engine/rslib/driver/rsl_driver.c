@@ -260,6 +260,49 @@ static void dirname_of(const char *path, char *out, size_t len)
         snprintf(out, len, ".");
 }
 
+/* AGENTS.md: test tools refuse any server that is not on this machine, and nothing ever talks to
+ * AnkiWeb. The host driver takes only localhost, 127.0.0.1 or [::1] (or a *.localhost name); the
+ * Vita build (a console test against a LAN server, later) refuses AnkiWeb's names. */
+static int endpoint_allowed(const char *url)
+{
+    const char *p = strstr(url, "://");
+    if (!p)
+        return 1; /* not a URL: the bridge refuses it (RSL_E_ARG) */
+    p += 3;
+    size_t n = strcspn(p, "/?#");
+    char host[256];
+    if (n >= sizeof host)
+        return 0;
+    memcpy(host, p, n);
+    host[n] = 0;
+    char *at = strrchr(host, '@');
+    char *h = at ? at + 1 : host;
+    if (*h == '[') {
+        char *e = strchr(h, ']');
+        if (e)
+            e[1] = 0;
+    } else {
+        char *colon = strchr(h, ':');
+        if (colon)
+            *colon = 0;
+    }
+    for (char *c = h; *c; c++)
+        if (*c >= 'A' && *c <= 'Z')
+            *c = (char)(*c - 'A' + 'a');
+    size_t len = strlen(h);
+    while (len && h[len - 1] == '.')
+        h[--len] = 0;
+    if (strstr(h, "ankiweb"))
+        return 0;
+#ifdef __vita__
+    return 1;
+#else
+    if (!strcmp(h, "localhost") || !strcmp(h, "127.0.0.1") || !strcmp(h, "[::1]"))
+        return 1;
+    return len > 10 && !strcmp(h + len - 10, ".localhost");
+#endif
+}
+
 static double now_s(void)
 {
     struct timespec ts;
@@ -362,6 +405,11 @@ int run_driver(int argc, char **argv)
         return 2;
     }
     const char *cmd = argv[i++];
+    if (g_endpoint && !endpoint_allowed(g_endpoint)) {
+        fprintf(stderr, "rsl_driver: refusing a server that is not on this machine (test tools never talk to "
+                        "AnkiWeb or any remote server)\n");
+        return 2;
+    }
     if (!strcmp(cmd, "abi")) {
         printf("{\"op\":\"abi\",\"rc\":0,\"abi\":%d,\"header_abi\":%d,\"version\":\"%s\"}\n", rsl_abi_version(),
                RSL_ABI_VERSION, rsl_version());

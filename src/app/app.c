@@ -1007,7 +1007,7 @@ static void roots_lines(int y)
  * and shows the CA's subject and SHA-256; the user turns it on for one server). */
 static void draw_roots(int y)
 {
-    char line[300], host[AFV_ENDPOINT_MAX];
+    char line[AFV_ENDPOINT_MAX + 96], host[AFV_ENDPOINT_MAX]; /* (room for the longest host) */
     host_of(account.endpoint, host, sizeof(host));
     if (account.extra_roots && !account.extra_roots_changed) {
         afv_card(y, ROOTS_FULL_H, 0);

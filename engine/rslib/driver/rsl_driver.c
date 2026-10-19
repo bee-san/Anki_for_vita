@@ -27,6 +27,10 @@
  *     | notes NTID [--stop-after N] [--out FILE]  (NTID 0: every note type; prints the count and an
  *       FNV-1a 64 digest of the lines "id<TAB>guid<TAB>flds<LF>"; --out writes those lines)
  *     | media-status NAME FILE | media-sha1 NAME | col-info | reenter
+ *     | media-registered NAME   (whether the media database has the file the name finds)
+ *     | tls-probe HOST PORT     (a TLS handshake only: rsl_tls_probe; HOST on this machine only)
+ *     | nested                  (a call on a second context from inside a callback: refused)
+ *     | roots                   (rsl_builtin_roots: the compiled-in roots' count and SHA-256)
  *
  * It prints results as JSON on stdout. It never prints the password or the host key; the tests
  * grep its output and the server log for both. Exit status: 0, 1 (an error), 2 (usage), 3 (a full
@@ -342,6 +346,9 @@ struct note_walk {
     FILE *out;
     rsl_ctx *ctx;
     int reenter_rc;
+    rsl_ctx *nested_ctx;  /* nested: a second context, called from the callback */
+    int nested_probe_rc;
+    int nested_new_null;
 };
 
 static void fnv(uint64_t *h, const void *p, size_t n)
@@ -370,6 +377,18 @@ static int on_note(void *u, int64_t id, const char *guid, const char *flds, size
         fputc('\n', w->out);
     }
     w->count++;
+    if (w->nested_ctx) { /* nested: any bridge call from a callback is refused, on any context */
+        rsl_tls_probe_out o;
+        w->nested_probe_rc = rsl_tls_probe(w->nested_ctx, "127.0.0.1", 1, &o);
+        rsl_config c0 = {sizeof c0, 0, NULL, 0, 0, 0, NULL, NULL, 0};
+        char e[128];
+        rsl_ctx *inner = rsl_new(&c0, e, sizeof e);
+        w->nested_new_null = inner == NULL;
+        if (inner)
+            rsl_free(inner);
+        rsl_free(w->nested_ctx); /* refused inside a callback: the context stays */
+        return 1;
+    }
     if (w->ctx) { /* reenter: a call from inside a callback must be refused, not run */
         rsl_counts c;
         w->reenter_rc = rsl_get_counts(w->ctx, &c);
@@ -425,6 +444,19 @@ int run_driver(int argc, char **argv)
         fprintf(stderr, "rsl_driver: refusing a server that is not on this machine (test tools never talk to "
                         "AnkiWeb or any remote server)\n");
         return 2;
+    }
+    if (!strcmp(cmd, "tls-probe")) { /* the host checked before anything is made, as the endpoint */
+        char url[300];
+        if (argc - i < 2) {
+            fprintf(stderr, "rsl_driver: tls-probe HOST PORT\n");
+            return 2;
+        }
+        snprintf(url, sizeof url, "https://%s:%s/", argv[i], argv[i + 1]);
+        long port = atol(argv[i + 1]);
+        if (!endpoint_allowed(url) || port <= 0 || port > 65535) {
+            fprintf(stderr, "rsl_driver: refusing a host that is not on this machine\n");
+            return 2;
+        }
     }
     if (!strcmp(cmd, "abi")) {
         printf("{\"op\":\"abi\",\"rc\":0,\"abi\":%d,\"header_abi\":%d,\"version\":\"%s\"}\n", rsl_abi_version(),
@@ -483,7 +515,8 @@ int run_driver(int argc, char **argv)
     rsl_auth auth = {g_endpoint, hkey};
     static const char *const no_auth[] = {"login", "add-note", "add-media", "counts", "open", "notetype-find",
                                           "notetype-get", "notetypes", "notetype-add", "notes", "media-status",
-                                          "media-sha1", "col-info", "reenter", NULL};
+                                          "media-sha1", "col-info", "reenter", "media-registered",
+                                          "tls-probe", "nested", "roots", NULL};
     int needs_auth = 1;
     for (const char *const *c = no_auth; *c; c++)
         if (!strcmp(cmd, *c))
@@ -669,7 +702,7 @@ int run_driver(int argc, char **argv)
         else
             printf("{\"op\":\"notetype-add\",\"rc\":0,\"id\":%lld}\n", (long long)id);
     } else if (!strcmp(cmd, "notes") || !strcmp(cmd, "reenter")) {
-        struct note_walk w = {0, 0xcbf29ce484222325ull, 0, NULL, NULL, 0};
+        struct note_walk w = {0, 0xcbf29ce484222325ull, 0, NULL, NULL, 0, NULL, 0, 0};
         int64_t ntid = i < argc ? strtoll(argv[i++], NULL, 10) : 0;
         for (; i < argc; i++) {
             if (!strcmp(argv[i], "--stop-after") && i + 1 < argc)
@@ -737,6 +770,65 @@ int run_driver(int argc, char **argv)
                 printf("%02x", sha1[k]);
             printf("\"}\n");
         }
+    } else if (!strcmp(cmd, "media-registered")) {
+        if (i >= argc) {
+            fprintf(stderr, "rsl_driver: media-registered NAME\n");
+            return 2;
+        }
+        int32_t reg = -1;
+        rc = rsl_media_registered(ctx, argv[i], &reg);
+        if (rc)
+            status = die_ctx(ctx, cmd, rc);
+        else
+            printf("{\"op\":\"media-registered\",\"rc\":0,\"registered\":%d}\n", reg);
+    } else if (!strcmp(cmd, "tls-probe")) {
+        rsl_tls_probe_out o;
+        rc = rsl_tls_probe(ctx, argv[i], (uint16_t)atol(argv[i + 1]), &o);
+        char msg[512] = "";
+        if (rc)
+            rsl_last_error(ctx, msg, sizeof msg);
+        printf("{\"op\":\"tls-probe\",\"rc\":%d,\"tls_version\":%d,\"not_before\":%lld,\"not_after\":%lld,"
+               "\"now\":%lld,\"subject\":\"", rc, o.tls_version, (long long)o.not_before, (long long)o.not_after,
+               (long long)o.now);
+        json_str(stdout, o.subject, strlen(o.subject));
+        printf("\",\"issuer\":\"");
+        json_str(stdout, o.issuer, strlen(o.issuer));
+        printf("\",\"error\":\"");
+        json_str(stdout, msg, strlen(msg));
+        printf("\"}\n");
+        if (rc)
+            status = exit_for(rc);
+    } else if (!strcmp(cmd, "nested")) {
+        struct note_walk w;
+        memset(&w, 0, sizeof w);
+        w.stop_after = -1;
+        rsl_config c0 = {sizeof c0, 0, NULL, 0, 0, 0, NULL, NULL, 0};
+        char e[256];
+        w.nested_ctx = rsl_new(&c0, e, sizeof e);
+        if (!w.nested_ctx) {
+            fprintf(stderr, "rsl_driver: rsl_new: %s\n", e);
+            return 1;
+        }
+        rc = rsl_notes_foreach(ctx, 0, on_note, &w);
+        rsl_tls_probe_out o;
+        int after = rsl_tls_probe(w.nested_ctx, "127.0.0.1", 1, &o);
+        rsl_free(w.nested_ctx);
+        printf("{\"op\":\"nested\",\"rc\":%d,\"inner_probe_rc\":%d,\"inner_new_null\":%d,\"after_probe_rc\":%d}\n", rc,
+               w.nested_probe_rc, w.nested_new_null, after);
+        /* inside: refused (RSL_E_STATE, no context made); after: the probe runs (port 1: refused) */
+        status = (rc == RSL_E_CANCELLED && w.nested_probe_rc == RSL_E_STATE && w.nested_new_null && after == RSL_E_NETWORK)
+                     ? 0
+                     : 1;
+    } else if (!strcmp(cmd, "roots")) {
+        uint32_t count = 0;
+        uint8_t sha[32];
+        rc = rsl_builtin_roots(&count, sha);
+        printf("{\"op\":\"roots\",\"rc\":%d,\"count\":%u,\"sha256\":\"", rc, count);
+        for (int k = 0; rc == 0 && k < 32; k++)
+            printf("%02x", sha[k]);
+        printf("\"}\n");
+        if (rc)
+            status = exit_for(rc);
     } else if (!strcmp(cmd, "col-info")) {
         int64_t mod_ms = 0, usn = 0;
         rc = rsl_collection_info(ctx, &mod_ms, &usn);

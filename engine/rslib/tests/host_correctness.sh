@@ -501,9 +501,38 @@ sys.exit(0 if c("嵐") == 1 and c("雷") == 1 else 1)
 EOF
 
 echo "== 10. TLS and http"
-for cert in wronghost expired selfsigned; do
+for cert in wronghost selfsigned; do
     bash "$S" tls "$NAME" "$cert" > /dev/null
     expect_rc 6 "the $cert certificate is refused (RSL_E_TLS)" sync
+done
+# the certificate's dates against the device's clock: RSL_E_CLOCK (the app's clock screen), for an
+# expired certificate and for one not valid yet (made here from the test CA, valid 2099)
+( cd "$ANKI_SYNC_DIR/certs" && mkdir -p cadb && : > cadb/index.txt && echo 1000 > cadb/serial &&
+  printf '[ca]\ndefault_ca=d\n[d]\ndir=cadb\ndatabase=cadb/index.txt\nserial=cadb/serial\nnew_certs_dir=cadb\npolicy=p\ndefault_md=sha256\nunique_subject=no\n[p]\ncommonName=supplied\n' > future.cnf &&
+  printf 'basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n' > future.ext &&
+  openssl ecparam -name prime256v1 -genkey -noout -out future.key 2>/dev/null &&
+  openssl req -new -key future.key -subj "/CN=future" -out future.csr &&
+  openssl ca -batch -config future.cnf -cert ca.pem -keyfile ca.key -in future.csr -startdate 20990101000000Z \
+      -enddate 20991231000000Z -extfile future.ext -out future.pem -notext 2>/dev/null ) ||
+    bad "could not make the not-yet-valid test certificate"
+# a self-signed leaf (CA:FALSE): refused without its pin, trusted as the extra root for its host only
+( cd "$ANKI_SYNC_DIR/certs" && openssl ecparam -name prime256v1 -genkey -noout -out selfleaf.key 2>/dev/null &&
+  openssl req -x509 -new -key selfleaf.key -sha256 -days 30 -subj "/CN=localhost" -addext "basicConstraints=critical,CA:FALSE" \
+      -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=serverAuth" \
+      -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" -out selfleaf.pem 2>/dev/null ) || bad "could not make the self-signed leaf"
+bash "$S" tls "$NAME" selfleaf > /dev/null
+expect_rc 6 "a self-signed leaf (CA:FALSE) is refused without its pin (RSL_E_TLS)" sync
+tls_try_leaf() { out=$(timeout 60 "$DRIVER" --col "$W/dev/collection.anki2" --endpoint "$ANKI_SYNC_TLS_URL" "$@" sync < /dev/null 2>> "$W/driver.stderr"); rc=$?; echo "$out" >> "$W/driver.stdout"; echo "  leaf $*: rc=$rc $out"; }
+tls_try_leaf --ca "$ANKI_SYNC_DIR/certs/selfleaf.pem" --ca-host localhost
+[ $rc -eq 0 ] && ok "  ... and trusted as the extra root for its host (localhost)" || bad "self-signed leaf pinned: exit $rc $out"
+tls_try_leaf --ca "$ANKI_SYNC_DIR/certs/selfleaf.pem" --ca-host other.invalid
+[ $rc -eq 6 ] && ok "  ... but not when pinned for another host (exit 6)" || bad "self-signed leaf for another host: exit $rc $out"
+for cert in expired future; do
+    bash "$S" tls "$NAME" "$cert" > /dev/null
+    dev sync
+    rc=$?
+    [ $rc -eq 1 ] && [ "$(field "$out" rc)" = -9 ] &&
+        ok "the $cert certificate is refused as the clock's (RSL_E_CLOCK: its dates against the device's clock)" || bad "$cert certificate: rc $rc $out"
 done
 bash "$S" tls "$NAME" good > /dev/null
 out=$(timeout 60 "$DRIVER" --col "$W/dev/collection.anki2" --endpoint "$ANKI_SYNC_TLS_URL" sync < /dev/null 2>> "$W/driver.stderr"); rc=$?
@@ -585,6 +614,193 @@ kill "$rpid" 2> /dev/null
 wait "$rpid" 2> /dev/null
 dev counts
 [ "$(field "$out" rc)" = 0 ] && ok "  ... and the device's collection is still usable" || bad "after the redirects: $out"
+
+echo "== 12. audit-afv-deep's fixes: atomic media writes, streamed media downloads, limits, one extra root, nested calls, the TLS probe"
+# B1: rsl_add_media writes a temporary file beside the media folder, syncs it, renames it. A second,
+# small device collection, so that a file size limit (ulimit -f, 1 MiB) stops only the media write.
+mkdir -p "$W/dev2"
+d2() {
+    out=$(timeout 300 "$DRIVER" --col "$W/dev2/collection.anki2" "$@" < /dev/null 2>> "$W/driver.stderr")
+    local rc=$?
+    echo "$out" >> "$W/driver.stdout"
+    echo "  dev2 $*: rc=$rc $out"
+    return $rc
+}
+d2 counts > /dev/null
+python3 -c "import os,sys; open(sys.argv[1],'wb').write(b'\xff\xd8\xff\xe0'+os.urandom(3000000))" "$W/b1.jpg"
+( ulimit -f 1024; exec "$DRIVER" --col "$W/dev2/collection.anki2" add-media "$W/b1.jpg" b1_stop.jpg ) < /dev/null > "$W/b1.out" 2> "$W/b1.err"
+rc=$?
+left=$(find "$W/dev2" -maxdepth 1 -name '.tmp*' | wc -l)
+[ $rc -eq 153 ] && [ ! -e "$W/dev2/collection.media/b1_stop.jpg" ] && [ "$left" -ge 1 ] &&
+    ok "B1: rsl_add_media stopped in the middle of its copy (killed at 1 MiB of 3 MB): no file under its name, the partial copy is a temporary file beside the media folder" ||
+    bad "B1 stop: exit $rc, media folder: $(ls "$W/dev2/collection.media" | tr '\n' ' '), $left temporary files"
+d2 media-status b1_stop.jpg "$W/b1.jpg"
+[ "$(field "$out" state)" = 0 ] && ok "  ... rsl_media_status says absent (not a DIFFERENT half copy), so the next try adds it" || bad "B1 stop: media-status $out"
+left=$(find "$W/dev2" -maxdepth 1 -name '.tmp*' | wc -l)
+[ "$left" = 0 ] && ok "  ... and rsl_open removed the stopped copy's temporary file" || bad "B1 stop: $left temporary files after the next open"
+d2 add-media "$W/b1.jpg" b1_stop.jpg > /dev/null
+d2 media-sha1 b1_stop.jpg
+[ "$(field "$out" sha1)" = "$(sha1sum < "$W/b1.jpg" | cut -c1-40)" ] && ok "  ... the retried add has the whole file (SHA-1 equal)" || bad "B1 retry: $out"
+d2 media-registered b1_stop.jpg
+[ "$(field "$out" registered)" = 1 ] && ok "rsl_media_registered: a file added through the bridge is in the media database" || bad "media-registered after an add: $out"
+# a full memory card: the write fails (EFBIG here, as ENOSPC on a card)
+( trap '' XFSZ; ulimit -f 1024; exec "$DRIVER" --col "$W/dev2/collection.anki2" add-media "$W/b1.jpg" b1_full.jpg ) < /dev/null > "$W/b1.out" 2> "$W/b1.err"
+rc=$?
+out=$(cat "$W/b1.out")
+echo "$out" >> "$W/driver.stdout"
+left=$(find "$W/dev2" -maxdepth 1 -name '.tmp*' | wc -l)
+[ $rc -eq 1 ] && [ "$(field "$out" rc)" = -14 ] && [ ! -e "$W/dev2/collection.media/b1_full.jpg" ] && [ "$left" = 0 ] &&
+    ! echo "$out" | grep -q b1_full &&
+    ok "B1: a media write that fails (a full card) is RSL_E_IO: no file under its name, no temporary file left, no file name in the message" ||
+    bad "B1 full: exit $rc $out, $left temporary files"
+d2 media-registered b1_full.jpg
+[ "$(field "$out" registered)" = 0 ] && ok "  ... and the media database has no entry for it" || bad "B1 full: media-registered $out"
+cp "$W/other.jpg" "$W/dev2/collection.media/b1_other.jpg"
+d2 media-registered b1_other.jpg
+[ "$(field "$out" registered)" = 0 ] && ok "rsl_media_registered: a file put in the folder by something else (a copy from before the fix) is not in the media database" ||
+    bad "media-registered of a foreign file: $out"
+
+# F6: rsl_add_note's GUID lookup uses a temporary index, gone once the call's context closes
+d2 add-note Basic Default f6.guid-0001 "索" "index"
+d2 add-note Basic Default f6.guid-0001 "索" "index, again"
+[ "$(field "$out" duplicate)" = 1 ] &&
+    python3 -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); sys.exit(c.execute(\"select count() from sqlite_master where name like 'afv%'\").fetchone()[0])" "$W/dev2/collection.anki2" &&
+    ok "F6: the GUID lookup finds the note (RSL_DUP_GUID) through a temporary index, which is not in the closed collection" || bad "F6: $out"
+
+# B2: a media download is streamed to a file and out of its zip: memory does not grow with the file
+python3 -c "import os,sys; open(sys.argv[1],'wb').write(os.urandom(30*1024*1024))" "$W/b2_big.mp4"
+ref add-media "$W/b2_big.mp4" > /dev/null
+ref sync > /dev/null && ok "desktop: a 30 MiB media file synced" || bad "desktop: sync of the 30 MiB media file"
+metrics media-30mib --endpoint "$ANKI_SYNC_TLS_URL" --ca "$ANKI_SYNC_CA" --ca-host localhost --cache-kib 2048 media-sync
+dev media-sha1 b2_big.mp4
+[ "$(field "$out" present)" = 1 ] && [ "$(field "$out" sha1)" = "$(sha1sum < "$W/b2_big.mp4" | cut -c1-40)" ] &&
+    ok "B2: the device downloaded the 30 MiB file whole (SHA-1 equal)" || bad "B2: media-sha1 $out"
+[ "$rust_work" -lt $((12 * 1048576)) ] && ok "  ... the bridge's heap work while downloading it: $rust_work B (under 12 MiB; it held the zip and the file, about 61.9 MiB, before)" ||
+    bad "B2: rust heap work $rust_work B"
+if [ ! -f "$HC" ]; then
+    skipped "  ... all heap work: heapcount.so is not used with this build"
+elif [ "$all_work" -lt $((16 * 1048576)) ]; then ok "  ... all heap work: $all_work B (under 16 MiB)"
+else bad "B2: all heap work $all_work B"; fi
+no_tempfiles "after the 30 MiB media download"
+expect_rc 0 "device: a normal sync after the large media" sync --media
+same "after the 30 MiB media file"
+
+# a deck name that is a filtered deck's: refused (docs/interface.md), not added to Default
+timeout 120 "$PY" - "$W/desk/collection.anki2" <<'PYEOF' 2>> "$W/ref.stderr"
+import sys
+from anki.collection import Collection
+col = Collection(sys.argv[1])
+col.decks.new_filtered("Filtered Deck 1")
+col.close()
+PYEOF
+ref sync > /dev/null
+dev sync --media > /dev/null
+dev counts
+before=$out
+dev add-note Basic "Filtered Deck 1" filt.guid-0001 "篩" "sieve"
+rc=$?
+dev counts
+[ $rc -eq 1 ] && echo "$before" | grep -q '"decks"' && [ "$out" = "$before" ] && echo "$(tail -2 "$W/driver.stdout" | head -1)" | grep -q filtered &&
+    ok "rsl_add_note: a filtered deck's name is refused (RSL_E_ARG), nothing added" || bad "filtered deck: rc $rc, $before -> $out"
+
+# the Vita's rename is remove then rename: a stop between them at the end of a full download leaves
+# no collection and the new one as rslib's temporary file; rsl_open renames it into place
+d2 counts
+before=$out
+cp "$W/dev2/collection.anki2" "$W/dev2/.tmpAbC123"
+rm -f "$W/dev2/collection.anki2"
+d2 counts
+[ "$out" = "$before" ] && [ ! -e "$W/dev2/.tmpAbC123" ] && ok "F5: a full download stopped between the Vita's remove and rename: rsl_open takes the checked temporary file as the collection" ||
+    bad "full download recovery: $before -> $out"
+
+# F5: an extra-roots file of more than one certificate is refused: the user is shown and confirms one
+cat "$ANKI_SYNC_CA" "$ANKI_SYNC_DIR/certs/otherca.pem" > "$W/two_cas.pem"
+tls_try --ca "$W/two_cas.pem" --ca-host localhost
+[ $rc -eq 1 ] && [ "$(field "$out" op)" = new ] && echo "$out" | grep -q "more than one" &&
+    ok "F5: an extra-roots file with two certificates is refused by rsl_new (RSL_E_ARG)" || bad "F5 file: exit $rc $out"
+tls_try --ca-bytes "$W/two_cas.pem" --ca-host localhost
+[ $rc -eq 1 ] && [ "$(field "$out" op)" = new ] && ok "  ... and so are the same bytes (extra_ca_pem_data)" || bad "F5 bytes: exit $rc $out"
+
+# a hostile server: a reply that expands past 16 MiB, one that declares 4 GiB, a 302
+hport=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+hostile() { # hostile MODE: (re)start redirector.py in that mode on hport
+    [ -n "${hpid:-}" ] && kill "$hpid" 2> /dev/null && wait "$hpid" 2> /dev/null
+    python3 "$HERE/redirector.py" --listen "127.0.0.1:$hport" --cert "$ANKI_SYNC_DIR/certs/good.pem" --key "$ANKI_SYNC_DIR/certs/good.key" \
+        --to "https://localhost:$hport/followed" --mode "$1" --log "$W/hostile.log" > "$W/hostile.out" 2>&1 < /dev/null &
+    hpid=$!
+    for _ in $(seq 1 100); do python3 -c "import socket,sys; s=socket.socket(); sys.exit(s.connect_ex(('127.0.0.1',$hport)))" 2>/dev/null && break; sleep 0.1; done
+}
+hdev() { # hdev ARGS...: the device against the hostile server
+    out=$(RSL_PASSWORD=x timeout 120 "$DRIVER" --col "$W/dev2/collection.anki2" --endpoint "https://localhost:$hport/" --ca "$ANKI_SYNC_CA" \
+          --ca-host localhost "$@" < /dev/null 2>> "$W/driver.stderr"); rc=$?
+    echo "$out" >> "$W/driver.stdout"
+    echo "  hostile $*: rc=$rc $out"
+}
+for mode in bomb big; do
+    hostile "$mode"
+    hdev login test
+    [ $rc -eq 1 ] && [ "$(field "$out" rc)" = -11 ] && echo "$out" | grep -q "16 MiB" &&
+        ok "a reply past 16 MiB ($mode: declared $( [ $mode = bomb ] && echo "100 bytes, a 25 MiB zstd frame read until 16 MiB" || echo "4294967295 bytes, refused before reading" )) is RSL_E_TOO_LARGE, its message naming the limit" ||
+        bad "hostile $mode: exit $rc $out"
+done
+hostile 302
+hdev login test
+[ $rc -ne 0 ] && ! grep -q followed "$W/hostile.log" && grep -q '^302 ' "$W/hostile.log" &&
+    ok "a 302 is not followed (the sync header never goes to the Location): the call fails (exit $rc)" || bad "hostile 302: exit $rc $out; $(cat "$W/hostile.log" | tr '\n' ' ')"
+# the client string servers see: the app, not desktop Anki (BUILDHASH, engine/rslib/build.sh; the
+# sync header carries rslib's short form "<version>,<buildhash>,<os>")
+for log in hostile.log redirect.log; do
+    client=$(grep -o 'client=.*' "$W/$log" | tail -1 | cut -d= -f2-)
+    echo "$client" | grep -Eq '^26\.09\.3,anki-for-vita-[0-9A-Za-z.+-]+,[a-z0-9]+$' &&
+        ok "the sync header's client string ($log: $(grep -m1 -o 'POST [^ ]*' "$W/$log")) is the app's: \"$client\", rslib's version first" ||
+        bad "client string in $log: \"$client\""
+done
+kill "$hpid" 2> /dev/null
+wait "$hpid" 2> /dev/null
+
+# a call on another context from inside a callback: refused (tokio cannot start a runtime in one)
+expect_rc 0 "a call on a second context from inside a callback is refused (RSL_E_STATE), rsl_new gives NULL there, and the context works after the call" nested
+
+# rsl_tls_probe: a handshake only (no HTTP request), against the TLS front; never a remote host
+probe() { # probe HOST PORT [OPTS...]
+    local host=$1 port=$2
+    shift 2
+    out=$(timeout 60 "$DRIVER" --col "$W/dev2/collection.anki2" "$@" tls-probe "$host" "$port" < /dev/null 2>> "$W/driver.stderr"); rc=$?
+    echo "$out" >> "$W/driver.stdout"
+    echo "  probe $host:$port $*: rc=$rc $out"
+}
+n0=$(bash "$S" log "$NAME" | wc -l)
+probe localhost "$ANKI_SYNC_TLS_PORT" --ca "$ANKI_SYNC_CA" --ca-host localhost
+n1=$(bash "$S" log "$NAME" | wc -l)
+[ $rc -eq 0 ] && [ "$(field "$out" subject)" = CN=good ] && [ "$(field "$out" issuer)" = "CN=anki-sync test CA" ] &&
+    [ "$(field "$out" tls_version)" -ge 771 ] && [ "$(field "$out" not_after)" -gt "$(field "$out" now)" ] && [ "$n1" = "$n0" ] &&
+    ok "rsl_tls_probe: the good certificate, its subject, issuer and dates, TLS $(field "$out" tls_version); no HTTP request reached the front" ||
+    bad "probe good: rc $rc $out (front requests $n0 -> $n1)"
+probe localhost "$ANKI_SYNC_TLS_PORT"
+[ $rc -eq 6 ] && [ "$(field "$out" rc)" = -5 ] && [ "$(field "$out" subject)" = CN=good ] &&
+    ok "  ... with the built-in roots only: refused (RSL_E_TLS), the refused certificate still described" || bad "probe built-in roots: rc $rc $out"
+bash "$S" tls "$NAME" expired > /dev/null
+probe localhost "$ANKI_SYNC_TLS_PORT" --ca "$ANKI_SYNC_CA" --ca-host localhost
+[ "$(field "$out" rc)" = -9 ] && [ "$(field "$out" not_after)" = 1609372800 ] &&
+    ok "  ... the expired certificate: RSL_E_CLOCK, notAfter 2020-12-31 (1609372800)" || bad "probe expired: rc $rc $out"
+bash "$S" tls "$NAME" wronghost > /dev/null
+probe localhost "$ANKI_SYNC_TLS_PORT" --ca "$ANKI_SYNC_CA" --ca-host localhost
+[ "$(field "$out" rc)" = -5 ] && [ "$(field "$out" subject)" = CN=wronghost ] && ok "  ... another host's certificate: RSL_E_TLS" || bad "probe wronghost: rc $rc $out"
+bash "$S" tls "$NAME" good > /dev/null
+probe 127.0.0.1 1 --ca "$ANKI_SYNC_CA" --ca-host localhost
+[ "$(field "$out" rc)" = -4 ] && [ "$(field "$out" subject)" = "" ] && ok "  ... a closed port: RSL_E_NETWORK, no certificate" || bad "probe closed port: rc $rc $out"
+timeout 10 "$DRIVER" --col "$W/noprobe/collection.anki2" tls-probe sync.ankiweb.net 443 < /dev/null > /dev/null 2>&1; rc=$?
+[ $rc -eq 2 ] && [ ! -e "$W/noprobe" ] &&
+    ok "  ... the test driver refuses to probe a host that is not on this machine (AnkiWeb's name), before it makes a context or opens a collection" ||
+    bad "probe of a remote host: exit $rc"
+
+# rsl_builtin_roots: the compiled-in roots' number and SHA-256 (the self-test page's pin)
+d2 roots
+r1=$out
+d2 roots
+[ "$(field "$r1" rc)" = 0 ] && [ "$(field "$r1" count)" -ge 100 ] && [ ${#r1} -gt 0 ] && [ "$out" = "$r1" ] &&
+    [ "$(field "$r1" sha256 | wc -c)" = 65 ] && ok "rsl_builtin_roots: $(field "$r1" count) roots, SHA-256 $(field "$r1" sha256 | cut -c1-16)..., the same each call" ||
+    bad "roots: $r1 / $out"
 
 echo "== 11. no secret in any output"
 hkey=$(cat "$W/dev/collection.anki2.hkey")

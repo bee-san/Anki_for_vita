@@ -92,10 +92,28 @@ index 2d6484a..a5c3a46 100644
  pub mod scheduler;
  pub mod search;
 diff --git a/rslib/src/media/files.rs b/rslib/src/media/files.rs
-index 29ad81f..44ff65e 100644
+index 29ad81f..dfef0f5 100644
 --- a/rslib/src/media/files.rs
 +++ b/rslib/src/media/files.rs
-@@ -91,7 +91,7 @@ fn nonbreaking_space(char: char) -> bool {
+@@ -6,15 +6,16 @@ use std::fs;
+ use std::fs::FileTimes;
+ use std::io;
+ use std::io::Read;
++use std::io::Write;
+ use std::path::Path;
+ use std::path::PathBuf;
+ use std::sync::LazyLock;
+ use std::time;
+ 
+ use anki_io::create_dir;
++use anki_io::new_tempfile_in;
+ use anki_io::open_file;
+ use anki_io::set_file_times;
+-use anki_io::write_file;
+ use anki_io::FileIoError;
+ use anki_io::FileIoSnafu;
+ use anki_io::FileOp;
+@@ -91,7 +92,7 @@ fn nonbreaking_space(char: char) -> bool {
  /// - Any problem characters are removed.
  /// - Windows device names like CON and PRN have '_' appended
  /// - The filename is limited to 120 bytes.
@@ -104,6 +122,215 @@ index 29ad81f..44ff65e 100644
      let mut output = Cow::Borrowed(fname);
  
      if !is_nfc(output.as_ref()) {
+@@ -173,9 +174,84 @@ pub fn add_data_to_folder_uniquely<'a, P>(
+ where
+     P: AsRef<Path>,
+ {
++    // Anki for Vita (engine/rslib): through a temporary file (write_media_file)
++    add_to_folder_uniquely_with(folder.as_ref(), desired_name, sha1, &mut |path| {
++        write_media_file(path, data)
++    })
++}
++
++/// Anki for Vita (engine/rslib): a media file's temporary file, beside the media folder (in its
++/// parent), never inside it: a folder scan would take a partial file there for a new file and
++/// upload it. `target` is the file's path in the media folder.
++pub(crate) fn media_tempfile(target: &Path) -> Result<tempfile::NamedTempFile, FileIoError> {
++    let folder = target.parent().unwrap_or(Path::new("."));
++    let dir = match folder.parent() {
++        Some(p) if !p.as_os_str().is_empty() => p,
++        _ => Path::new("."),
++    };
++    new_tempfile_in(dir)
++}
++
++/// Anki for Vita (engine/rslib): a written temporary file synced, then renamed to `target`,
++/// replacing a file there: a stop or a full memory card at any point leaves the whole file under
++/// its name, or the old one (AGENTS.md: every file is written atomically).
++pub(crate) fn persist_media_tempfile(
++    temp: tempfile::NamedTempFile,
++    target: &Path,
++) -> Result<(), FileIoError> {
++    temp.as_file().sync_all().context(FileIoSnafu {
++        path: target,
++        op: FileOp::Sync,
++    })?;
++    // the Vita's rename (sceIoRename) refuses an existing name
++    #[cfg(target_os = "vita")]
++    if target.exists() {
++        fs::remove_file(target).context(FileIoSnafu {
++            path: target,
++            op: FileOp::Remove,
++        })?;
++    }
++    temp.persist(target)?;
++    // the rename itself: the directory synced (on the Vita, newlib opens a directory with
++    // sceIoDopen and syncs it with sceIoSyncByFd; there, a failure is not an error)
++    #[cfg(all(unix, not(target_os = "vita")))]
++    if let Some(dir) = target.parent().filter(|d| !d.as_os_str().is_empty()) {
++        open_file(dir)?.sync_all().context(FileIoSnafu {
++            path: dir,
++            op: FileOp::Sync,
++        })?;
++    }
++    #[cfg(target_os = "vita")]
++    if let Some(dir) = target.parent().filter(|d| !d.as_os_str().is_empty()) {
++        if let Ok(d) = fs::File::open(dir) {
++            let _ = d.sync_all();
++        }
++    }
++    Ok(())
++}
++
++/// Anki for Vita (engine/rslib): `data` written to `target` through a synced temporary file.
++pub(crate) fn write_media_file(target: &Path, data: &[u8]) -> Result<(), FileIoError> {
++    let mut temp = media_tempfile(target)?;
++    temp.as_file_mut().write_all(data).context(FileIoSnafu {
++        path: target,
++        op: FileOp::Write,
++    })?;
++    persist_media_tempfile(temp, target)
++}
++
++/// Anki for Vita (engine/rslib): add_data_to_folder_uniquely's choice of name, with `write`
++/// putting the file under the path chosen (called at most once; not at all when a file with the
++/// same SHA-1 is there).
++pub(crate) fn add_to_folder_uniquely_with<'a>(
++    folder: &Path,
++    desired_name: &'a str,
++    sha1: Sha1Hash,
++    write: &mut dyn FnMut(&Path) -> Result<(), FileIoError>,
++) -> Result<Cow<'a, str>, FileIoError> {
+     let normalized_name = normalize_filename(desired_name);
+ 
+-    let mut target_path = folder.as_ref().join(normalized_name.as_ref());
++    let mut target_path = folder.join(normalized_name.as_ref());
+ 
+     let existing_file_hash = existing_file_sha1(&target_path)?;
+ 
+@@ -188,7 +264,7 @@ where
+     if lowercased_name != normalized_name {
+         // try again with the lowercased name (to_lowercase is idempotent)
+         return Ok(
+-            add_data_to_folder_uniquely(folder, &lowercased_name, data, sha1)?
++            add_to_folder_uniquely_with(folder, &lowercased_name, sha1, write)?
+                 .to_string()
+                 .into(),
+         );
+@@ -196,7 +272,7 @@ where
+ 
+     if existing_file_hash.is_none() {
+         // no file with that name that's also in lowercase exists yet
+-        write_file(&target_path, data)?;
++        write(&target_path)?;
+         return Ok(normalized_name);
+     }
+ 
+@@ -204,7 +280,7 @@ where
+     let hashed_name = add_hash_suffix_to_file_stem(normalized_name.as_ref(), &sha1);
+     target_path.set_file_name(&hashed_name);
+ 
+-    write_file(&target_path, data)?;
++    write(&target_path)?;
+     Ok(hashed_name.into())
+ }
+ 
+@@ -397,6 +473,8 @@ pub struct AddedFile {
+ ///
+ /// Because AnkiWeb did not previously enforce file name limits and invalid
+ /// characters, we'll need to rename the file if it is not valid.
++// Anki for Vita (engine/rslib): downloads use add_file_from_ankiweb_streamed (kept as it was)
++#[allow(dead_code)]
+ pub(crate) fn add_file_from_ankiweb(
+     media_folder: &Path,
+     fname: &str,
+@@ -409,7 +487,7 @@ pub(crate) fn add_file_from_ankiweb(
+     let (renamed_from, path) = if let Cow::Borrowed(_) = normalized {
+         let path = media_folder.join(normalized.as_ref());
+         debug!(fname = normalized.as_ref(), "write");
+-        write_file(&path, data)?;
++        write_media_file(&path, data)?;
+         (None, path)
+     } else {
+         // ankiweb sent us a non-normalized filename, so we'll rename it
+@@ -435,6 +513,77 @@ pub(crate) fn add_file_from_ankiweb(
+     })
+ }
+ 
++/// Anki for Vita (engine/rslib): add_file_from_ankiweb for a file read from `reader` (an entry
++/// of a downloaded zip): written to a temporary file as it is read, its SHA-1 computed on the way,
++/// so memory does not grow with the file. More than `max_len` bytes: an error.
++pub(crate) fn add_file_from_ankiweb_streamed(
++    media_folder: &Path,
++    fname: &str,
++    reader: &mut dyn Read,
++    max_len: u64,
++) -> Result<AddedFile> {
++    let normalized = normalize_filename(fname);
++    let first_path = media_folder.join(normalized.as_ref());
++    let mut temp = media_tempfile(&first_path)?;
++    let mut hasher = Sha1::new();
++    let mut buf = vec![0u8; 64 * 1024];
++    let mut total: u64 = 0;
++    loop {
++        let n = match reader.read(&mut buf) {
++            Ok(0) => break,
++            Ok(n) => n,
++            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
++            Err(e) => return Err(e.into()),
++        };
++        total += n as u64;
++        if total > max_len {
++            return Err(AnkiError::sync_error(
++                "afv-limit: a media file in the download is over 100 MiB",
++                crate::error::SyncErrorKind::Other,
++            ));
++        }
++        hasher.update(&buf[..n]);
++        temp.as_file_mut()
++            .write_all(&buf[..n])
++            .context(FileIoSnafu {
++                path: &first_path,
++                op: FileOp::Write,
++            })?;
++    }
++    let sha1: Sha1Hash = hasher.finalize().into();
++    let mut temp = Some(temp);
++    let (renamed_from, path) = if let Cow::Borrowed(_) = normalized {
++        debug!(fname = normalized.as_ref(), "write");
++        persist_media_tempfile(temp.take().unwrap(), &first_path)?;
++        (None, first_path)
++    } else {
++        let new_name = add_to_folder_uniquely_with(media_folder, fname, sha1, &mut |p| {
++            match temp.take() {
++                Some(t) => persist_media_tempfile(t, p),
++                None => Ok(()),
++            }
++        })?;
++        debug!(
++            fname,
++            rename_to = new_name.as_ref(),
++            "non-normalized filename received"
++        );
++        (
++            Some(fname.to_string()),
++            media_folder.join(new_name.as_ref()),
++        )
++    };
++    // a file with the same SHA-1 was there already: the temporary file goes
++    drop(temp);
++    let mtime = mtime_as_i64(path)?;
++    Ok(AddedFile {
++        fname: normalized.to_string(),
++        sha1,
++        mtime,
++        renamed_from,
++    })
++}
++
+ pub(crate) fn data_for_file(media_folder: &Path, fname: &str) -> Result<Option<Vec<u8>>> {
+     let mut file = match open_file(media_folder.join(fname)) {
+         Err(e) if e.is_not_found() => return Ok(None),
 diff --git a/rslib/src/sync/collection/download.rs b/rslib/src/sync/collection/download.rs
 index 72d9f33..6588a12 100644
 --- a/rslib/src/sync/collection/download.rs
@@ -204,10 +431,10 @@ index 5247a80..ece4a1e 100644
              .upload_response()
          {
 diff --git a/rslib/src/sync/http_client/full_sync.rs b/rslib/src/sync/http_client/full_sync.rs
-index d1e7d56..fd64eee 100644
+index d1e7d56..93412fd 100644
 --- a/rslib/src/sync/http_client/full_sync.rs
 +++ b/rslib/src/sync/http_client/full_sync.rs
-@@ -67,6 +67,50 @@ impl HttpSyncClient {
+@@ -67,6 +67,59 @@ impl HttpSyncClient {
          }
      }
  
@@ -227,6 +454,8 @@ index d1e7d56..fd64eee 100644
 +            len,
 +            &mut file,
 +            io_monitor,
++            // Anki for Vita (engine/rslib): no larger than a collection a client may upload
++            *crate::sync::request::MAXIMUM_SYNC_PAYLOAD_BYTES_UNCOMPRESSED,
 +        );
 +        let written = select! {
 +            _ = progress_fut => unreachable!(),
@@ -247,7 +476,14 @@ index d1e7d56..fd64eee 100644
 +    ) -> HttpResult<SyncResponse<UploadResponse>> {
 +        let (io_monitor, progress_fut) = self.full_sync_progress_monitor(true, progress);
 +        let mut reply = Vec::new();
-+        let output = self.request_streaming(SyncMethod::Upload, file, len, &mut reply, io_monitor);
++        let output = self.request_streaming(
++            SyncMethod::Upload,
++            file,
++            len,
++            &mut reply,
++            io_monitor,
++            crate::sync::http_client::io_monitor::REPLY_MAX,
++        );
 +        select! {
 +            _ = progress_fut => unreachable!(),
 +            out = output => out
@@ -259,18 +495,116 @@ index d1e7d56..fd64eee 100644
          &self,
          req: SyncRequest<Vec<u8>>,
 diff --git a/rslib/src/sync/http_client/io_monitor.rs b/rslib/src/sync/http_client/io_monitor.rs
-index 602b672..3e88bf1 100644
+index 602b672..8df26b6 100644
 --- a/rslib/src/sync/http_client/io_monitor.rs
 +++ b/rslib/src/sync/http_client/io_monitor.rs
-@@ -157,6 +157,77 @@ impl IoMonitor {
+@@ -110,7 +110,9 @@ impl IoMonitor {
+         let request_body_stream = encode_zstd_body_stream(self.wrap_stream(
+             true,
+             request_total,
+-            ReaderStream::new(Cursor::new(request_body)),
++            // Anki for Vita (engine/rslib): the body is zeroed when dropped (a login's holds the
++            // password)
++            ReaderStream::new(WipeOnDrop(Cursor::new(request_body))),
+         ));
+         let response_body_stream = async move {
+             let resp = request
+@@ -131,15 +133,43 @@ impl IoMonitor {
+                 response_total,
+                 decode_zstd_body_stream_for_client(resp.bytes_stream()),
+             );
+-            let mut reader =
++            let reader =
+                 StreamReader::new(response_stream.map_err(|e| {
+                     std::io::Error::new(ErrorKind::ConnectionAborted, format!("{e}"))
+                 }));
+-            let mut buf = Vec::with_capacity(response_total as usize);
+-            reader
+-                .read_to_end(&mut buf)
+-                .await
+-                .or_http_err(StatusCode::SEE_OTHER, "reading stream")?;
++            // Anki for Vita (engine/rslib): a reply held in memory is at most REPLY_MAX bytes,
++            // whatever the server declares (refused up front above it) or its zstd frame expands
++            // to. The buffer starts small and grows as the reply arrives, never past the size
++            // declared (when the reply keeps to it) nor REPLY_MAX: a declared size never allocates.
++            if response_total as u64 > REPLY_MAX {
++                return Err(reply_over_limit());
++            }
++            let declared = response_total as usize;
++            let limit = REPLY_MAX as usize;
++            let mut reader = reader;
++            let mut buf: Vec<u8> = Vec::with_capacity(declared.min(64 * 1024));
++            let mut chunk = vec![0u8; 64 * 1024];
++            loop {
++                let n = reader
++                    .read(&mut chunk)
++                    .await
++                    .or_http_err(StatusCode::SEE_OTHER, "reading stream")?;
++                if n == 0 {
++                    break;
++                }
++                let need = buf.len() + n;
++                if need > limit {
++                    return Err(reply_over_limit());
++                }
++                if need > buf.capacity() {
++                    let mut want = (buf.capacity() * 2).max(need);
++                    if declared >= need {
++                        want = want.min(declared);
++                    }
++                    buf.reserve_exact(want.min(limit) - buf.len());
++                }
++                buf.extend_from_slice(&chunk[..n]);
++            }
+             Ok::<_, HttpError>(buf)
+         };
+         select! {
+@@ -157,6 +187,125 @@ impl IoMonitor {
      }
  }
  
++/// Anki for Vita (engine/rslib): the largest reply a client holds in memory (a chunk of the
++/// collection, the note types and decks, media changes): 16 MiB.
++pub const REPLY_MAX: u64 = 16 * 1024 * 1024;
++
++/// Anki for Vita (engine/rslib): a request body zeroed when it is dropped.
++struct WipeOnDrop(Cursor<Vec<u8>>);
++
++impl tokio::io::AsyncRead for WipeOnDrop {
++    fn poll_read(
++        self: std::pin::Pin<&mut Self>,
++        cx: &mut std::task::Context<'_>,
++        buf: &mut tokio::io::ReadBuf<'_>,
++    ) -> std::task::Poll<std::io::Result<()>> {
++        std::pin::Pin::new(&mut self.get_mut().0).poll_read(cx, buf)
++    }
++}
++
++impl Drop for WipeOnDrop {
++    fn drop(&mut self) {
++        for b in self.0.get_mut().iter_mut() {
++            // SAFETY: a valid, aligned byte of this Vec
++            unsafe { std::ptr::write_volatile(b, 0) };
++        }
++    }
++}
++
++/// Anki for Vita (engine/rslib): the error of a reply over its limit ("afv-limit" tells the
++/// client's bridge it apart).
++fn reply_over_limit() -> HttpError {
++    HttpError {
++        code: StatusCode::PAYLOAD_TOO_LARGE,
++        context: "afv-limit: a reply from the server is over 16 MiB".into(),
++        source: None,
++    }
++}
++
 +impl IoMonitor {
 +    /// Anki for Vita (engine/rslib): as [IoMonitor::zstd_request_with_timeout], but the request body
 +    /// is read from `body` (`body_len` bytes, for the progress) and the decompressed response is
 +    /// written to `sink` as it arrives, so a full sync never holds a whole collection in memory.
-+    /// Returns the number of bytes written to `sink`.
++    /// A reply that declares more than `max_total` bytes is refused before it is read. Returns the
++    /// number of bytes written to `sink`.
 +    pub async fn zstd_request_streaming<B, W>(
 +        &self,
 +        request: RequestBuilder,
@@ -278,6 +612,7 @@ index 602b672..3e88bf1 100644
 +        body_len: u64,
 +        sink: &mut W,
 +        stall_duration: Duration,
++        max_total: u64,
 +    ) -> HttpResult<u64>
 +    where
 +        B: tokio::io::AsyncRead + Unpin + Send + Sync + 'static,
@@ -302,6 +637,16 @@ index 602b672..3e88bf1 100644
 +                .and_then(|v| v.to_str().ok())
 +                .and_then(|v| v.parse::<u32>().ok())
 +                .or_bad_request("missing original size")?;
++            if response_total as u64 > max_total {
++                return Err(HttpError {
++                    code: StatusCode::PAYLOAD_TOO_LARGE,
++                    context: format!(
++                        "afv-limit: a reply from the server is over {} MiB",
++                        max_total / (1024 * 1024)
++                    ),
++                    source: None,
++                });
++            }
 +            let response_stream = self.wrap_stream(
 +                false,
 +                response_total,
@@ -340,11 +685,28 @@ index 602b672..3e88bf1 100644
  /// Reqwest can't retry a redirected request as the body has been consumed, so
  /// we need to bubble it up to the sync driver to retry.
  fn map_redirect_to_error(resp: &Response) -> HttpResult<()> {
+@@ -169,6 +318,16 @@ fn map_redirect_to_error(resp: &Response) -> HttpResult<()> {
+             .or_bad_request("location was not in utf8")?;
+         None.or_permanent_redirect(location)?;
+     }
++    // Anki for Vita (engine/rslib): the client follows no redirect itself (its reqwest client has
++    // redirect::Policy::none, so a redirect never takes the sync header, which holds the host
++    // key, to another host): any other 3xx is an error, not a reply
++    if resp.status().is_redirection() {
++        return Err(HttpError {
++            code: resp.status(),
++            context: "a redirect other than 308 (not followed)".into(),
++            source: None,
++        });
++    }
+     Ok(())
+ }
+ 
 diff --git a/rslib/src/sync/http_client/mod.rs b/rslib/src/sync/http_client/mod.rs
-index 7366cfb..9bcce1f 100644
+index 7366cfb..001914d 100644
 --- a/rslib/src/sync/http_client/mod.rs
 +++ b/rslib/src/sync/http_client/mod.rs
-@@ -79,6 +79,37 @@ impl HttpSyncClient {
+@@ -79,6 +79,72 @@ impl HttpSyncClient {
              .map(SyncResponse::from_vec)
      }
  
@@ -357,6 +719,7 @@ index 7366cfb..9bcce1f 100644
 +        body_len: u64,
 +        sink: &mut W,
 +        io_monitor: IoMonitor,
++        max_total: u64,
 +    ) -> HttpResult<u64>
 +    where
 +        B: tokio::io::AsyncRead + Unpin + Send + Sync + 'static,
@@ -375,7 +738,41 @@ index 7366cfb..9bcce1f 100644
 +            .post(url)
 +            .header(&SYNC_HEADER_NAME, serde_json::to_string(&header).unwrap());
 +        io_monitor
-+            .zstd_request_streaming(request, body, body_len, sink, self.io_timeout)
++            .zstd_request_streaming(request, body, body_len, sink, self.io_timeout, max_total)
++            .await
++    }
++
++    /// Anki for Vita (engine/rslib): msync/downloadFiles, the zip written to `file` as it arrives
++    /// (at most MAX_INDIVIDUAL_MEDIA_FILE_SIZE + 8 MiB: the server's batch is its 2.5 MB target
++    /// and one file more).
++    pub(crate) async fn download_files_to_file(
++        &self,
++        request: SyncRequest<crate::sync::media::download::DownloadFilesRequest>,
++        mut file: tokio::fs::File,
++    ) -> HttpResult<u64> {
++        use crate::sync::media::protocol::MediaSyncMethod;
++        let header = SyncHeader {
++            sync_version: request.sync_version,
++            sync_key: self.sync_key.clone(),
++            client_ver: request.client_version,
++            session_key: self.session_key.clone(),
++        };
++        let body = request.data;
++        let len = body.len() as u64;
++        let url = MediaSyncMethod::DownloadFiles.as_sync_endpoint(&self.endpoint);
++        let request = self
++            .client
++            .post(url)
++            .header(&SYNC_HEADER_NAME, serde_json::to_string(&header).unwrap());
++        IoMonitor::new()
++            .zstd_request_streaming(
++                request,
++                std::io::Cursor::new(body),
++                len,
++                &mut file,
++                self.io_timeout,
++                crate::sync::media::MAX_INDIVIDUAL_MEDIA_FILE_SIZE as u64 + 8 * 1024 * 1024,
++            )
 +            .await
 +    }
 +
@@ -397,6 +794,215 @@ index ddac266..dcd218a 100644
          })
          .into_future();
          tracing::info!(%addr, "listening");
+diff --git a/rslib/src/sync/login.rs b/rslib/src/sync/login.rs
+index 0e61312..2f3363e 100644
+--- a/rslib/src/sync/login.rs
++++ b/rslib/src/sync/login.rs
+@@ -10,6 +10,7 @@ use crate::prelude::*;
+ use crate::sync::collection::protocol::SyncProtocol;
+ use crate::sync::http_client::HttpSyncClient;
+ use crate::sync::request::IntoSyncRequest;
++use crate::sync::request::SyncRequest;
+ 
+ #[derive(Clone, Default)]
+ pub struct SyncAuth {
+@@ -43,16 +44,19 @@ pub async fn sync_login<S: Into<String>>(
+     }
+     .try_into()?;
+     let client = HttpSyncClient::new(auth, client);
+-    let resp = client
+-        .host_key(
+-            HostKeyRequest {
+-                username: username.into(),
+-                password: password.into(),
+-            }
+-            .try_into_sync_request()?,
+-        )
+-        .await?
+-        .json()?;
++    // Anki for Vita (engine/rslib): this copy of the password is zeroed once serialized; the
++    // serialized body is zeroed once sent (io_monitor's WipeOnDrop)
++    let mut req = HostKeyRequest {
++        username: username.into(),
++        password: password.into(),
++    };
++    let data = serde_json::to_vec(&req);
++    // SAFETY: zero bytes keep the String valid UTF-8
++    for b in unsafe { req.password.as_bytes_mut() } {
++        unsafe { std::ptr::write_volatile(b, 0) };
++    }
++    let request: SyncRequest<HostKeyRequest> = data?.try_into_sync_request()?.into_output_type();
++    let resp = client.host_key(request).await?.json()?;
+     Ok(SyncAuth {
+         hkey: resp.key,
+         endpoint: None,
+diff --git a/rslib/src/sync/media/download.rs b/rslib/src/sync/media/download.rs
+index 345f399..65756b6 100644
+--- a/rslib/src/sync/media/download.rs
++++ b/rslib/src/sync/media/download.rs
+@@ -4,6 +4,8 @@
+ use std::collections::HashMap;
+ use std::io;
+ use std::io::Read;
++use std::io::Seek;
++use std::io::SeekFrom;
+ use std::path::Path;
+ 
+ use serde::Deserialize;
+@@ -13,6 +15,7 @@ use crate::error;
+ use crate::error::AnkiError;
+ use crate::error::SyncErrorKind;
+ use crate::media::files::add_file_from_ankiweb;
++use crate::media::files::add_file_from_ankiweb_streamed;
+ use crate::media::files::AddedFile;
+ 
+ #[derive(Debug, Serialize, Deserialize)]
+@@ -20,6 +23,8 @@ pub struct DownloadFilesRequest {
+     pub files: Vec<String>,
+ }
+ 
++// Anki for Vita (engine/rslib): downloads use extract_zip_file_into_media_folder (kept as it was)
++#[allow(dead_code)]
+ pub(crate) fn extract_into_media_folder(
+     media_folder: &Path,
+     zip: Vec<u8>,
+@@ -52,3 +57,96 @@ pub(crate) fn extract_into_media_folder(
+ 
+     Ok(output)
+ }
++
++/// Anki for Vita (engine/rslib): the largest _meta (the zip's names; about 150 bytes a file)
++const META_MAX: u64 = 1024 * 1024;
++/// Anki for Vita (engine/rslib): the largest central directory taken (about 100 bytes a file)
++const CENTRAL_DIRECTORY_MAX: u64 = 1024 * 1024;
++
++fn malformed(what: &str) -> AnkiError {
++    AnkiError::sync_error(format!("malformed zip: {what}"), SyncErrorKind::Other)
++}
++
++/// Anki for Vita (engine/rslib): the zip's end record read before the zip crate parses its
++/// directory: at most `max_entries` entries (the files asked for and _meta), a directory of at
++/// most CENTRAL_DIRECTORY_MAX bytes, no zip64 (a server's batch never needs it), so that parsing
++/// it takes bounded memory whatever the server sent.
++fn check_end_record(file: &mut std::fs::File, max_entries: usize) -> error::Result<()> {
++    let len = file.seek(SeekFrom::End(0))?;
++    let tail_len = len.min(22 + 65535);
++    file.seek(SeekFrom::Start(len - tail_len))?;
++    let mut tail = vec![0u8; tail_len as usize];
++    file.read_exact(&mut tail)?;
++    file.seek(SeekFrom::Start(0))?;
++    // the last end-of-central-directory signature whose comment reaches the end exactly
++    let mut at = None;
++    for i in (0..tail.len().saturating_sub(21)).rev() {
++        if tail[i..i + 4] == [0x50, 0x4b, 0x05, 0x06] {
++            let comment = u16::from_le_bytes([tail[i + 20], tail[i + 21]]) as usize;
++            if i + 22 + comment == tail.len() {
++                at = Some(i);
++                break;
++            }
++        }
++    }
++    let i = at.ok_or_else(|| malformed("no end record"))?;
++    let u16_at = |o: usize| u16::from_le_bytes([tail[i + o], tail[i + o + 1]]);
++    let u32_at = |o: usize| u32::from_le_bytes([tail[i + o], tail[i + o + 1], tail[i + o + 2], tail[i + o + 3]]);
++    let (disk, cd_disk, here, total) = (u16_at(4), u16_at(6), u16_at(8), u16_at(10));
++    let (cd_size, cd_offset) = (u32_at(12), u32_at(16));
++    if disk != 0 || cd_disk != 0 || here != total || total == 0xFFFF || cd_size == u32::MAX || cd_offset == u32::MAX {
++        return Err(malformed("split or zip64"));
++    }
++    if total as usize > max_entries || cd_size as u64 > CENTRAL_DIRECTORY_MAX {
++        return Err(malformed("more files than asked for"));
++    }
++    Ok(())
++}
++
++/// Anki for Vita (engine/rslib): extract_into_media_folder for a zip in a file (the download,
++/// streamed to it): each file is streamed out through a temporary file, so memory does not grow
++/// with the zip or its largest file. `asked`: the number of files the request named.
++pub(crate) fn extract_zip_file_into_media_folder(
++    media_folder: &Path,
++    mut file: std::fs::File,
++    asked: usize,
++) -> error::Result<Vec<AddedFile>> {
++    use crate::sync::media::MAX_INDIVIDUAL_MEDIA_FILE_SIZE;
++    check_end_record(&mut file, asked + 1)?;
++    let mut zip = zip::ZipArchive::new(file)?;
++    if zip.len() > asked + 1 {
++        return Err(malformed("more files than asked for"));
++    }
++    let fmap: HashMap<String, String> = {
++        let meta_file = zip.by_name("_meta")?;
++        if meta_file.size() > META_MAX {
++            return Err(malformed("_meta too large"));
++        }
++        serde_json::from_reader(meta_file.take(META_MAX))?
++    };
++    let mut output = Vec::with_capacity(fmap.len().min(asked));
++
++    for i in 0..zip.len() {
++        let mut file = zip.by_index(i)?;
++        if file.name() == "_meta" {
++            continue;
++        }
++        let real_name = fmap
++            .get(file.name())
++            .ok_or_else(|| AnkiError::sync_error("malformed zip", SyncErrorKind::Other))?;
++        if file.size() > MAX_INDIVIDUAL_MEDIA_FILE_SIZE as u64 {
++            // over rslib's own limit for a media file (a server takes no such file): skipped, and
++            // the sync carries on
++            continue;
++        }
++        let added = add_file_from_ankiweb_streamed(
++            media_folder,
++            real_name,
++            &mut file,
++            MAX_INDIVIDUAL_MEDIA_FILE_SIZE as u64,
++        )?;
++        output.push(added);
++    }
++
++    Ok(output)
++}
+diff --git a/rslib/src/sync/media/syncer.rs b/rslib/src/sync/media/syncer.rs
+index 3e15912..b73b4d1 100644
+--- a/rslib/src/sync/media/syncer.rs
++++ b/rslib/src/sync/media/syncer.rs
+@@ -156,14 +156,27 @@ impl MediaSyncer {
+                     .take(MAX_MEDIA_FILES_IN_ZIP)
+                     .map(ToOwned::to_owned)
+                     .collect();
+-                let zip_data = self
+-                    .client
+-                    .download_files(DownloadFilesRequest { files: batch }.try_into_sync_request()?)
+-                    .await?
+-                    .data;
+-                let download_batch =
+-                    download::extract_into_media_folder(self.mgr.media_folder.as_path(), zip_data)?
+-                        .into_iter();
++                // Anki for Vita (engine/rslib): the zip streamed into a temporary file beside the
++                // media folder, and its files streamed out of it: memory does not grow with the
++                // batch or its largest file
++                let asked = batch.len();
++                let zip_temp = crate::media::files::media_tempfile(
++                    &self.mgr.media_folder.join("_"),
++                )?;
++                let sink = tokio::fs::File::from_std(zip_temp.as_file().try_clone()?);
++                self.client
++                    .download_files_to_file(
++                        DownloadFilesRequest { files: batch }.try_into_sync_request()?,
++                        sink,
++                    )
++                    .await?;
++                let download_batch = download::extract_zip_file_into_media_folder(
++                    self.mgr.media_folder.as_path(),
++                    zip_temp.as_file().try_clone()?,
++                    asked,
++                )?
++                .into_iter();
++                drop(zip_temp);
+                 let len = download_batch.len();
+                 dl_fnames = &dl_fnames[len..];
+                 downloaded.extend(download_batch);
 diff --git a/rslib/src/sync/request/header_and_stream.rs b/rslib/src/sync/request/header_and_stream.rs
 index 917bd1c..3cc01ba 100644
 --- a/rslib/src/sync/request/header_and_stream.rs

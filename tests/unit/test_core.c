@@ -115,6 +115,13 @@ static void test_names(void)
     CHECK(afv_name_field_why("e\xCC\x81", 3));                           /* NFD */
     CHECK(afv_name_field_why("\xE8\xAA\xAD\xE3\x81\xBF", 6) == NULL); /* 読み */
     CHECK(afv_name_notetype_why("Lapis", 5) == NULL && afv_name_notetype_why("La\"pis", 6));
+    /* the full NFC table (F2): a CJK compatibility ideograph, ANGSTROM SIGN, OHM SIGN, a combining
+     * acute or kana voicing mark are refused; NFC text with precomposed letters is taken */
+    CHECK(afv_name_notetype_why("PC\xEF\xA4\x80", 5) && afv_name_notetype_why("PA\xE2\x84\xAB", 5));
+    CHECK(afv_name_field_why("\xE2\x84\xA6", 3) && afv_name_field_why("e\xCC\x81", 3) &&
+          afv_name_field_why("\xE3\x81\x8B\xE3\x82\x99", 6));
+    CHECK(!afv_name_field_why("caf\xC3\xA9", 5) && !afv_name_field_why("\xE3\x81\x8C\xE3\x81\xA3\xE3\x81\x93\xE3\x81\x86", 12));
+    CHECK(afv_name_nfc_suspect("\xE5\xAD\xA6\xE6\xA0\xA1", 6) == 0); /* 学校 */
     CHECK(afv_name_notetype_file("lapis-1.7.0.json", 16));
     CHECK(!afv_name_notetype_file("lapis.txt", 9));
     CHECK(!afv_name_notetype_file("../a.json", 9));
@@ -729,6 +736,12 @@ static void test_inbox(void)
         CHECK(afv_inbox_add(&env, &a, &k) == 0 && result_is("evil", "e1", "added", 0) && result_is("evil", "e2", "rejected", 0));
         CHECK(!inbox_has("evil", "e2.json")); /* (final and reported now) */
     }
+    /* F3: a duplicate_check field that is not NFC (café decomposed) is refused: it could never equal
+     * the stored (NFC) text */
+    note_file("rubi", "nf", "{\"v\":1,\"id\":\"nf\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                            "\"fields\":{\"Front\":\"cafe\\u0301\"},\"duplicate_check\":{\"fields\":[\"Front\"]},"
+                            "\"created\":1792399802}");
+    CHECK(afv_inbox_add(&env, &a, &k) == 0 && result_is("rubi", "nf", "rejected", 0));
     /* F4: the GUID check first: a note with the GUID of the collection's 甲 and the keys of its 乙 is
      * exists (甲), not a duplicate of 乙 */
     f.notes[f.n_notes].nid = 1792399800001LL;

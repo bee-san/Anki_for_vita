@@ -35,5 +35,8 @@ const char *afv_name_notetype_why(const char *s, size_t n);
 int afv_name_fold_eq(const char *a, const char *b);
 /* 1 when the n bytes hold Unicode white space (White_Space, as Rust's char::is_whitespace), or are not UTF-8. */
 int afv_name_has_space(const char *s, size_t n);
+/* 1 when the n bytes hold a code point NFC changes or may compose (nfc_qc.h), or are not UTF-8: not
+ * text rslib stores as it is. */
+int afv_name_nfc_suspect(const char *s, size_t n);
 
 #endif

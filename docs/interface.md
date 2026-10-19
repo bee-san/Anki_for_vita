@@ -185,6 +185,9 @@ The keys:
     - a standard note type (`"type": 0`); cloze note types are not taken;
     - 1-64 fields with non-empty names, unique as Anki compares them (case-insensitively); 1-32
       templates;
+    - its name and its field names in the form Anki stores unchanged: in NFC, with no `"` in the name,
+      and no `:`, `{`, `}` or `"` in a field name, which does not start with `#`, `/`, `^` or a space or
+      end with a space;
     - the app takes the whole definition as Anki reads a schema-11 note type, except the id, the
       modification time and the sync state, which it sets: the file's id when no note type has it,
       else a new one; now; and those of a new note type.
@@ -206,7 +209,8 @@ The keys:
   type whose listed fields equal this note's, after the normalisation of the duplicate index
   (below): the first listed field compared as an index key, the second (when there is one) as its
   reading, with katakana folded to hiragana, and any others as keys. A field over 4,096 bytes is not
-  compared, so it finds no note, and neither does a first listed field that is empty once normalised. When there is a note, this one is not added, and its result is
+  compared, so it finds no note, and neither does a first listed field that is empty once normalised.
+  A listed field that is not in NFC (Anki's normal form, in which it stores the note) rejects the note. When there is a note, this one is not added, and its result is
   `duplicate`. Absent, there is no such check. The GUID check always applies.
 
 The note gets the cards Anki makes for it, and at least one, as Anki does. Its media files go into

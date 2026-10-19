@@ -1113,6 +1113,15 @@ static int process(Batch *b)
         }
         if (nt->status)
             continue;
+        for (int k = 0; k < nt->n_dup && !nt->status; k++)
+            if (afv_name_nfc_suspect(nt->ordered[nt->dup_idx[k]], strlen(nt->ordered[nt->dup_idx[k]]))) {
+                /* rslib stores the note in NFC: a field that is not would never equal the stored text,
+                 * so the duplicate check could not work (audit-afv-engine F3) */
+                nt->status = S_REJECTED;
+                nt->message = "a duplicate_check field is not in NFC (Anki's normal form): normalise it first";
+            }
+        if (nt->status)
+            continue;
         nt->dup_ok = 1;
         for (int k = 0; k < nt->n_dup; k++) {
             size_t n = strlen(nt->ordered[nt->dup_idx[k]]);

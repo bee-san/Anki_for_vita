@@ -1,6 +1,7 @@
 #include "names.h"
 
 #include "casefold.h"
+#include "nfc_qc.h"
 
 #include <string.h>
 
@@ -209,13 +210,37 @@ static int uni_space(unsigned long c)
            c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
 }
 
-/* A combining mark of the decomposed forms (NFD) of Latin, Greek, Cyrillic, kana and Hangul: a
- * conservative test of NFC (rslib normalises names to NFC, which would change such a name). */
+/* A code point a string in NFC may not hold as it is (nfc_qc.h: NFC_Quick_Check No or Maybe): rslib
+ * stores names and fields in NFC, which would change it, or may, by composing it with what comes
+ * before (audit-afv-engine F2, F3). */
 static int combining(unsigned long c)
 {
-    return (c >= 0x0300 && c <= 0x036F) || (c >= 0x1AB0 && c <= 0x1AFF) || (c >= 0x1DC0 && c <= 0x1DFF) ||
-           (c >= 0x20D0 && c <= 0x20FF) || (c >= 0xFE20 && c <= 0xFE2F) || c == 0x3099 || c == 0x309A ||
-           (c >= 0x1100 && c <= 0x11FF) || (c >= 0xA960 && c <= 0xA97F) || (c >= 0xD7B0 && c <= 0xD7FF);
+    size_t lo = 0, hi = sizeof(afv_nfc_qc) / sizeof(afv_nfc_qc[0]);
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (c < afv_nfc_qc[mid][0])
+            hi = mid;
+        else if (c > afv_nfc_qc[mid][1])
+            lo = mid + 1;
+        else
+            return 1;
+    }
+    return 0;
+}
+
+int afv_name_nfc_suspect(const char *s, size_t n)
+{
+    const unsigned char *p = (const unsigned char *)s;
+    size_t left = n;
+    while (left) {
+        unsigned long cp;
+        size_t k = next_cp(p, left, &cp);
+        if (!k || combining(cp))
+            return 1;
+        p += k;
+        left -= k;
+    }
+    return 0;
 }
 
 const char *afv_name_field_why(const char *s, size_t n)

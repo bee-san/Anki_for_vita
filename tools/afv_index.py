@@ -331,6 +331,12 @@ def indexed(request, notetype):
     return not request.notetypes or any(lower(n) == nt for n in request.notetypes)
 
 
+def type_indexed(request, notetype, names):
+    """A note type of the index (afv_index_notetype's 1): the request names it, or names no note type,
+    and it has the key field."""
+    return indexed(request, notetype) and find_field(names, request.key) >= 0
+
+
 def note_key(request, notetype, names, flds):
     """(key or None, too_long) of one note: its note type's name and field names, notes.flds (bytes)."""
     flds = flds.encode("utf-8") if isinstance(flds, str) else flds
@@ -377,6 +383,8 @@ def build(notes, request, source_mod_ms=0, built_ms=0, max_keys=0):
     """The index of notes ((notetype name, field names, flds) triples) as bytes, and its stats."""
     keys, n_notes, keyed, too_long = [], 0, 0, 0
     for notetype, names, flds in notes:
+        if not type_indexed(request, notetype, names):
+            continue  # not counted: the engine gives only the index's note types' notes
         n_notes += 1
         k, long_ = note_key(request, notetype, names, flds)
         too_long += long_

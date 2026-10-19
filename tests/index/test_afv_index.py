@@ -318,8 +318,9 @@ class Files(Collections, unittest.TestCase):
             want, got, stats, cstats = self.build_both(col)
             self.assertEqual(got, want, f"schema {schema}: the C builder's file is not the reference's")
             self.assertTrue(cstats["exact"] and cstats["passes"] == 1)
-            self.assertEqual((cstats["keys"], cstats["keyed"], cstats["notes"]), (stats["keys"], stats["keyed"], 4000))
-            self.assertEqual(stats["keyed"], 4000 - 400 - 200)  # no Basic note, no picture-only one
+            self.assertEqual((cstats["keys"], cstats["keyed"], cstats["notes"]), (stats["keys"], stats["keyed"], 3600))
+            self.assertEqual(stats["notes"], 4000 - 400)        # the Basic notes' type has no Expression field
+            self.assertEqual(stats["keyed"], 4000 - 400 - 200)  # nor a picture-only note a key
             self.assertLess(stats["keys"], stats["keyed"])      # the duplicates are one key
             files[schema] = want
             self.assertIsNotNone(ref.check(want, ref.parse_request(REQUEST).hash()))

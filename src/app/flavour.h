@@ -7,14 +7,13 @@
 
 #include "engine.h"
 
+/* The version shown is AFV_APP_VERSION, the whole build's (src/core/engine.h, overridable): the test build
+ * gives its own, "0.1.0-test.1" (vita/CMakeLists.txt, host/tests/CMakeLists.txt), so the engine's
+ * interface.json and every page say the same. */
+#define AFV_BUILD_VERSION AFV_APP_VERSION
 #ifdef AFV_TEST_BUILD
-#ifndef AFV_TEST_TAG
-#define AFV_TEST_TAG "test.1"
-#endif
-#define AFV_BUILD_VERSION AFV_APP_VERSION "-" AFV_TEST_TAG
 #define AFV_VERBOSE 1
 #else
-#define AFV_BUILD_VERSION AFV_APP_VERSION
 #define AFV_VERBOSE 0
 #endif
 

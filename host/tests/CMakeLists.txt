@@ -47,7 +47,7 @@ add_library(afv_app_common STATIC ${AFV_APP_SRC})
 target_link_libraries(afv_app_common PUBLIC afv_test_sdk)
 # The owner's test build (src/app/flavour.h): the same code with AFV_TEST_BUILD.
 add_library(afv_app_common_test STATIC ${AFV_APP_SRC})
-target_compile_definitions(afv_app_common_test PUBLIC AFV_TEST_BUILD=1)
+target_compile_definitions(afv_app_common_test PUBLIC AFV_TEST_BUILD=1 AFV_APP_VERSION="0.1.0-test.1")
 target_link_libraries(afv_app_common_test PUBLIC afv_test_sdk)
 
 add_executable(afv-applog-tests ${AFV_ROOT}/host/tests/test_applog.c)

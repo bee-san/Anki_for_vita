@@ -10,7 +10,9 @@ cmake --build build/app-host
 ctest --test-dir build/app-host --output-on-failure
 # every suite runs with both sanitizers' runtimes linked in
 for t in build/app-host/afv-*-tests; do
-  nm "$t" | grep -q ' __asan_init' && nm "$t" | grep -q ' __ubsan_handle' || { echo "app-host: $t has no ASan or UBSan" >&2; exit 1; }
+  syms=$(nm "$t") # (whole: grep -q would end nm early, and pipefail would read that as a failure)
+  grep -q ' __asan_init' <<< "$syms" && grep -q ' __ubsan_handle' <<< "$syms" ||
+    { echo "app-host: $t has no ASan or UBSan" >&2; exit 1; }
 done
 echo "== ASan and UBSan in all $(ls build/app-host/afv-*-tests | wc -l) suites"
 echo "== the tools' tests"

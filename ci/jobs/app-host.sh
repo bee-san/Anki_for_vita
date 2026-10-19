@@ -8,6 +8,11 @@ echo "== cmake $(cmake --version | head -1 | cut -d' ' -f3), $(${CC:-cc} --versi
 cmake -S host/tests -B build/app-host -G Ninja -DAFV_SANITIZE=ON
 cmake --build build/app-host
 ctest --test-dir build/app-host --output-on-failure
+# every suite runs with both sanitizers' runtimes linked in
+for t in build/app-host/afv-*-tests; do
+  nm "$t" | grep -q ' __asan_init' && nm "$t" | grep -q ' __ubsan_handle' || { echo "app-host: $t has no ASan or UBSan" >&2; exit 1; }
+done
+echo "== ASan and UBSan in all $(ls build/app-host/afv-*-tests | wc -l) suites"
 echo "== the tools' tests"
 python3 -m unittest discover -s tools/tests -p 'test_*.py' -v
 echo "== app-host OK"

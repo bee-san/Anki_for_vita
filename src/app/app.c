@@ -198,15 +198,11 @@ static void utc_words(int64_t utc, char *out, size_t cap)
 
 /* ---------------- what is on the card ---------------- */
 
-/* 1 while a sign-in or a sync runs: the engine is the worker's then (engine.h: one call at a time;
- * its file layer has no lock: audit-afv-deep F1), so the main thread calls none of it and the pages
- * keep the account and the extra-roots file as they last read them; the job's end reads them again. */
-static int engine_busy(void)
-{
-    AfvJobState s;
-    afv_job_state(&s);
-    return s.kind == AFV_JOB_SIGN_IN || s.kind == AFV_JOB_SYNC || s.kind == AFV_JOB_SELFTEST;
-}
+/* 1 while any job runs (a sign-in, a sync, a self-test or a count), until it is reaped: the worker's
+ * file work is then its own (engine.h: one call at a time from one worker thread; audit-afv-app B2,
+ * audit-afv-deep F1), so the main thread calls nothing of the engine and the pages keep the account
+ * and the extra-roots file as they last read them; reap() reads them again. */
+static int engine_busy(void) { return afv_job_busy(); }
 
 /* The extra-roots file's first certificate, for the Account page and the trust questions. */
 static void read_roots(void)
@@ -874,6 +870,7 @@ static void reap(void)
     }
 #endif
     else {
+        refresh_account(); /* (kept as it was while the count ran) */
         counts = r.counts;
         counts_valid = r.rc == AFV_OK;
         afv_log("inbox: %d apps (%d more), %d entries read, rc=%d%s", r.counts.clients, r.counts.more_clients,

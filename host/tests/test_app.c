@@ -730,6 +730,36 @@ static void no_engine_call_while_a_sync_runs(void)
     nothing_held("a sync with page changes");
 }
 
+/* audit-afv-app B2: the two threads' file work overlapped. While the sync is held open, the worker
+ * reads the account through vita_fs in a loop (as the engine's stages read files) and the test presses
+ * Start and changes pages 1,000 times: the page calls nothing of the engine, and none of the worker's
+ * reads fails. After the reap the pages read the account again. */
+static void the_worker_s_file_work_and_the_pages_overlap(void)
+{
+    AfvFakeStep gated = {0};
+    fresh_card();
+    TEST_ASSERT(afv_fake_account(OWN "/", USER, 0) == 0);
+    afv_fake_roots_file(1);
+    snprintf(afv_fake_pin, sizeof(afv_fake_pin), "%s", afv_fake_roots.file_sha256);
+    start_app();
+    gated.gate = 1;
+    gated.save = 1;
+    afv_fake_script(&gated);
+    afv_fake_busy_reads = 1;
+    press(CROSS);
+    wait_gate();
+    for (int i = 0; i < 1000; i++)
+        press(i % 3 ? SCE_CTRL_START : SCE_CTRL_SELECT);
+    afv_fake_busy_reads = 0;
+    TEST_CHECK_(afv_fake_reads > 100 && afv_fake_read_fails == 0, "%d of %d reads failed", afv_fake_read_fails,
+                afv_fake_reads);
+    TEST_CHECK_(afv_fake_overlaps == 0, "%d engine calls from the page during the sync", afv_fake_overlaps);
+    afv_fake_open();
+    wait_idle();
+    TEST_CHECK(afv_fake_overlaps == 0 && afv_fake_ncalls == 1);
+    nothing_held("a sync with its file work and the pages overlapped");
+}
+
 static int all_zero(const char *p, size_t n)
 {
     for (size_t i = 0; i < n; i++)
@@ -1655,6 +1685,7 @@ TEST_LIST = {
     {"the_pin_on_the_account_page", the_pin_on_the_account_page},
     {"an_unreadable_extra_roots_file", an_unreadable_extra_roots_file},
     {"no_engine_call_while_a_sync_runs", no_engine_call_while_a_sync_runs},
+    {"the_worker_s_file_work_and_the_pages_overlap", the_worker_s_file_work_and_the_pages_overlap},
     {"the_password_is_wiped_when_the_engine_returns", the_password_is_wiped_when_the_engine_returns},
     {"the_reap_wipes_a_leftover_password", the_reap_wipes_a_leftover_password},
 #ifdef AFV_TEST_BUILD

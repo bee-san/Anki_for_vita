@@ -48,6 +48,9 @@ extern AfvPlatform afv_fake_platform;
 /* Calls of the account, extra-roots, trust or sign-out functions made while a sign-in or a sync was
  * inside the engine (engine.h: one call at a time; audit-afv-deep F1): the app must make none. */
 extern int afv_fake_overlaps;
+/* While a gated call waits, read the account through vita_fs in a loop, as the real engine's stages read
+ * files (audit-afv-app B2's harness): afv_fake_busy_reads on, the reads made and those that failed. */
+extern int afv_fake_busy_reads, afv_fake_reads, afv_fake_read_fails;
 extern AfvExtraRoots afv_fake_roots;
 extern int afv_fake_roots_rc, afv_fake_roots_reads;
 extern int afv_fake_trust_rc;       /* what afv_sync_trust returns, before it checks anything (0: it does) */

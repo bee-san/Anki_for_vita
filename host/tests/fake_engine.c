@@ -25,6 +25,7 @@ static int in_call; /* a sign-in, a sync or a self-test is inside the fake (unde
 int afv_fake_selftest_rc[5], afv_fake_selftest_calls;
 char afv_fake_selftest_host[64];
 int afv_fake_overlaps;
+int afv_fake_busy_reads, afv_fake_reads, afv_fake_read_fails;
 AfvExtraRoots afv_fake_roots;
 
 static void enter(int on)
@@ -69,6 +70,7 @@ void afv_fake_reset(void)
     afv_fake_trusted[0] = afv_fake_pin[0] = '\0';
     last_sync = 0;
     afv_fake_overlaps = in_call = 0;
+    afv_fake_busy_reads = afv_fake_reads = afv_fake_read_fails = 0;
     memset(afv_fake_selftest_rc, 0, sizeof(afv_fake_selftest_rc));
     afv_fake_selftest_calls = 0;
     afv_fake_selftest_host[0] = '\0';
@@ -238,7 +240,16 @@ static const AfvFakeStep *run_step(AfvArena *a, const AfvSyncUi *ui, AfvFakeCall
                 *cancelled = 1;
                 break;
             }
-            usleep(1000);
+            if (afv_fake_busy_reads) { /* the worker's own file work, through the same file layer */
+                AfvAccount acc;
+                int rc = afv_account_read(card(), AFV_APP_ROOT, &acc);
+                afv_account_wipe(&acc);
+                pthread_mutex_lock(&gate_lock);
+                afv_fake_reads++;
+                afv_fake_read_fails += rc != 0;
+                pthread_mutex_unlock(&gate_lock);
+            } else
+                usleep(1000);
         }
         pthread_mutex_lock(&gate_lock);
         at_gate = opened = 0;

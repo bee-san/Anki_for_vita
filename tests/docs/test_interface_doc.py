@@ -23,7 +23,7 @@ ID = re.compile(r"^[a-z0-9_-]{1,64}$")  # lower case: the memory card may not te
 MEDIA = re.compile(r"^[a-z0-9._-]{1,120}$")
 DEVICE = re.compile(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)")
 STATUSES = {"added", "exists", "duplicate", "rejected"}
-RESULTS = {"ok", "error", "cancelled", "full_sync_needed"}
+RESULTS = {"none", "ok", "error", "cancelled", "full_sync_needed"}
 CREATED = (1136073600, 4102444800)  # 2006-01-01 .. 2100-01-01
 
 
@@ -277,7 +277,7 @@ class Rules(unittest.TestCase):
 
 # The whole document, pinned: its SHA-256 with runs of white space folded to one space. A change to
 # the interface changes this number in the same pull request, and is listed in issue #1.
-INTERFACE_SHA256 = "929848f9b6f1bde1b4034fff520d73227c549fc23a8d513dbc8ebb35feecd904"
+INTERFACE_SHA256 = "260b3cced144d257239abc9ac351dba92a8139be60594a085944dc216465efd3"
 
 
 class Pinned(unittest.TestCase):

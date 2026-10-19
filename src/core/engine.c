@@ -1,0 +1,630 @@
+#include "engine.h"
+
+#include <string.h>
+
+#include "afv_rslib.h"
+#include "errors.h"
+#include "inbox.h"
+#include "jstream.h"
+#include "port.h"
+#include "store_rslib.h"
+
+#define ARENA_BYTES ((size_t)12 * 1024 * 1024) /* the inbox's batches and one media file (inbox.h) */
+#define SQLITE_CACHE_KIB 2048                  /* the bridge's Vita setting (engine/rslib/tests/ram.sh) */
+#define SQLITE_SOFT_HEAP_KIB 4096
+#define IO_TIMEOUT_SECS 30                     /* rslib's default */
+
+static AfvPlatform P;
+static AfvSyncStats last_stats;
+static int started;
+
+/* ---------------- small things ---------------- */
+
+static void elog(const char *fmt, ...)
+{
+    char line[200];
+    va_list ap;
+    if (!P.log)
+        return;
+    va_start(ap, fmt);
+    afv_vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    P.log(P.ud, line);
+}
+
+static int path(char *out, size_t cap, const char *rel)
+{
+    int n = afv_snprintf(out, cap, "%s/%s", P.root, rel);
+    return n < 0 || (size_t)n >= cap ? AFV_E_TOO_LARGE : 0;
+}
+
+static void wipe(volatile void *p, size_t n)
+{
+    volatile uint8_t *b = (volatile uint8_t *)p;
+    while (n--)
+        *b++ = 0;
+}
+
+static int64_t now_s(void)
+{
+    return P.unix_time ? P.unix_time(P.ud) : 0;
+}
+
+typedef struct {
+    AfvSink sink;
+    char *buf;
+    size_t len, cap;
+} Fixed;
+
+static int fixed_write(void *ud, const void *p, size_t n)
+{
+    Fixed *f = (Fixed *)ud;
+    if (n >= f->cap - f->len)
+        return AFV_E_TOO_LARGE;
+    memcpy(f->buf + f->len, p, n);
+    f->len += n;
+    f->buf[f->len] = '\0';
+    return 0;
+}
+
+static void fixed_init(Fixed *f, char *buf, size_t cap)
+{
+    memset(f, 0, sizeof(*f));
+    f->sink.write = fixed_write;
+    f->sink.ud = f;
+    f->buf = buf;
+    f->cap = cap;
+    buf[0] = '\0';
+}
+
+/* A string or number member of a small JSON object. */
+static int json_get(const char *json, size_t n, const char *key, char *out, size_t cap, int64_t *num)
+{
+    AfvJp p;
+    char str[1024];
+    afv_jp_init_mem(&p, json, n, str, sizeof(str));
+    if (afv_jp_next(&p) != AFV_JP_OBJ)
+        return AFV_E_PARSE;
+    for (;;) {
+        AfvJpTok t = afv_jp_next(&p);
+        if (t != AFV_JP_KEY)
+            return AFV_E_PARSE;
+        if (afv_jp_str_is(&p, key)) {
+            t = afv_jp_next(&p);
+            if (out && t == AFV_JP_STR && !p.trunc && p.str_len < cap) {
+                memcpy(out, p.str, p.str_len + 1);
+                wipe(str, sizeof(str));
+                return 0;
+            }
+            if (num && t == AFV_JP_NUM)
+                return afv_jp_int(&p, num) ? AFV_E_PARSE : 0;
+            return AFV_E_PARSE;
+        }
+        if (afv_jp_skip(&p))
+            return AFV_E_PARSE;
+    }
+}
+
+/* ---------------- interface.json, status.json ---------------- */
+
+int afv_engine_start(const AfvPlatform *p)
+{
+    static const char json[] = "{\"v\":1,\"app\":\"" AFV_APP_NAME "\",\"app_version\":\"" AFV_APP_VERSION
+                               "\",\"interfaces\":[1]}\n";
+    char dir[AFV_PATH_MAX];
+    int rc;
+    P = *p;
+    started = 1;
+    P.fs->mkdir(P.fs->ud, P.root);
+    if ((rc = path(dir, sizeof(dir), AFV_PRIVATE)))
+        return rc;
+    P.fs->mkdir(P.fs->ud, dir);
+    if ((rc = path(dir, sizeof(dir), "interface.json")))
+        return rc;
+    return afv_fs_replace(P.fs, dir, json, sizeof(json) - 1);
+}
+
+/* The host name of an endpoint (never a user name, a path or a key). */
+static void host_of(const char *endpoint, char *out, size_t cap)
+{
+    const char *p = strstr(endpoint, "://");
+    size_t n = 0;
+    p = p ? p + 3 : endpoint;
+    if (strchr(p, '@') && (!strchr(p, '/') || strchr(p, '@') < strchr(p, '/')))
+        p = strchr(p, '@') + 1;
+    while (p[n] && p[n] != '/' && p[n] != ':' && n + 1 < cap)
+        n++;
+    memcpy(out, p, n);
+    out[n] = '\0';
+}
+
+static int64_t last_sync_of(AfvArena *a)
+{
+    char p[AFV_PATH_MAX], *json;
+    size_t mark = afv_arena_mark(a), len;
+    int64_t v = 0;
+    if (!path(p, sizeof(p), "status.json") && !afv_fs_read(P.fs, a, p, 4096, 1, &json, &len))
+        json_get(json, len, "last_sync", NULL, 0, &v);
+    afv_arena_release(a, mark);
+    return v;
+}
+
+static void write_status(int signed_in, const char *endpoint, int64_t last_sync, const char *result, int pending)
+{
+    char buf[512], host[AFV_ENDPOINT_MAX], p[AFV_PATH_MAX];
+    Fixed f;
+    fixed_init(&f, buf, sizeof(buf));
+    host_of(endpoint ? endpoint : "", host, sizeof(host));
+    afv_sink_puts(&f.sink, signed_in ? "{\"v\":1,\"signed_in\":true,\"server\":" : "{\"v\":1,\"signed_in\":false,\"server\":");
+    afv_sink_jstr(&f.sink, host, strlen(host));
+    afv_sink_puts(&f.sink, ",\"last_sync\":");
+    afv_sink_i64(&f.sink, last_sync);
+    afv_sink_puts(&f.sink, ",\"last_result\":\"");
+    afv_sink_puts(&f.sink, result);
+    afv_sink_puts(&f.sink, "\",\"pending\":");
+    afv_sink_i64(&f.sink, pending);
+    afv_sink_puts(&f.sink, "}\n");
+    if (!f.sink.err && !path(p, sizeof(p), "status.json") && afv_fs_replace(P.fs, p, buf, f.len))
+        elog("status.json could not be written");
+}
+
+/* ---------------- the account (private/account.json, the .old rule) ---------------- */
+
+typedef struct {
+    char endpoint[AFV_ENDPOINT_MAX], user[AFV_USER_MAX], hkey[160];
+} Account;
+
+static int account_read(AfvArena *a, Account *acc)
+{
+    char p[AFV_PATH_MAX], *json;
+    size_t mark = afv_arena_mark(a), len;
+    int rc;
+    memset(acc, 0, sizeof(*acc));
+    if ((rc = path(p, sizeof(p), AFV_ACCOUNT)))
+        return rc;
+    rc = afv_fs_read(P.fs, a, p, 4096, 1, &json, &len);
+    if (rc == AFV_FS_ABSENT)
+        return 1;
+    if (rc)
+        return AFV_E_SYNC_LOCAL;
+    rc = json_get(json, len, "hkey", acc->hkey, sizeof(acc->hkey), NULL) ||
+                 json_get(json, len, "endpoint", acc->endpoint, sizeof(acc->endpoint), NULL) ||
+                 json_get(json, len, "user", acc->user, sizeof(acc->user), NULL) || !acc->hkey[0]
+             ? AFV_E_SYNC_LOCAL
+             : 0;
+    wipe(json, len);
+    afv_arena_release(a, mark);
+    return rc;
+}
+
+static int account_write(const Account *acc)
+{
+    char buf[1024], p[AFV_PATH_MAX];
+    Fixed f;
+    int rc;
+    fixed_init(&f, buf, sizeof(buf));
+    afv_sink_puts(&f.sink, "{\"v\":1,\"endpoint\":");
+    afv_sink_jstr(&f.sink, acc->endpoint, strlen(acc->endpoint));
+    afv_sink_puts(&f.sink, ",\"user\":");
+    afv_sink_jstr(&f.sink, acc->user, strlen(acc->user));
+    afv_sink_puts(&f.sink, ",\"hkey\":");
+    afv_sink_jstr(&f.sink, acc->hkey, strlen(acc->hkey));
+    afv_sink_puts(&f.sink, "}\n");
+    rc = f.sink.err;
+    if (!rc && !(rc = path(p, sizeof(p), AFV_ACCOUNT)))
+        rc = afv_fs_replace(P.fs, p, buf, f.len);
+    wipe(buf, sizeof(buf));
+    return rc;
+}
+
+static int extra_roots_present(void)
+{
+    char p[AFV_PATH_MAX];
+    uint64_t size;
+    return !path(p, sizeof(p), AFV_EXTRA_ROOTS) && !P.fs->size(P.fs->ud, p, &size) && size > 0;
+}
+
+int afv_sync_account_load(AfvSyncAccount *out)
+{
+    static uint8_t scratch[16384];
+    AfvArena a;
+    Account acc;
+    int rc;
+    memset(out, 0, sizeof(*out));
+    afv_arena_init(&a, scratch, sizeof(scratch));
+    rc = account_read(&a, &acc);
+    if (rc < 0)
+        return rc;
+    if (rc == 0) {
+        out->signed_in = 1;
+        memcpy(out->endpoint, acc.endpoint, sizeof(out->endpoint));
+        memcpy(out->user, acc.user, sizeof(out->user));
+    }
+    wipe(&acc, sizeof(acc));
+    out->last_sync = last_sync_of(&a);
+    out->extra_roots = extra_roots_present();
+    return 0;
+}
+
+static int sign_out_files(void)
+{
+    char p[AFV_PATH_MAX];
+    int rc = path(p, sizeof(p), AFV_ACCOUNT);
+    return rc ? rc : afv_fs_remove_all(P.fs, p);
+}
+
+int afv_sync_sign_out(void)
+{
+    static uint8_t scratch[8192];
+    AfvArena a;
+    int rc = sign_out_files();
+    afv_arena_init(&a, scratch, sizeof(scratch));
+    if (!rc) {
+        write_status(0, "", last_sync_of(&a), "ok", 0);
+        elog("account: signed out");
+    }
+    return rc;
+}
+
+/* ---------------- the bridge ---------------- */
+
+static int map_rc(int rc)
+{
+    switch (rc) {
+    case RSL_OK: return AFV_OK;
+    case RSL_E_AUTH: return AFV_E_SYNC_AUTH;
+    case RSL_E_NETWORK: return AFV_E_NET;
+    case RSL_E_TLS: return AFV_E_TLS;
+    case RSL_E_ARG: return AFV_E_TLS; /* (a bad URL or http://: the endpoint is refused) */
+    case RSL_E_SERVER: case RSL_E_CONFLICT: case RSL_E_CLIENT_TOO_OLD: return AFV_E_SYNC_SERVER;
+    case RSL_E_CLOCK: return AFV_E_SYNC_CLOCK;
+    case RSL_E_SANITY: return AFV_E_SYNC_STATE;
+    case RSL_E_TOO_LARGE: return AFV_E_SYNC_TOO_LARGE;
+    case RSL_E_CANCELLED: return AFV_E_CANCELLED;
+    default: return AFV_E_SYNC_LOCAL;
+    }
+}
+
+/* A sentence for the screen; the bridge's own text is not logged (it may name a server's file). */
+static const char *sentence(int rsl)
+{
+    switch (rsl) {
+    case RSL_E_AUTH: return "The server refused the sign-in: sign in again.";
+    case RSL_E_NETWORK: return "Could not reach the server (check the Wi-Fi and the server's address).";
+    case RSL_E_TLS: return "The secure connection was refused: the server's certificate is not trusted, is for another host, or has expired (check the date and time).";
+    case RSL_E_ARG: return "The server's address must start with https://.";
+    case RSL_E_SERVER: return "The server refused the sync.";
+    case RSL_E_CONFLICT: return "Another sync of this account is running: try again in a minute.";
+    case RSL_E_CLIENT_TOO_OLD: return "The server wants a newer client.";
+    case RSL_E_CLOCK: return "The Vita's clock is too far off: set the date and time in Settings.";
+    case RSL_E_SANITY: return "The Vita's and the server's collections disagree: the next sync must be a full one.";
+    case RSL_E_TOO_LARGE: return "The collection is over the server's size limit.";
+    case RSL_E_CANCELLED: return "Stopped.";
+    case RSL_E_DB: return "The Vita's collection could not be read (damaged?).";
+    case RSL_E_IO: return "The memory card could not be read or written (full?).";
+    default: return "The sync failed.";
+    }
+}
+
+typedef struct {
+    const AfvSyncUi *ui;
+    int stage;
+} Prog;
+
+static int on_progress(void *user, const rsl_progress *p)
+{
+    Prog *pr = (Prog *)user;
+    if (pr->ui && pr->ui->progress) {
+        int stage = pr->stage;
+        uint64_t done = 0, total = 0;
+        if (p->kind == RSL_PROGRESS_FULL) {
+            done = p->transferred;
+            total = p->total;
+        } else if (p->kind == RSL_PROGRESS_MEDIA) {
+            stage = AFV_SYNC_STAGE_MEDIA;
+            done = (uint64_t)p->media_downloaded + p->media_uploaded;
+        } else if (p->kind == RSL_PROGRESS_NORMAL) {
+            stage = AFV_SYNC_STAGE_SYNC;
+            done = (uint64_t)p->local_update + p->local_remove + p->remote_update + p->remote_remove;
+        }
+        pr->ui->progress(pr->ui->ud, stage, done, total);
+    }
+    return pr->ui && pr->ui->stopped && pr->ui->stopped(pr->ui->ud);
+}
+
+static rsl_ctx *bridge_new(char *extra, size_t cap)
+{
+    rsl_config cfg;
+    char err[160];
+    rsl_ctx *ctx;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.size = sizeof(cfg);
+    if (!path(extra, cap, AFV_EXTRA_ROOTS) && extra_roots_present())
+        cfg.extra_ca_pem = extra;
+    cfg.io_timeout_secs = IO_TIMEOUT_SECS;
+    cfg.sqlite_cache_kib = SQLITE_CACHE_KIB;
+    cfg.sqlite_soft_heap_kib = SQLITE_SOFT_HEAP_KIB;
+    if (!(ctx = rsl_new(&cfg, err, sizeof(err))))
+        elog("engine: the bridge did not start");
+    return ctx;
+}
+
+static int net_start(void)
+{
+    return P.net_start ? P.net_start(P.ud) : 0;
+}
+
+static void record_stats(AfvArena *a)
+{
+    uint64_t cur = 0, peak = 0;
+    int64_t sc = 0, sh = 0;
+    memset(&last_stats, 0, sizeof(last_stats));
+    last_stats.arena_peak = a->peak;
+    last_stats.arena_total = afv_sync_arena_bytes();
+    if (rsl_heap_stats(&cur, &peak) == RSL_OK)
+        last_stats.bridge_heap_peak = peak;
+    if (rsl_sqlite_mem(&sc, &sh, 0) == RSL_OK)
+        last_stats.sqlite_heap_peak = sh;
+}
+
+void afv_sync_stats(AfvSyncStats *st)
+{
+    *st = last_stats;
+}
+
+size_t afv_sync_arena_bytes(void)
+{
+    return ARENA_BYTES;
+}
+
+/* ---------------- sign-in ---------------- */
+
+int afv_sync_sign_in(AfvArena *a, const char *endpoint, const char *user, const char *password, const AfvSyncUi *ui,
+                     char *msg, size_t cap)
+{
+    char extra[AFV_PATH_MAX];
+    Account acc;
+    Prog pr = {ui, AFV_SYNC_STAGE_SIGN_IN};
+    rsl_ctx *ctx;
+    int rc, rr;
+    msg[0] = '\0';
+    if (!started)
+        return AFV_E_SYNC_LOCAL;
+    if (!user || !*user || strlen(user) >= AFV_USER_MAX || !password || !*password ||
+        strlen(password) >= AFV_PASSWORD_MAX) {
+        afv_snprintf(msg, cap, "Enter the user name and the password.");
+        return AFV_E_SYNC_AUTH;
+    }
+    if (!endpoint || !*endpoint)
+        endpoint = AFV_ANKIWEB;
+    if (strlen(endpoint) >= AFV_ENDPOINT_MAX) {
+        afv_snprintf(msg, cap, "The server's address is too long.");
+        return AFV_E_SYNC_SERVER;
+    }
+    if ((rc = net_start())) {
+        afv_snprintf(msg, cap, "The network did not start (check the Wi-Fi).");
+        return AFV_E_NET;
+    }
+    if (!(ctx = bridge_new(extra, sizeof(extra)))) {
+        afv_snprintf(msg, cap, "The sync engine did not start (the extra roots file?).");
+        return AFV_E_TLS;
+    }
+    memset(&acc, 0, sizeof(acc));
+    if (ui && ui->progress)
+        ui->progress(ui->ud, AFV_SYNC_STAGE_SIGN_IN, 0, 0);
+    rr = rsl_login(ctx, endpoint, user, password, acc.hkey, sizeof(acc.hkey), on_progress, &pr);
+    rc = map_rc(rr);
+    if (!rc) {
+        afv_snprintf(acc.endpoint, sizeof(acc.endpoint), "%s", endpoint);
+        afv_snprintf(acc.user, sizeof(acc.user), "%s", user);
+        if ((rc = account_write(&acc)))
+            afv_snprintf(msg, cap, "Signed in, but the key could not be saved (memory card?).");
+        else
+            afv_snprintf(msg, cap, "Signed in.");
+    } else {
+        afv_snprintf(msg, cap, "%s", rr == RSL_E_AUTH ? "Wrong user name or password." : sentence(rr));
+    }
+    wipe(&acc, sizeof(acc));
+    rsl_free(ctx);
+    elog("account: sign-in %s (%d)", rc ? "failed" : "done", rc);
+    if (!rc)
+        write_status(1, endpoint, last_sync_of(a), "ok", 0);
+    return rc;
+}
+
+/* ---------------- one sync ---------------- */
+
+static const char *result_name(int rc, int outcome)
+{
+    if (rc == AFV_E_CANCELLED)
+        return "cancelled";
+    if (rc)
+        return "error";
+    return outcome == AFV_SYNC_FULL_REQUIRED ? "full_sync_needed" : "ok";
+}
+
+static int stop_check(void *ud)
+{
+    const AfvSyncUi *ui = (const AfvSyncUi *)ud;
+    return ui && ui->stopped && ui->stopped(ui->ud);
+}
+
+static void log_cb(void *ud, const char *line)
+{
+    (void)ud;
+    if (P.log)
+        P.log(P.ud, line);
+}
+
+int afv_sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r)
+{
+    size_t mark = afv_arena_mark(a);
+    char col[AFV_PATH_MAX], media[AFV_PATH_MAX], mdb[AFV_PATH_MAX], extra[AFV_PATH_MAX];
+    Account acc;
+    AfvStore store;
+    AfvStoreRslib srs;
+    AfvInboxEnv env;
+    AfvInboxCounts k, fin;
+    rsl_ctx *ctx = NULL;
+    rsl_auth auth;
+    rsl_sync_out out;
+    Prog pr = {ui, AFV_SYNC_STAGE_SYNC};
+    int rc, rr = RSL_OK, synced = 0, opened = 0, pending = 0;
+    int64_t last_sync;
+    memset(r, 0, sizeof(*r));
+    r->index_keys = -1;
+    memset(&k, 0, sizeof(k));
+    memset(&fin, 0, sizeof(fin));
+    if (!started)
+        return r->rc = AFV_E_SYNC_LOCAL;
+    if (afv_arena_free(a) < ARENA_BYTES) {
+        afv_snprintf(r->message, sizeof(r->message), "Not enough memory to sync.");
+        return r->rc = AFV_E_OOM;
+    }
+    if ((rc = account_read(a, &acc))) {
+        afv_snprintf(r->message, sizeof(r->message), "%s",
+                     rc > 0 ? "Sign in first." : "The account file is damaged: sign out and in again.");
+        return r->rc = AFV_E_SYNC_AUTH;
+    }
+    last_sync = last_sync_of(a);
+    if ((rc = path(col, sizeof(col), AFV_COLLECTION)) || (rc = path(media, sizeof(media), AFV_MEDIA_DIR)) ||
+        (rc = path(mdb, sizeof(mdb), AFV_MEDIA_DB)))
+        goto done;
+    P.fs->mkdir(P.fs->ud, media);
+    if ((rc = net_start())) {
+        rc = AFV_E_NET;
+        afv_snprintf(r->message, sizeof(r->message), "The network did not start (check the Wi-Fi).");
+        goto done;
+    }
+    if (!(ctx = bridge_new(extra, sizeof(extra)))) {
+        rc = AFV_E_TLS;
+        afv_snprintf(r->message, sizeof(r->message), "The sync engine did not start (the extra roots file?).");
+        goto done;
+    }
+    if ((rr = rsl_open(ctx, col, media, mdb)) != RSL_OK) {
+        rc = map_rc(rr);
+        goto bridge_error;
+    }
+    opened = 1;
+    afv_store_rslib(&srs, &store, ctx);
+    memset(&env, 0, sizeof(env));
+    env.fs = P.fs;
+    env.store = &store;
+    env.root = P.root;
+    env.now = now_s();
+    env.log = log_cb;
+    env.stopped = stop_check;
+    env.stop_ud = (void *)ui;
+    auth.endpoint = acc.endpoint;
+    auth.hkey = acc.hkey;
+    /* 1. the inbox's notes into the collection */
+    if (ui && ui->progress)
+        ui->progress(ui->ud, AFV_SYNC_STAGE_CARDS, 0, 0);
+    if ((rc = afv_inbox_add(&env, a, &k)))
+        goto done;
+    /* 2. the sync (AnkiDroid's Sync.kt: normal sync first; a full one only on the user's answer) */
+    if (ui && ui->progress)
+        ui->progress(ui->ud, AFV_SYNC_STAGE_CHECK, 0, 0);
+    memset(&out, 0, sizeof(out));
+    rr = rsl_sync(ctx, &auth, mode == AFV_SYNC_NORMAL ? RSL_SYNC_MEDIA : 0, &out, on_progress, &pr);
+    if (rr == RSL_OK && out.new_endpoint[0]) { /* the server moved the account: kept */
+        afv_snprintf(acc.endpoint, sizeof(acc.endpoint), "%s", out.new_endpoint);
+        auth.endpoint = acc.endpoint;
+        if (account_write(&acc))
+            elog("account: the new endpoint could not be saved");
+        else
+            elog("account: the server moved the account to a new endpoint");
+    }
+    if (rr != RSL_OK) {
+        rc = map_rc(rr);
+        goto bridge_error;
+    }
+    if (out.required == RSL_SYNC_FULL_REQUIRED) {
+        r->upload_ok = out.upload_ok;
+        r->download_ok = out.download_ok;
+        if (mode == AFV_SYNC_NORMAL) {
+            r->outcome = AFV_SYNC_FULL_REQUIRED;
+            afv_snprintf(r->message, sizeof(r->message), "%s",
+                         out.upload_ok && out.download_ok ? "The server needs a full sync: download its collection, or upload the Vita's."
+                         : out.download_ok ? "The server needs a full sync: download its collection to the Vita."
+                                           : "The server needs a full sync: upload the Vita's collection.");
+        } else if (mode == AFV_SYNC_FULL_UPLOAD && !out.upload_ok) {
+            rc = AFV_E_SYNC_STATE; /* rslib meta.rs: never an empty upload over a non-empty server */
+            afv_snprintf(r->message, sizeof(r->message), "The Vita's collection is empty and the server's is not: only a download is allowed.");
+        } else if (mode == AFV_SYNC_FULL_DOWNLOAD && !out.download_ok) {
+            rc = AFV_E_SYNC_STATE;
+            afv_snprintf(r->message, sizeof(r->message), "The server's collection is empty and the Vita's is not: only an upload is allowed.");
+        } else {
+            int upload = mode == AFV_SYNC_FULL_UPLOAD;
+            pr.stage = upload ? AFV_SYNC_STAGE_UPLOAD : AFV_SYNC_STAGE_DOWNLOAD;
+            if ((rr = rsl_full_sync(ctx, &auth, upload, RSL_SYNC_MEDIA, on_progress, &pr)) != RSL_OK) {
+                rc = map_rc(rr);
+                goto bridge_error;
+            }
+            if (!upload) { /* the inbox again: what the old collection had and the server not */
+                AfvInboxCounts again;
+                if ((rc = afv_inbox_add(&env, a, &again)))
+                    goto done;
+                k.added += again.added;
+                k.exists = again.exists;
+                pr.stage = AFV_SYNC_STAGE_SYNC;
+                memset(&out, 0, sizeof(out));
+                if ((rr = rsl_sync(ctx, &auth, RSL_SYNC_MEDIA, &out, on_progress, &pr)) != RSL_OK) {
+                    rc = map_rc(rr);
+                    goto bridge_error;
+                }
+            }
+            synced = 1;
+            r->outcome = AFV_SYNC_SYNCED;
+        }
+    } else {
+        synced = 1;
+        r->outcome = out.required == RSL_SYNC_NO_CHANGES ? AFV_SYNC_NO_CHANGES : AFV_SYNC_SYNCED;
+        if (mode != AFV_SYNC_NORMAL && (rr = rsl_media_sync(ctx, &auth, on_progress, &pr)) != RSL_OK) {
+            rc = map_rc(rr);
+            goto bridge_error;
+        }
+    }
+    if (out.server_message[0]) /* the server's own note to the user, as given */
+        afv_snprintf(r->message, sizeof(r->message), "%s", out.server_message);
+    /* 3. the inbox's notes the server has now are final */
+    if (synced && !(rc = afv_inbox_finalize(&env, a, &fin)))
+        r->notes_done = fin.final_now;
+    goto done;
+bridge_error:
+    if (rr == RSL_E_AUTH) { /* AnkiDroid: a refused host key signs out */
+        sign_out_files();
+        elog("account: the server refused the host key: signed out");
+    }
+    afv_snprintf(r->message, sizeof(r->message), "%s", sentence(rr));
+    elog("engine: the sync stopped (bridge %d)", rr);
+done:
+    if (opened) {
+        rsl_counts c;
+        if (rsl_get_counts(ctx, &c) == RSL_OK)
+            r->notes = c.notes;
+        rsl_close(ctx);
+    }
+    if (ctx)
+        rsl_free(ctx);
+    r->notes_added = k.added;
+    r->notes_present = k.exists;
+    r->notes_duplicate = k.duplicate;
+    r->notes_rejected = k.rejected;
+    if (afv_inbox_pending(&env.fs ? &env : NULL, a, &pending))
+        pending = 0;
+    r->notes_pending = pending;
+    r->rc = rc;
+    if (!rc && r->outcome != AFV_SYNC_FULL_REQUIRED) {
+        last_sync = now_s();
+        if (!r->message[0])
+            afv_snprintf(r->message, sizeof(r->message), "%s", r->outcome == AFV_SYNC_NO_CHANGES ? "Already in sync." : "Synced.");
+    } else if (rc && !r->message[0]) {
+        afv_snprintf(r->message, sizeof(r->message), "The sync failed.");
+    }
+    write_status(rr != RSL_E_AUTH, acc.endpoint, last_sync, result_name(rc, r->outcome), pending);
+    wipe(&acc, sizeof(acc));
+    record_stats(a);
+    afv_arena_release(a, mark);
+    return rc;
+}

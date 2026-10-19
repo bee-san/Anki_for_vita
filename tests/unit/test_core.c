@@ -1,0 +1,520 @@
+/* The engine's C layer without the bridge (run under ASan and UBSan in CI): the interface's names,
+ * the JSON limits, the .old rule on the host's file system (whose rename refuses an existing name,
+ * as the Vita's sceIoRename does), and the inbox and outbox over a fake store. */
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "errors.h"
+#include "fs.h"
+#include "fs_posix.h"
+#include "inbox.h"
+#include "jstream.h"
+#include "names.h"
+
+static int failures, checks;
+#define CHECK(c)                                                                                  \
+    do {                                                                                          \
+        checks++;                                                                                 \
+        if (!(c)) {                                                                               \
+            failures++;                                                                           \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c);                          \
+        }                                                                                         \
+    } while (0)
+
+static unsigned char arena_mem[8u * 1024u * 1024u] __attribute__((aligned(64)));
+
+/* ---------------- names ---------------- */
+
+static void test_names(void)
+{
+    CHECK(afv_name_client("rubi"));
+    CHECK(afv_name_client("a-b_9"));
+    CHECK(!afv_name_client(""));
+    CHECK(!afv_name_client("Rubi"));
+    CHECK(!afv_name_client("../x"));
+    CHECK(!afv_name_client("abcdefghijklmnopqrstuvwxyz0123456")); /* 33 */
+    CHECK(afv_name_id("3f2a9c41d0e8b7a65c4d3e2f1a0b9c8d", 32));
+    CHECK(!afv_name_id("Note-1", 6));
+    CHECK(!afv_name_id("a.b", 3));
+    CHECK(!afv_name_id("a/b", 3));
+    CHECK(!afv_name_id("", 0));
+    {
+        char id[65];
+        memset(id, 'a', 64);
+        id[64] = 0;
+        CHECK(afv_name_id(id, 64));
+        CHECK(!afv_name_id("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 65));
+    }
+#define M(s) afv_name_media(s, sizeof(s) - 1)
+    CHECK(M("shot_9f0c2e41.jpg"));
+    CHECK(M("一緒.mp3"));
+    CHECK(!M("."));
+    CHECK(!M(".."));
+    CHECK(!M("../x.jpg"));
+    CHECK(!M("a/b.jpg"));
+    CHECK(!M("a\\b.jpg"));
+    CHECK(!M("c:x.jpg"));
+    CHECK(!M("a\nb.jpg"));
+    CHECK(!M("a\x7f.jpg"));
+    CHECK(!afv_name_media("a\0b.jpg", 7));     /* NUL inside */
+    CHECK(!M("Shot.jpg"));                      /* capitals: rslib would store shot.jpg */
+    CHECK(!M("a[1].jpg"));
+    CHECK(!M("x.jpg."));
+    CHECK(M(" x.jpg")); /* (the interface forbids only a trailing space or dot) */
+    CHECK(!M("a\xC0\xAF.jpg"));                 /* overlong '/' */
+    CHECK(!M("a\xE0\x80\xAF.jpg"));             /* overlong, three bytes */
+    CHECK(!M("a\xED\xA0\x80.jpg"));             /* a surrogate */
+    CHECK(!M("a\xF4\x90\x80\x80.jpg"));         /* beyond U+10FFFF */
+    CHECK(!M("a\xC2" ".jpg"));                     /* cut short */
+    CHECK(!M("e\xCC\x81.jpg"));                 /* e + U+0301: NFD */
+    CHECK(!M("\xE3\x81\x8B\xE3\x82\x99.jpg"));  /* ka + U+3099: NFD of ga */
+    CHECK(M("\xE3\x81\x8C.jpg"));               /* ga, NFC */
+    CHECK(!M("con"));
+    CHECK(!M("con.txt"));
+    CHECK(!M("lpt9.jpg"));
+    CHECK(M("lpt10.jpg"));
+    CHECK(M("console.jpg"));
+    CHECK(!M("thumbs.db"));
+    CHECK(!M(".ds_store"));
+    CHECK(!M("a\xC2\xA0" "b.jpg"));               /* no-break space */
+    CHECK(!M("\xC3\x89t\xC3\xA9.jpg"));       /* capital E acute */
+    CHECK(M("\xC3\xA9t\xC3\xA9.jpg"));        /* lower case e acute, NFC */
+    CHECK(!M("a\xEF\xBF\xBE.jpg"));            /* U+FFFE */
+    CHECK(!M("a<b>.jpg"));
+    CHECK(!M("a^b.jpg"));
+    CHECK(M("vitajp_0123456789abcdef0123456789abcdef.jpg"));
+    CHECK(afv_name_media_why("Shot.jpg", 8) && strstr(afv_name_media_why("Shot.jpg", 8), "lower case"));
+    {
+        char n[122];
+        memset(n, 'a', 121);
+        n[121] = 0;
+        CHECK(!afv_name_media(n, 121));
+        CHECK(afv_name_media(n, 120));
+    }
+    CHECK(afv_name_notetype_file("lapis-1.7.0.json", 16));
+    CHECK(!afv_name_notetype_file("lapis.txt", 9));
+    CHECK(!afv_name_notetype_file("../a.json", 9));
+}
+
+/* ---------------- JSON limits ---------------- */
+
+static void test_json(void)
+{
+    char deep[200], str[64];
+    AfvJp p;
+    int depth_ok = 1, t;
+    /* 64 levels parse; the 65th is refused */
+    memset(deep, '[', 64);
+    memset(deep + 64, ']', 64);
+    afv_jp_init_mem(&p, deep, 128, str, sizeof(str));
+    while ((t = afv_jp_next(&p)) != AFV_JP_EOF)
+        if (t == AFV_JP_ERROR) {
+            depth_ok = 0;
+            break;
+        }
+    CHECK(depth_ok);
+    memset(deep, '[', 65);
+    memset(deep + 65, ']', 65);
+    afv_jp_init_mem(&p, deep, 130, str, sizeof(str));
+    while ((t = afv_jp_next(&p)) != AFV_JP_EOF && t != AFV_JP_ERROR)
+        ;
+    CHECK(t == AFV_JP_ERROR && p.err == AFV_E_TOO_LARGE);
+    /* a string longer than its buffer is read through and flagged, never stored whole */
+    {
+        char s[300];
+        memset(s, 'x', sizeof(s));
+        s[0] = '"';
+        s[299] = '"';
+        afv_jp_init_mem(&p, s, 300, str, sizeof(str));
+        CHECK(afv_jp_next(&p) == AFV_JP_STR && p.trunc && p.str_len == sizeof(str) - 1);
+    }
+    /* malformed: trailing comma, unterminated string, a control character, garbage after */
+    {
+        const char *bad[] = {"[1,]", "{\"a\":1,}", "\"abc", "\"a\x01\"", "{} x", "{\"a\" 1}", "01", "-"};
+        for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+            int saw_err = 0;
+            afv_jp_init_mem(&p, bad[i], strlen(bad[i]), str, sizeof(str));
+            for (int k = 0; k < 20; k++) {
+                t = afv_jp_next(&p);
+                if (t == AFV_JP_ERROR) {
+                    saw_err = 1;
+                    break;
+                }
+                if (t == AFV_JP_EOF)
+                    break;
+            }
+            CHECK(saw_err);
+        }
+    }
+    /* escapes: a surrogate pair, a lone surrogate (U+FFFD) */
+    {
+        const char *s = "\"\\ud83d\\ude00\\ud800x\"";
+        afv_jp_init_mem(&p, s, strlen(s), str, sizeof(str));
+        CHECK(afv_jp_next(&p) == AFV_JP_STR && !strcmp(p.str, "\xF0\x9F\x98\x80\xEF\xBF\xBDx"));
+    }
+}
+
+/* ---------------- the .old rule ---------------- */
+
+static char tmpdir[256];
+
+static void rm_rf(const char *p)
+{
+    char cmd[600];
+    snprintf(cmd, sizeof(cmd), "rm -rf '%s'", p);
+    if (system(cmd)) {
+    }
+}
+
+static int exists(const char *p)
+{
+    struct stat st;
+    return !stat(p, &st);
+}
+
+static void put(const char *p, const char *s)
+{
+    FILE *f = fopen(p, "wb");
+    fputs(s, f);
+    fclose(f);
+}
+
+static void test_old_rule(void)
+{
+    AfvFs fs;
+    AfvArena a;
+    char p[512], q[600], *data;
+    size_t len;
+    afv_fs_posix(&fs);
+    afv_arena_init(&a, arena_mem, sizeof(arena_mem));
+    snprintf(p, sizeof(p), "%s/status.json", tmpdir);
+    /* the host's rename refuses an existing name, as the Vita's does */
+    put(p, "x");
+    snprintf(q, sizeof(q), "%s/other", tmpdir);
+    put(q, "y");
+    CHECK(fs.rename(fs.ud, q, p) < 0);
+    remove(q);
+    remove(p);
+    CHECK(afv_fs_write_new(&fs, p, "one", 3) == 0);
+    CHECK(afv_fs_replace(&fs, p, "two", 3) == 0);
+    CHECK(afv_fs_read(&fs, &a, p, 100, 1, &data, &len) == 0 && len == 3 && !memcmp(data, "two", 3));
+    snprintf(q, sizeof(q), "%s.old", p);
+    CHECK(!exists(q));
+    snprintf(q, sizeof(q), "%s.tmp", p);
+    CHECK(!exists(q));
+    /* a writer stopped between steps 2 and 3: only <name>.old; a reader reads it */
+    snprintf(q, sizeof(q), "%s.old", p);
+    CHECK(rename(p, q) == 0);
+    CHECK(!exists(p));
+    CHECK(afv_fs_read(&fs, &a, p, 100, 1, &data, &len) == 0 && len == 3 && !memcmp(data, "two", 3));
+    CHECK(afv_fs_read(&fs, &a, p, 100, 0, &data, &len) == AFV_FS_ABSENT);
+    /* the next writer puts it back first, then replaces it */
+    CHECK(afv_fs_replace(&fs, p, "three", 5) == 0);
+    CHECK(afv_fs_read(&fs, &a, p, 100, 0, &data, &len) == 0 && len == 5 && !memcmp(data, "three", 5));
+    CHECK(!exists(q));
+    /* a leftover .tmp is replaced; too large is refused */
+    snprintf(q, sizeof(q), "%s.tmp", p);
+    put(q, "junk");
+    CHECK(afv_fs_replace(&fs, p, "four", 4) == 0 && !exists(q));
+    CHECK(afv_fs_read(&fs, &a, p, 3, 0, &data, &len) == AFV_E_TOO_LARGE);
+    /* remove_all takes every copy */
+    snprintf(q, sizeof(q), "%s.old", p);
+    put(q, "old");
+    CHECK(afv_fs_remove_all(&fs, p) == 0 && !exists(p) && !exists(q));
+}
+
+/* ---------------- the inbox over a fake store ---------------- */
+
+typedef struct {
+    int64_t nid, ntid;
+    char guid[40], flds[512];
+} FakeNote;
+
+typedef struct {
+    AfvNotetype nts[4];
+    char nt_names[4][32];
+    int n_nts;
+    FakeNote notes[64];
+    int n_notes;
+    char media[16][64];
+    char media_bytes[16][64];
+    int n_media;
+    int adds;
+} Fake;
+
+static int f_nt_find(void *ud, int64_t id, const char *name, AfvNotetype *out)
+{
+    Fake *f = (Fake *)ud;
+    for (int i = 0; i < f->n_nts; i++)
+        if ((id && f->nts[i].id == id) || (!id && name && !strcmp(f->nt_names[i], name))) {
+            *out = f->nts[i];
+            /* (the names point into out's own buffer) */
+            for (int k = 0; k < out->n_fields; k++)
+                out->field[k] = out->names + (f->nts[i].field[k] - f->nts[i].names);
+            return 0;
+        }
+    return AFV_STORE_NONE;
+}
+
+static void fake_nt(Fake *f, int64_t id, const char *name, const char *const *fields, int n)
+{
+    AfvNotetype *nt = &f->nts[f->n_nts];
+    size_t at = 0;
+    memset(nt, 0, sizeof(*nt));
+    nt->id = id;
+    for (int i = 0; i < n; i++) {
+        memcpy(nt->names + at, fields[i], strlen(fields[i]) + 1);
+        nt->field[i] = nt->names + at;
+        at += strlen(fields[i]) + 1;
+    }
+    nt->n_fields = n;
+    snprintf(f->nt_names[f->n_nts], sizeof(f->nt_names[0]), "%s", name);
+    f->n_nts++;
+}
+
+static int f_nt_add(void *ud, const char *json, size_t len, AfvNotetype *out)
+{
+    Fake *f = (Fake *)ud;
+    static const char *const fields[] = {"Word", "Reading", "Picture"};
+    if (!strstr(json, "\"Word\""))
+        return AFV_E_PARSE; /* (what rslib would refuse) */
+    (void)len;
+    fake_nt(f, 7000, "Mining", fields, 3);
+    return f_nt_find(ud, 7000, NULL, out);
+}
+
+static int f_foreach(void *ud, int64_t ntid, int (*fn)(void *ctx, int64_t nid, const char *guid, const char *flds, size_t len),
+                     void *ctx)
+{
+    Fake *f = (Fake *)ud;
+    for (int i = 0; i < f->n_notes; i++)
+        if (f->notes[i].ntid == ntid && fn(ctx, f->notes[i].nid, f->notes[i].guid, f->notes[i].flds,
+                                            strlen(f->notes[i].flds)) < 0)
+            return AFV_E_CANCELLED;
+    return 0;
+}
+
+static int f_add_note(void *ud, const AfvStoreNote *n, int64_t *nid, int *existed)
+{
+    Fake *f = (Fake *)ud;
+    FakeNote *x;
+    size_t at = 0;
+    for (int i = 0; i < f->n_notes; i++)
+        if (!strcmp(f->notes[i].guid, n->guid)) {
+            *nid = f->notes[i].nid;
+            *existed = 1;
+            return 0;
+        }
+    x = &f->notes[f->n_notes++];
+    memset(x, 0, sizeof(*x));
+    x->nid = n->created * 1000 + f->n_notes;
+    x->ntid = n->notetype_id;
+    snprintf(x->guid, sizeof(x->guid), "%s", n->guid);
+    for (int i = 0; i < n->n_fields; i++) {
+        if (i)
+            x->flds[at++] = 0x1F;
+        at += (size_t)snprintf(x->flds + at, sizeof(x->flds) - at, "%s", n->fields[i]);
+    }
+    *nid = x->nid;
+    *existed = 0;
+    f->adds++;
+    return 0;
+}
+
+static int f_media_status(void *ud, const char *name, const void *data, size_t len, int *status)
+{
+    Fake *f = (Fake *)ud;
+    *status = AFV_MEDIA_ABSENT;
+    for (int i = 0; i < f->n_media; i++)
+        if (!strcmp(f->media[i], name))
+            *status = strlen(f->media_bytes[i]) == len && !memcmp(f->media_bytes[i], data, len) ? AFV_MEDIA_SAME
+                                                                                                   : AFV_MEDIA_DIFFERENT;
+    return 0;
+}
+
+static int f_add_media(void *ud, const char *name, const void *data, size_t len)
+{
+    Fake *f = (Fake *)ud;
+    snprintf(f->media[f->n_media], 64, "%s", name);
+    snprintf(f->media_bytes[f->n_media], 64, "%.*s", (int)len, (const char *)data);
+    f->n_media++;
+    return 0;
+}
+
+static char root[300];
+
+static void note_file(const char *client, const char *id, const char *body)
+{
+    char p[600];
+    snprintf(p, sizeof(p), "%s/inbox", root);
+    mkdir(p, 0755);
+    snprintf(p, sizeof(p), "%s/inbox/%s", root, client);
+    mkdir(p, 0755);
+    snprintf(p, sizeof(p), "%s/inbox/%s/%s.json", root, client, id);
+    put(p, body);
+}
+
+static void client_file(const char *client, const char *sub, const char *name, const char *body)
+{
+    char p[600];
+    snprintf(p, sizeof(p), "%s/inbox/%s/%s", root, client, sub);
+    mkdir(p, 0755);
+    snprintf(p, sizeof(p), "%s/inbox/%s/%s/%s", root, client, sub, name);
+    put(p, body);
+}
+
+static int result_is(const char *client, const char *id, const char *status, int synced)
+{
+    char p[600], buf[700];
+    FILE *f;
+    size_t n;
+    snprintf(p, sizeof(p), "%s/outbox/%s/%s.json", root, client, id);
+    if (!(f = fopen(p, "rb")))
+        return 0;
+    n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    {
+        char want[80];
+        snprintf(want, sizeof(want), "\"status\":\"%s\",\"synced\":%s", status, synced ? "true" : "false");
+        return strstr(buf, want) != NULL;
+    }
+}
+
+static int inbox_has(const char *client, const char *rel)
+{
+    char p[600];
+    snprintf(p, sizeof(p), "%s/inbox/%s/%s", root, client, rel);
+    return exists(p);
+}
+
+static void test_inbox(void)
+{
+    static const char *const basic[] = {"Front", "Back"};
+    static const char *const lapis[] = {"Expression", "ExpressionReading", "Picture"};
+    static Fake f;
+    AfvStore st = {&f, f_nt_find, f_nt_add, f_foreach, f_add_note, f_media_status, f_add_media};
+    AfvFs fs;
+    AfvArena a;
+    AfvInboxEnv env;
+    AfvInboxCounts k;
+    char guid[16];
+    memset(&f, 0, sizeof(f));
+    fake_nt(&f, 1001, "Basic", basic, 2);
+    fake_nt(&f, 1667218449922LL, "Lapis", lapis, 3);
+    /* the collection's own note: 一緒 / いっしょ (the duplicate check's target) */
+    f.notes[0].nid = 42;
+    f.notes[0].ntid = 1667218449922LL;
+    snprintf(f.notes[0].guid, sizeof(f.notes[0].guid), "desk-guid");
+    snprintf(f.notes[0].flds, sizeof(f.notes[0].flds), "<b>一緒</b>\x1fイッショ\x1f");
+    f.n_notes = 1;
+    snprintf(f.media[0], 64, "taken.jpg");
+    snprintf(f.media_bytes[0], 64, "OTHER");
+    f.n_media = 1;
+    afv_fs_posix(&fs);
+    afv_arena_init(&a, arena_mem, sizeof(arena_mem));
+    snprintf(root, sizeof(root), "%s/root", tmpdir);
+    mkdir(root, 0755);
+    memset(&env, 0, sizeof(env));
+    env.fs = &fs;
+    env.store = &st;
+    env.root = root;
+    env.now = 1792400000;
+
+    /* the interface's example GUID */
+    afv_inbox_derive_guid("example", "note-1", guid);
+    CHECK(!strcmp(guid, "oF4?,+sN%`"));
+
+    note_file("rubi", "a1", "{\"v\":1,\"id\":\"a1\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                            "\"fields\":{\"Front\":\"犬\",\"Back\":\"dog\"},\"created\":1792399207}");
+    note_file("rubi", "a2", "{\"v\":1,\"id\":\"a2\",\"notetype\":{\"id\":1667218449922,\"name\":\"Lapis\"},"
+                            "\"deck\":\"Mining\",\"fields\":{\"Expression\":\"一緒\",\"ExpressionReading\":\"いっしょ\"},"
+                            "\"created\":1792399208,\"duplicate_check\":{\"fields\":[\"Expression\",\"ExpressionReading\"]}}");
+    note_file("rubi", "a3", "{\"v\":1,\"id\":\"a3\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                            "\"fields\":{\"Front\":\"x\",\"Nope\":\"y\"},\"created\":1792399209}");
+    note_file("rubi", "a4", "{\"v\":1,\"id\":\"a4\",\"notetype\":{\"name\":\"Mining\",\"definition\":\"mining.json\"},"
+                            "\"deck\":\"Mining\",\"fields\":{\"Word\":\"猫\",\"Picture\":\"<img src=\\\"p1.jpg\\\">\"},"
+                            "\"media\":[\"p1.jpg\"],\"created\":1792399210}");
+    client_file("rubi", "notetypes", "mining.json", "{\"name\":\"Mining\",\"flds\":[{\"name\":\"Word\"}]}");
+    client_file("rubi", "media", "p1.jpg", "JPEGBYTES");
+    note_file("rubi", "a5", "{\"v\":1,\"id\":\"a5\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                            "\"fields\":{\"Front\":\"y\"},\"media\":[\"../evil.jpg\"],\"created\":1792399211}");
+    note_file("rubi", "a6", "{\"v\":1,\"id\":\"a6\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"Default\","
+                            "\"fields\":{\"Front\":\"z\"},\"media\":[\"taken.jpg\"],\"created\":1792399212}");
+    client_file("rubi", "media", "taken.jpg", "MINE");
+    note_file("rubi", "a7", "{\"v\":1,\"id\":\"wrong\",\"notetype\":{\"name\":\"Basic\"},\"deck\":\"D\","
+                            "\"fields\":{},\"created\":1}");
+    note_file("rubi", "a8", "not json");
+    note_file("rubi", "Upper", "{\"v\":1}");
+    note_file("rubi", "a9", "{\"v\":1,\"id\":\"a9\",\"notetype\":{\"name\":\"NoSuch\"},\"deck\":\"D\","
+                            "\"fields\":{},\"created\":1}");
+    note_file("other", "b1", "{\"v\":1,\"id\":\"b1\",\"guid\":\"SAMEGUID\",\"notetype\":{\"name\":\"Basic\"},"
+                             "\"deck\":\"Default\",\"fields\":{\"Front\":\"q\"},\"created\":1792399213}");
+    note_file("Other", "b2", "{}"); /* a client name breaking the rules: left alone */
+    {
+        /* a file over 64 KiB */
+        char p[600];
+        FILE *fh;
+        snprintf(p, sizeof(p), "%s/inbox/rubi/big.json", root);
+        fh = fopen(p, "wb");
+        for (int i = 0; i < 70000; i++)
+            fputc(' ', fh);
+        fclose(fh);
+    }
+    CHECK(afv_inbox_add(&env, &a, &k) == 0);
+    CHECK(k.added == 3 && k.duplicate == 1);
+    CHECK(result_is("rubi", "a1", "added", 0));
+    CHECK(result_is("rubi", "a2", "duplicate", 0));
+    CHECK(result_is("rubi", "a3", "rejected", 0));
+    CHECK(result_is("rubi", "a4", "added", 0));
+    CHECK(result_is("rubi", "a5", "rejected", 0));
+    CHECK(result_is("rubi", "a6", "rejected", 0));
+    CHECK(result_is("rubi", "a7", "rejected", 0));
+    CHECK(result_is("rubi", "a8", "rejected", 0));
+    CHECK(result_is("rubi", "a9", "rejected", 0));
+    CHECK(result_is("rubi", "big", "rejected", 0));
+    CHECK(result_is("other", "b1", "added", 0));
+    CHECK(!result_is("rubi", "Upper", "rejected", 0));
+    CHECK(f.n_media == 2 && !strcmp(f.media[1], "p1.jpg") && !strcmp(f.media_bytes[1], "JPEGBYTES"));
+    /* final results leave the inbox; the rest stay until the server has them */
+    CHECK(inbox_has("rubi", "a1.json") && inbox_has("rubi", "a4.json") && inbox_has("rubi", "media/p1.jpg"));
+    CHECK(!inbox_has("rubi", "a2.json") && !inbox_has("rubi", "a3.json") && !inbox_has("rubi", "a6.json"));
+    CHECK(inbox_has("rubi", "Upper.json"));
+    CHECK(!inbox_has("rubi", "media/taken.jpg")); /* (only the rejected a6 named it) */
+    /* a second run before any sync: the same notes, the store says they exist: still "added" */
+    f.adds = 0;
+    CHECK(afv_inbox_add(&env, &a, &k) == 0);
+    CHECK(f.adds == 0 && k.added == 3 && k.exists == 0);
+    CHECK(result_is("rubi", "a1", "added", 0));
+    /* the sync went through: final, synced, files removed */
+    CHECK(afv_inbox_finalize(&env, &a, &k) == 0);
+    CHECK(k.final_now == 3 && k.pending == 0);
+    CHECK(result_is("rubi", "a1", "added", 1) && result_is("rubi", "a4", "added", 1) && result_is("other", "b1", "added", 1));
+    CHECK(!inbox_has("rubi", "a1.json") && !inbox_has("rubi", "a4.json") && !inbox_has("rubi", "media/p1.jpg"));
+    /* a client hands the same GUID in again under a new id: exists (the GUID decides) */
+    note_file("other", "b3", "{\"v\":1,\"id\":\"b3\",\"guid\":\"SAMEGUID\",\"notetype\":{\"name\":\"Basic\"},"
+                             "\"deck\":\"Default\",\"fields\":{\"Front\":\"q\"},\"created\":1792399214}");
+    CHECK(afv_inbox_add(&env, &a, &k) == 0 && k.exists == 1 && result_is("other", "b3", "exists", 0));
+    {
+        int pending = -1;
+        CHECK(afv_inbox_pending(&env, &a, &pending) == 0 && pending == 1);
+    }
+}
+
+int main(void)
+{
+    snprintf(tmpdir, sizeof(tmpdir), "%s/afv-unit-%d", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", (int)getpid());
+    rm_rf(tmpdir);
+    mkdir(tmpdir, 0755);
+    test_names();
+    test_json();
+    test_old_rule();
+    test_inbox();
+    rm_rf(tmpdir);
+    printf("unit: %d checks, %d failed\n", checks, failures);
+    return failures ? 1 : 0;
+}

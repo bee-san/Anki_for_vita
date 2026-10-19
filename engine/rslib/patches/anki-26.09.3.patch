@@ -1,0 +1,359 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 61b2ac7..db52979 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -20,6 +20,7 @@ members = [
+   "rslib/proto",
+   "rslib/sync",
+   "tools/minilints",
++  "afv_bridge",
+ ]
+ resolver = "2"
+ 
+@@ -130,7 +131,7 @@ syn = { version = "2.0.103", features = ["parsing", "printing"] }
+ tar = "0.4.46"
+ tempfile = "3.20.0"
+ termcolor = "1.4.1"
+-tokio = { version = "1.45", features = ["fs", "rt-multi-thread", "macros", "signal"] }
++tokio = { version = "1.45", features = ["fs", "rt-multi-thread", "macros"] }
+ tokio-util = { version = "0.7.15", features = ["io"] }
+ tower-http = { version = "0.6.6", features = ["trace"] }
+ tracing = { version = "0.1.41", features = ["max_level_trace", "release_max_level_debug"] }
+@@ -180,3 +181,21 @@ lto = true
+ inherits = "dev"
+ # TODO: consider setting once caching issues are fixed (#5318)
+ # incremental = false
++
++# Anki for Vita (engine/rslib): the bridge's size profiles for the Vita.
++[profile.vita-z]
++inherits = "release"
++opt-level = "z"
++lto = "fat"
++codegen-units = 1
++panic = "abort"
++debug = false
++incremental = false
++
++[profile.vita-s]
++inherits = "vita-z"
++opt-level = "s"
++
++# Anki for Vita (engine/rslib): dependencies patched for the Vita (engine/rslib/patches/crates/).
++[patch.crates-io]
++ring = { path = "../vendor/ring-0.17.14" }
+diff --git a/rslib/Cargo.toml b/rslib/Cargo.toml
+index bd3d7eb..d36d0ee 100644
+--- a/rslib/Cargo.toml
++++ b/rslib/Cargo.toml
+@@ -118,3 +118,7 @@ zstd.workspace = true
+ 
+ [target.'cfg(windows)'.dependencies]
+ windows.workspace = true
++
++# Anki for Vita (engine/rslib): Ctrl-C for the sync server, where the target has signals.
++[target.'cfg(not(target_os = "vita"))'.dependencies]
++tokio = { workspace = true, features = ["signal"] }
+diff --git a/rslib/src/error/network.rs b/rslib/src/error/network.rs
+index bd2282a..b070c9f 100644
+--- a/rslib/src/error/network.rs
++++ b/rslib/src/error/network.rs
+@@ -68,7 +68,15 @@ impl AnkiError {
+ impl From<&reqwest::Error> for AnkiError {
+     fn from(err: &reqwest::Error) -> Self {
+         let url = err.url().map(|url| url.as_str()).unwrap_or("");
+-        let str_err = format!("{err}");
++        let mut str_err = format!("{err}");
++        // Anki for Vita (engine/rslib): append the causes (hyper, rustls), so a refused certificate
++        // is told apart from an unreachable server.
++        let mut source = std::error::Error::source(err);
++        while let Some(cause) = source {
++            str_err.push_str(": ");
++            str_err.push_str(&cause.to_string());
++            source = cause.source();
++        }
+         // strip url from error to avoid exposing keys
+         let info = str_err.replace(url, "");
+ 
+diff --git a/rslib/src/lib.rs b/rslib/src/lib.rs
+index 2d6484a..a5c3a46 100644
+--- a/rslib/src/lib.rs
++++ b/rslib/src/lib.rs
+@@ -32,7 +32,7 @@ pub mod notetype;
+ pub mod ops;
+ mod preferences;
+ pub mod prelude;
+-mod progress;
++pub mod progress;
+ pub mod revlog;
+ pub mod scheduler;
+ pub mod search;
+diff --git a/rslib/src/sync/collection/download.rs b/rslib/src/sync/collection/download.rs
+index 72d9f33..c77b46b 100644
+--- a/rslib/src/sync/collection/download.rs
++++ b/rslib/src/sync/collection/download.rs
+@@ -4,13 +4,11 @@
+ use anki_io::atomic_rename;
+ use anki_io::new_tempfile_in_parent_of;
+ use anki_io::read_file;
+-use anki_io::write_file;
+ use reqwest::Client;
+ 
+ use crate::collection::CollectionBuilder;
+ use crate::prelude::*;
+ use crate::storage::SchemaVersion;
+-use crate::sync::collection::protocol::EmptyInput;
+ use crate::sync::error::HttpResult;
+ use crate::sync::error::OrHttpErr;
+ use crate::sync::http_client::HttpSyncClient;
+@@ -29,13 +27,13 @@ impl Collection {
+         let _col_folder = col_path.parent().or_invalid("couldn't get col_folder")?;
+         let progress = self.new_progress_handler();
+         self.close(None)?;
+-        let out_data = server
+-            .download_with_progress(EmptyInput::request(), progress)
+-            .await?
+-            .data;
+-        // check file ok
++        // Anki for Vita (engine/rslib): streamed into the temporary file as it arrives, never held
++        // in memory whole
+         let temp_file = new_tempfile_in_parent_of(&col_path)?;
+-        write_file(temp_file.path(), out_data)?;
++        server
++            .download_to_file_with_progress(temp_file.path(), progress)
++            .await?;
++        // check file ok
+         let col = CollectionBuilder::new(temp_file.path())
+             .set_check_integrity(true)
+             .build()?;
+diff --git a/rslib/src/sync/collection/upload.rs b/rslib/src/sync/collection/upload.rs
+index 5247a80..8ca5488 100644
+--- a/rslib/src/sync/collection/upload.rs
++++ b/rslib/src/sync/collection/upload.rs
+@@ -23,7 +23,6 @@ use crate::sync::error::HttpResult;
+ use crate::sync::error::OrHttpErr;
+ use crate::sync::http_client::HttpSyncClient;
+ use crate::sync::login::SyncAuth;
+-use crate::sync::request::IntoSyncRequest;
+ use crate::sync::request::MAXIMUM_SYNC_PAYLOAD_BYTES_UNCOMPRESSED;
+ 
+ /// Old clients didn't display a useful message on HTTP 400, and were expected
+@@ -44,9 +43,9 @@ impl Collection {
+         let col_path = self.col_path.clone();
+         let progress = self.new_progress_handler();
+         self.close(Some(SchemaVersion::V18))?;
+-        let col_data = fs::read(&col_path)?;
+-
+-        let total_bytes = col_data.len();
++        // Anki for Vita (engine/rslib): streamed from the file as it is sent, never read into memory
++        // whole
++        let total_bytes = fs::metadata(&col_path)?.len() as usize;
+         if server.endpoint.as_str().contains("ankiweb") {
+             check_upload_limit(
+                 total_bytes,
+@@ -54,8 +53,9 @@ impl Collection {
+             )?;
+         }
+ 
++        let file = tokio::fs::File::open(&col_path).await?;
+         match server
+-            .upload_with_progress(col_data.try_into_sync_request()?, progress)
++            .upload_file_with_progress(file, total_bytes as u64, progress)
+             .await?
+             .upload_response()
+         {
+diff --git a/rslib/src/sync/http_client/full_sync.rs b/rslib/src/sync/http_client/full_sync.rs
+index d1e7d56..76ea64f 100644
+--- a/rslib/src/sync/http_client/full_sync.rs
++++ b/rslib/src/sync/http_client/full_sync.rs
+@@ -67,6 +67,57 @@ impl HttpSyncClient {
+         }
+     }
+ 
++    /// Anki for Vita (engine/rslib): the full download written to `path` as it arrives.
++    pub(in super::super) async fn download_to_file_with_progress(
++        &self,
++        path: &std::path::Path,
++        progress: ThrottlingProgressHandler<FullSyncProgress>,
++    ) -> HttpResult<u64> {
++        use crate::sync::error::OrHttpErr;
++        let (io_monitor, progress_fut) = self.full_sync_progress_monitor(false, progress);
++        let mut file = tokio::fs::OpenOptions::new()
++            .write(true)
++            .create(true)
++            .truncate(true)
++            .open(path)
++            .await
++            .or_http_err(reqwest::StatusCode::SEE_OTHER, "temp file")?;
++        let body = EmptyInput::request().data;
++        let len = body.len() as u64;
++        let output = self.request_streaming(
++            SyncMethod::Download,
++            std::io::Cursor::new(body),
++            len,
++            &mut file,
++            io_monitor,
++        );
++        let written = select! {
++            _ = progress_fut => unreachable!(),
++            out = output => out
++        }?;
++        file.sync_all()
++            .await
++            .or_http_err(reqwest::StatusCode::SEE_OTHER, "temp file")?;
++        Ok(written)
++    }
++
++    /// Anki for Vita (engine/rslib): the full upload read from `file` (`len` bytes) as it is sent.
++    pub(in super::super) async fn upload_file_with_progress(
++        &self,
++        file: tokio::fs::File,
++        len: u64,
++        progress: ThrottlingProgressHandler<FullSyncProgress>,
++    ) -> HttpResult<SyncResponse<UploadResponse>> {
++        let (io_monitor, progress_fut) = self.full_sync_progress_monitor(true, progress);
++        let mut reply = Vec::new();
++        let output = self.request_streaming(SyncMethod::Upload, file, len, &mut reply, io_monitor);
++        select! {
++            _ = progress_fut => unreachable!(),
++            out = output => out
++        }?;
++        Ok(SyncResponse::from_vec(reply))
++    }
++
+     pub(in super::super) async fn upload_with_progress(
+         &self,
+         req: SyncRequest<Vec<u8>>,
+diff --git a/rslib/src/sync/http_client/io_monitor.rs b/rslib/src/sync/http_client/io_monitor.rs
+index 602b672..35b8fad 100644
+--- a/rslib/src/sync/http_client/io_monitor.rs
++++ b/rslib/src/sync/http_client/io_monitor.rs
+@@ -157,6 +157,72 @@ impl IoMonitor {
+     }
+ }
+ 
++impl IoMonitor {
++    /// Anki for Vita (engine/rslib): as [IoMonitor::zstd_request_with_timeout], but the request body
++    /// is read from `body` (`body_len` bytes, for the progress) and the decompressed response is
++    /// written to `sink` as it arrives, so a full sync never holds a whole collection in memory.
++    /// Returns the number of bytes written to `sink`.
++    pub async fn zstd_request_streaming<B, W>(
++        &self,
++        request: RequestBuilder,
++        body: B,
++        body_len: u64,
++        sink: &mut W,
++        stall_duration: Duration,
++    ) -> HttpResult<u64>
++    where
++        B: tokio::io::AsyncRead + Unpin + Send + Sync + 'static,
++        W: tokio::io::AsyncWrite + Unpin,
++    {
++        let request_body_stream = encode_zstd_body_stream(self.wrap_stream(
++            true,
++            body_len as u32,
++            ReaderStream::with_capacity(body, 64 * 1024),
++        ));
++        let response_body = async move {
++            let resp = request
++                .header(CONTENT_TYPE, "application/octet-stream")
++                .body(Body::wrap_stream(request_body_stream))
++                .send()
++                .await?
++                .error_for_status()?;
++            map_redirect_to_error(&resp)?;
++            let response_total = resp
++                .headers()
++                .get(&ORIGINAL_SIZE)
++                .and_then(|v| v.to_str().ok())
++                .and_then(|v| v.parse::<u32>().ok())
++                .or_bad_request("missing original size")?;
++            let response_stream = self.wrap_stream(
++                false,
++                response_total,
++                decode_zstd_body_stream_for_client(resp.bytes_stream()),
++            );
++            let mut reader =
++                StreamReader::new(response_stream.map_err(|e| {
++                    std::io::Error::new(ErrorKind::ConnectionAborted, format!("{e}"))
++                }));
++            let written = tokio::io::copy(&mut reader, sink)
++                .await
++                .or_http_err(StatusCode::SEE_OTHER, "writing stream")?;
++            tokio::io::AsyncWriteExt::flush(sink)
++                .await
++                .or_http_err(StatusCode::SEE_OTHER, "writing stream")?;
++            Ok::<_, HttpError>(written)
++        };
++        select! {
++            written = response_body => Ok(written?),
++            _ = self.timeout(stall_duration) => {
++                Err(HttpError {
++                    code: StatusCode::REQUEST_TIMEOUT,
++                    context: "timeout monitor".into(),
++                    source: None,
++                })
++            }
++        }
++    }
++}
++
+ /// Reqwest can't retry a redirected request as the body has been consumed, so
+ /// we need to bubble it up to the sync driver to retry.
+ fn map_redirect_to_error(resp: &Response) -> HttpResult<()> {
+diff --git a/rslib/src/sync/http_client/mod.rs b/rslib/src/sync/http_client/mod.rs
+index 7366cfb..533a8c7 100644
+--- a/rslib/src/sync/http_client/mod.rs
++++ b/rslib/src/sync/http_client/mod.rs
+@@ -79,6 +79,37 @@ impl HttpSyncClient {
+             .map(SyncResponse::from_vec)
+     }
+ 
++    /// Anki for Vita (engine/rslib): a request whose body is read from `body` and whose response is
++    /// written to `sink` as it arrives (IoMonitor::zstd_request_streaming).
++    pub(crate) async fn request_streaming<B, W>(
++        &self,
++        method: impl AsSyncEndpoint,
++        body: B,
++        body_len: u64,
++        sink: &mut W,
++        io_monitor: IoMonitor,
++    ) -> HttpResult<u64>
++    where
++        B: tokio::io::AsyncRead + Unpin + Send + Sync + 'static,
++        W: tokio::io::AsyncWrite + Unpin,
++    {
++        let versions = crate::sync::collection::protocol::EmptyInput::request();
++        let header = SyncHeader {
++            sync_version: versions.sync_version,
++            sync_key: self.sync_key.clone(),
++            client_ver: versions.client_version,
++            session_key: self.session_key.clone(),
++        };
++        let url = method.as_sync_endpoint(&self.endpoint);
++        let request = self
++            .client
++            .post(url)
++            .header(&SYNC_HEADER_NAME, serde_json::to_string(&header).unwrap());
++        io_monitor
++            .zstd_request_streaming(request, body, body_len, sink, self.io_timeout)
++            .await
++    }
++
+     #[cfg(test)]
+     pub(crate) fn endpoint(&self) -> &Url {
+         &self.endpoint
+diff --git a/rslib/src/sync/http_server/mod.rs b/rslib/src/sync/http_server/mod.rs
+index ddac266..dcd218a 100644
+--- a/rslib/src/sync/http_server/mod.rs
++++ b/rslib/src/sync/http_server/mod.rs
+@@ -257,7 +257,10 @@ impl SimpleServer {
+             server.into_make_service_with_connect_info::<SocketAddr>(),
+         )
+         .with_graceful_shutdown(async {
++            #[cfg(not(target_os = "vita"))]
+             let _ = tokio::signal::ctrl_c().await;
++            #[cfg(target_os = "vita")]
++            std::future::pending::<()>().await;
+         })
+         .into_future();
+         tracing::info!(%addr, "listening");

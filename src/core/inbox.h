@@ -1,0 +1,56 @@
+/* The file interface's inbox and outbox (docs/interface.md): the notes clients hand in under
+ * ROOT/inbox/<client>/, put into the collection through a store (src/core/store.h) at the start of
+ * every sync, and their results in ROOT/outbox/<client>/<id>.json, replaced by the .old rule. An
+ * inbox file goes only once its result is final (duplicate, rejected, or added/exists once the
+ * server has it), so a full download that replaces the collection adds an unsynced note again.
+ *
+ * Memory: the notes are read in batches into the caller's arena (each file at most 64 KiB, a note
+ * type definition 256 KiB, a media file AFV_INBOX_MEDIA_MAX), and the duplicate check holds the
+ * batch's keys and walks each note type's notes once: O(inbox), never O(collection). */
+#ifndef AFV_INBOX_H
+#define AFV_INBOX_H
+
+#include <stdint.h>
+
+#include "arena.h"
+#include "fs.h"
+#include "store.h"
+
+#define AFV_INBOX_JSON_MAX (64u * 1024u)
+#define AFV_INBOX_NOTETYPE_MAX (256u * 1024u)
+#define AFV_INBOX_MEDIA_MAX (16u * 1024u * 1024u) /* one media file, read whole to compare and add */
+#define AFV_INBOX_BATCH 128
+#define AFV_INBOX_MEDIA_PER_NOTE 32
+#define AFV_INBOX_DUP_FIELDS 4
+
+typedef struct {
+    int added, exists, duplicate, rejected; /* this run's results */
+    int final_now;                          /* results made final by afv_inbox_finalize */
+    int pending;                            /* inbox notes whose result is not final */
+} AfvInboxCounts;
+
+typedef struct {
+    const AfvFs *fs;
+    const AfvStore *store;
+    const char *root;      /* ROOT */
+    int64_t now;           /* seconds UTC (the results' time) */
+    void (*log)(void *ud, const char *line);
+    void *log_ud;
+    int (*stopped)(void *ud);
+    void *stop_ud;
+} AfvInboxEnv;
+
+/* Every client's inbox into the collection, results to the outbox. 0, or < 0 (a store or file
+ * error: the notes not done yet stay for the next sync; AFV_E_CANCELLED). */
+int afv_inbox_add(const AfvInboxEnv *env, AfvArena *a, AfvInboxCounts *k);
+/* After a sync the server took (a normal sync's finish, an accepted upload, no changes): every
+ * inbox note whose result is added or exists becomes final (synced), its file and the media files no
+ * other inbox note names removed. Also counts what is still pending. */
+int afv_inbox_finalize(const AfvInboxEnv *env, AfvArena *a, AfvInboxCounts *k);
+/* The inbox notes not final yet (for status.json), without changing anything. */
+int afv_inbox_pending(const AfvInboxEnv *env, AfvArena *a, int *pending);
+/* The interface's GUID of a note without one: base91 (Anki's alphabet), most significant digit
+ * first, of the first 64 bits (big-endian) of the SHA-256 of "<client>:<id>". */
+void afv_inbox_derive_guid(const char *client, const char *id, char out[16]);
+
+#endif

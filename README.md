@@ -1,5 +1,6 @@
-<p align="center"><b>In development, no release yet.</b> Nothing has run on a PS Vita: the sync is
-  tested on a computer, against a local copy of Anki's own sync server. <a href="#what-works">What works</a></p>
+<p align="center"><b>First release: <a href="{AFV_V010_URL}">v0.1.0</a>, a pre-release until it has run on a console.</b>
+  Nothing has run on a PS Vita yet: the sync is tested on a computer, against a local copy of Anki's own
+  sync server. <a href="#what-works">What works</a> · <a href="{TEST_ISSUE_URL}">the console test</a></p>
 
 <p align="center">
   <img src="docs/images/livearea.png" width="480" alt="Anki for Vita's LiveArea art: two cards, the front one framed in teal, with a teal sync ring at its corner, on a dark blue background.">
@@ -15,8 +16,8 @@
 
 <p align="center">
   <img alt="PS Vita homebrew" src="https://img.shields.io/badge/PS%20Vita-homebrew-003791">
-  <img alt="Release: none yet" src="https://img.shields.io/badge/release-none%20yet-lightgrey">
-  <a href="LICENSE"><img alt="Licence: GPL-3.0-or-later" src="https://img.shields.io/badge/licence-GPL--3.0--or--later-blue"></a>
+  <a href="{AFV_V010_URL}"><img alt="Release: v0.1.0 (pre-release)" src="https://img.shields.io/badge/release-v0.1.0%20(pre--release)-orange"></a>
+  <a href="LICENSE"><img alt="Licence: AGPL-3.0-or-later" src="https://img.shields.io/badge/licence-AGPL--3.0--or--later-blue"></a>
 </p>
 
 <p align="center">
@@ -64,8 +65,8 @@ It does not:
 | ✅ | Notes from other apps, their results, the duplicate index | two apps' inboxes and every kind of bad note; the index byte for byte against its reference |
 | ✅ | HTTPS, with certificate checks | wrong-host, expired, self-signed and unknown certificates refused; `http://` refused |
 | ⚠️ | The screens | tested on a computer with a stand-in engine and font; built for the Vita with the real engine, never run with it |
-| ⚠️ | Rubi's side | written and tested in a Rubi branch; not released |
-| ❓ | The VPK on a console; speed and memory there | built, never installed; memory measured on a computer only ([Memory](#memory-and-size)) |
+| ⚠️ | Rubi's side | in Rubi's test build [v0.8.0-test.6](https://github.com/bee-san/Rubi_for_vita/releases/tag/v0.8.0-test.6) (draft [#227](https://github.com/bee-san/Rubi_for_vita/pull/227), not merged); tested on a computer with this app's real engine |
+| ❓ | The VPK on a console; speed and memory there | built; [the first console test]({TEST_ISSUE_URL}) is open; memory measured on a computer only ([Memory](#memory-and-size)) |
 
 Every ✅ is a test on a computer. Anki's official sync server (the `anki` 26.9.3 package) runs on
 it, Anki's own engine plays the "desktop" that the Vita's copy is compared with, and the Vita's
@@ -73,12 +74,16 @@ side is the app's engine, built for the computer.
 
 ## Install
 
-**There is no release yet.** Once there is one, you need a PS Vita that runs homebrew (HENkaku/Ensō
+**Back up first:** in desktop Anki, **Sync**, then **File > Export…** an **Anki Collection Package
+(.colpkg)** with media, and keep it. You need a PS Vita that runs homebrew (HENkaku/Ensō
 or h-encore) with VitaShell, **Settings > HENkaku Settings > Enable Unsafe Homebrew** on (the app is
 unsafe homebrew so that it can hold the PS button during a sync), Wi-Fi, and room on the memory
 card for your collection and all its media.
 
-1. Download `Anki_for_vita.vpk` from the [releases](https://github.com/bee-san/Anki_for_vita/releases).
+1. Download `Anki_for_vita-0.1.0.vpk` from the release [v0.1.0]({AFV_V010_URL}) (a pre-release until
+   it has run on a console). The test build, `Anki_for_vita-0.1.0-test.1.vpk`
+   ([v0.1.0-test.1]({AFV_TEST_URL})), is the same app with a Self-test page and a longer log, for
+   [the console test]({TEST_ISSUE_URL}).
 2. Copy it to the Vita with VitaShell's USB or FTP connection, press Enter on it in VitaShell and
    install it.
 3. Open **Anki for Vita** (title ID `ANKV00001`) from LiveArea. It is a normal app, like a game, so
@@ -94,7 +99,8 @@ Select changes the page.
    your password. The password is sent once, for the server's sync key, and is not stored.
 2. **Sync.** On the **Sync** page, press Enter: **Sync now**. The first time, the app asks
    **Select the collection to keep**. Choose **Download from the server**, and your collection
-   and its media come down to the Vita.
+   and its media come down to the Vita. **Never upload first**: an upload replaces the server's
+   collection with the Vita's.
 3. **After that,** **Sync now** moves only what changed. When the two sides can't be merged (after
    a note type change, for example), the same question comes back: **Download from the server**
    replaces the Vita's copy, and **Upload from this Vita** replaces the server's, after asking once
@@ -113,7 +119,9 @@ Cancel stops a sync. Nothing is lost, and the next sync goes on from there.
 
 [Rubi](https://github.com/bee-san/Rubi_for_vita), a Japanese reading overlay for the Vita that
 turns words from your games into Anki cards, is the first app built to use Anki for Vita. Rubi's
-side is in development ([Rubi #220](https://github.com/bee-san/Rubi_for_vita/issues/220)):
+side is in its test build [v0.8.0-test.6](https://github.com/bee-san/Rubi_for_vita/releases/tag/v0.8.0-test.6)
+(draft [#227](https://github.com/bee-san/Rubi_for_vita/pull/227), not merged;
+[Rubi #220](https://github.com/bee-san/Rubi_for_vita/issues/220)):
 
 - **Send to Anki for Vita**, on Rubi's Anki page, puts your mined cards into Anki for Vita's inbox.
   Your next **Sync now** adds them to your collection and sends them to your server, and Rubi reads
@@ -125,8 +133,7 @@ side is in development ([Rubi #220](https://github.com/bee-san/Rubi_for_vita/iss
 
 Anki for Vita knows nothing about Rubi. Any app can do the same through its
 [file interface](docs/interface.md) (version 1, a draft until both sides are tested); the index's
-exact format is in
-[docs/duplicate-index.md](https://github.com/bee-san/Anki_for_vita/blob/feat/dup-index/docs/duplicate-index.md).
+exact format is in [docs/duplicate-index.md](docs/duplicate-index.md).
 
 ## Privacy and security
 
@@ -137,8 +144,9 @@ exact format is in
   key, the server's address and your user name are kept in
   `ux0:data/Anki_for_vita/private/account.json`. **Sign out** deletes them; the Vita's copy of the
   collection stays.
-- **Nothing personal in the log** (`private/log.txt`): no password, key, user name, card text or
-  file name. A server appears by its host name only.
+- **Nothing personal in the log** (`private/log.txt`; the test build's longer one is
+  `ux0:data/Anki_for_vita/log.txt`): no password, key, user name, card text or file name. A server
+  appears by its host name only.
 - **Your own server** with its own certificate authority: put the CA's certificate in
   `ux0:data/Anki_for_vita/private/extra_roots.pem` before you sign in. The app shows its name and
   SHA-256 fingerprint and asks **Trust this certificate authority?** Once trusted, it is used for
@@ -154,15 +162,17 @@ exact format is in
 
 AnkiWeb, the sync service of Ankitects (the makers of Anki), lets only approved apps sync
 ([Anki's forum](https://forums.ankiweb.net/t/what-is-the-process-of-getting-new-clients-approved-for-ankiweb-sync/21350)).
-Anki for Vita is not one yet, so AnkiWeb may refuse it. Whether to ask Ankitects for approval is
-still open ([issue #1](https://github.com/bee-san/Anki_for_vita/issues/1)). Anki's own
+Anki for Vita is not one yet, so AnkiWeb may refuse it. The app tells a server what it is: its
+client string is `anki,26.09.3 (anki-for-vita-0.1.0),vita`, never desktop Anki's. Whether to ask
+Ankitects for approval is still open ([issue #1](https://github.com/bee-san/Anki_for_vita/issues/1)). Anki's own
 [self-hosted sync server](https://docs.ankiweb.net/sync-server.html) needs no one's approval, and
 every test runs against it. The tests never contact AnkiWeb.
 
 ## Memory and size
 
-- **The app:** built by CI's `app-vita-rslib` job (`feat/app-ui` 45861ca, 2026-10-19),
-  `Anki_for_vita.vpk` is 2,951,346 bytes and its `eboot.bin` 2,969,356 bytes.
+- **The app:** v0.1.0, built by CI's `app-vita-rslib` job (`tools/make_release.sh`, at `main`
+  `{MAIN_SHORT}`): `Anki_for_vita-0.1.0.vpk` is {VPK_BYTES} bytes and its `eboot.bin` {EBOOT_BYTES}
+  bytes, the same bytes from two clean builds.
 - **The memory card:** your whole collection and every media file are kept in
   `ux0:data/Anki_for_vita/private/`: about as much room as on your computer, plus one more copy of
   the collection file while a full sync runs (an estimate).
@@ -171,22 +181,25 @@ every test runs against it. The tests never contact AnkiWeb.
   [Rubi's vita-memory.md](https://github.com/bee-san/Rubi_for_vita/blob/main/docs/vita-memory.md#61-memory-modes)
   cites it). Measured on a computer: a first sync of 50,000 notes with 20 MB of media, and 200 notes
   from the inbox, used at most 10.9 MiB of heap (31.9 MiB for the whole process), and a normal sync
-  7.5 MiB. The peak does not grow with the collection: Anki's engine peaked at 7.06 MiB in a full
+  7.5 MiB (with the bridge 0.2.2; 0.2.3 streams media too, so one 30 MiB media file now takes the
+  bridge to 5.4 MiB where 0.2.2 needed 61.9 MiB). The peak does not grow with the collection: Anki's engine peaked at 7.06 MiB in a full
   download of 10,000 notes and of 50,000. The Vita build sets aside a 48 MiB heap and a 12 MiB block
   for each sync: the build's settings, estimates not yet measured on a console.
 - **Speed** on a Vita (TLS on its processor, the memory card) is not measured yet.
 
 ## Build from source
 
-The app's code is in draft pull requests, each on top of the one before:
+The code came in five pull requests:
+[#2](https://github.com/bee-san/Anki_for_vita/pull/2) (the rules, the file interface, CI),
 [#4](https://github.com/bee-san/Anki_for_vita/pull/4) (Anki's rslib behind a small C ABI),
 [#3](https://github.com/bee-san/Anki_for_vita/pull/3) (the duplicate index),
 [#5](https://github.com/bee-san/Anki_for_vita/pull/5) (the engine the app calls) and
 [#6](https://github.com/bee-san/Anki_for_vita/pull/6) (the screens and the VPK). It builds with
 VitaSDK and, for Anki's engine, a pinned Rust toolchain that `engine/rslib/build.sh` installs
-([docs/engine-rslib.md](https://github.com/bee-san/Anki_for_vita/blob/feat/engine/docs/engine-rslib.md));
-the app's own build commands are at the top of
-[`vita/CMakeLists.txt`](https://github.com/bee-san/Anki_for_vita/blob/feat/app-ui/vita/CMakeLists.txt).
+([docs/engine-rslib.md](docs/engine-rslib.md)); the app's own build commands are at the top of
+[`vita/CMakeLists.txt`](vita/CMakeLists.txt), and `tools/make_release.sh` makes a release's files.
+Each release also carries its complete source: the app's, and Anki 26.09.3 with the app's
+patches and every Rust crate it links.
 `bash tools/local_ci.sh` runs every CI job of a commit, each in its pinned container, with no
 network.
 
@@ -201,7 +214,7 @@ network.
   helpers come from Rubi's app (GPL-3.0).
 - rustls, ring, webpki-roots (Mozilla's certificate authorities), SQLite, zstd, tokio, reqwest,
   libvita2d, jsmn and VitaSDK. Each one's version, pin and licence is in
-  [third_party/README.md](https://github.com/bee-san/Anki_for_vita/blob/feat/app-ui/third_party/README.md).
+  [third_party/README.md](third_party/README.md).
 
 Anki for Vita is not made, approved or supported by Ankitects. AnkiWeb is a service of Ankitects.
 
@@ -209,12 +222,13 @@ Anki for Vita is not made, approved or supported by Ankitects. AnkiWeb is a serv
 
 The code is written by AI coding agents, as [Rubi](https://github.com/bee-san/Rubi_for_vita)'s is,
 under the rules in [AGENTS.md](AGENTS.md). The LiveArea art is a placeholder, drawn by a script
-([`tools/make_placeholder_art.py`](https://github.com/bee-san/Anki_for_vita/blob/feat/app-ui/tools/make_placeholder_art.py)).
+([`tools/make_placeholder_art.py`](tools/make_placeholder_art.py)).
 
 ## Licence
 
-The code here is GPL-3.0-or-later ([LICENSE](LICENSE)). The app links Anki's rslib, the engine
-[issue #1](https://github.com/bee-san/Anki_for_vita/issues/1) chose, which is AGPL-3.0-or-later, so
-the app built with it is AGPL-3.0-or-later as a whole: the engine's pull request
-([#4](https://github.com/bee-san/Anki_for_vita/pull/4)) changes LICENSE and this section. Code from
-other projects keeps its own licence, listed in `third_party/README.md`.
+Copyright (C) 2026 bee-san and the Anki for Vita contributors.
+
+Anki for Vita is free software under the GNU Affero General Public License, version 3 or later
+([LICENSE](LICENSE)): it links Anki's rslib, which is AGPL-3.0-or-later. It comes with no warranty.
+Each release's page has its complete source. Code from other projects keeps its own licence,
+listed in [third_party/README.md](third_party/README.md).

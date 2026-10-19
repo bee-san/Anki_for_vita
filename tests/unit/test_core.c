@@ -742,6 +742,15 @@ static void test_inbox(void)
                             "\"fields\":{\"Front\":\"cafe\\u0301\"},\"duplicate_check\":{\"fields\":[\"Front\"]},"
                             "\"created\":1792399802}");
     CHECK(afv_inbox_add(&env, &a, &k) == 0 && result_is("rubi", "nf", "rejected", 0));
+    /* the Inbox page's "for a newer app" rule, exported (anki-sync-ui) */
+    {
+        const char *later = "{\"v\":2,\"x\":[1]}", *dupkey = "{\"v\":2,\"v\":2}", *one = "{\"v\":1}", *bad = "{\"v\":2,";
+        size_t mark = afv_arena_mark(&a);
+        CHECK(afv_inbox_file_later(&a, later, strlen(later)) == 1);
+        CHECK(afv_inbox_file_later(&a, dupkey, strlen(dupkey)) == 0 && afv_inbox_file_later(&a, one, strlen(one)) == 0);
+        CHECK(afv_inbox_file_later(&a, bad, strlen(bad)) == 0);
+        CHECK(afv_arena_mark(&a) == mark && afv_inbox_later_arena(AFV_INBOX_JSON_MAX) < 1024u * 1024u);
+    }
     /* F4: the GUID check first: a note with the GUID of the collection's 甲 and the keys of its 乙 is
      * exists (甲), not a duplicate of 乙 */
     f.notes[f.n_notes].nid = 1792399800001LL;

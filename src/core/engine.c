@@ -251,6 +251,11 @@ static int roots_for(AfvArena *a, const char *endpoint, const char *pin_sha, con
     afv_roots_sha256_hex(buf, n, sha);
     if (strcmp(sha, pin_sha))
         return AFV_E_TLS;
+    {
+        AfvExtraRoots er;
+        if (afv_roots_info(buf, n, a, &er) || er.certs != 1 || !er.present)
+            return AFV_E_TLS; /* (one certificate, the one the user was shown: audit-afv-deep F5) */
+    }
     *data = buf;
     *len = n;
     return 0;
@@ -299,11 +304,16 @@ int afv_sync_extra_roots_info(AfvArena *a, AfvExtraRoots *out)
     if (!rc)
         rc = afv_roots_info(pem, len, a, out);
     afv_arena_release(a, mark);
+    if (!rc && out->certs > 1) { /* (one certificate only, the one the question shows: audit-afv-deep F5) */
+        out->present = 0;
+        return AFV_E_TLS;
+    }
     return rc == AFV_E_TOO_LARGE ? 0 : rc;
 }
 
 static int trust(AfvArena *a, const char *trust_sha256)
 {
+    size_t mark = a ? afv_arena_mark(a) : 0;
     AfvAccount acc;
     char host[AFV_ENDPOINT_MAX], sha[65];
     int rc = account_read(a, &acc);
@@ -311,9 +321,14 @@ static int trust(AfvArena *a, const char *trust_sha256)
         return rc > 0 ? AFV_E_SYNC_AUTH : rc;
     acc.roots_sha256[0] = acc.roots_host[0] = '\0';
     if (trust_sha256) {
+        const char *bytes = NULL;
+        size_t blen = 0;
         afv_endpoint_host(acc.endpoint, host, sizeof(host));
-        if (!host[0] || afv_host_is_ankiweb(host) || roots_file_sha(sha) || strcmp(sha, trust_sha256)) {
+        /* the file as it is now: its SHA-256 the one confirmed, one certificate (roots_for's checks) */
+        if (!host[0] || afv_host_is_ankiweb(host) || roots_file_sha(sha) || strcmp(sha, trust_sha256) ||
+            roots_for(a, acc.endpoint, trust_sha256, host, &bytes, &blen) || !bytes) {
             afv_account_wipe(&acc);
+            afv_arena_release(a, mark);
             return AFV_E_TLS;
         }
         memcpy(acc.roots_sha256, sha, sizeof(sha));
@@ -322,6 +337,8 @@ static int trust(AfvArena *a, const char *trust_sha256)
     rc = account_write(&acc);
     elog(trust_sha256 ? "account: the extra certificate is trusted for this server" : "account: the extra certificate is no longer trusted");
     afv_account_wipe(&acc);
+    if (a)
+        afv_arena_release(a, mark);
     return rc;
 }
 
@@ -464,6 +481,28 @@ size_t afv_sync_arena_bytes(void)
     return ARENA_BYTES;
 }
 
+/* The bridge's SQLite VFS on the Vita names its temporary files etilqs_* in private/ and removes them
+ * on close: a crash during a VACUUM or a full upload leaves one as large as the collection (audit-afv-deep
+ * F7). Removed before the collection is opened (nothing has them open then). */
+static int stale_temp(void *ctx, const char *name, int is_dir)
+{
+    char p[AFV_PATH_MAX];
+    (void)ctx;
+    if (!is_dir && !strncmp(name, "etilqs_", 7) && !path(p, sizeof(p), AFV_PRIVATE) &&
+        afv_snprintf(p + strlen(p), sizeof(p) - strlen(p), "/%s", name) > 0) {
+        P.fs->remove(P.fs->ud, p);
+        elog("engine: a temporary file a stopped sync left was removed");
+    }
+    return 0;
+}
+
+static void remove_stale_temps(void)
+{
+    char dir[AFV_PATH_MAX];
+    if (!path(dir, sizeof(dir), AFV_PRIVATE))
+        P.fs->list(P.fs->ud, dir, stale_temp, NULL);
+}
+
 /* ---------------- sign-in ---------------- */
 
 int afv_sync_sign_in(AfvArena *a, const char *endpoint, const char *user, const char *password, const AfvSyncUi *ui,
@@ -550,6 +589,15 @@ static int sign_in(AfvArena *a, const char *endpoint, const char *user, const ch
 
 /* ---------------- one sync ---------------- */
 
+/* The sentence for an inbox step that stopped on a problem that is not a note's (audit-afv-deep F4). */
+static void inbox_sentence(int rc, char *msg, size_t cap)
+{
+    afv_snprintf(msg, cap, "%s",
+                 rc == AFV_E_OOM        ? "Not enough memory to take the inbox's notes: they wait for the next sync."
+                 : rc == AFV_E_CANCELLED ? "Cancelled: the inbox's notes not taken yet wait for the next sync."
+                                         : "The memory card could not be read or written (full?): the inbox's notes wait for the next sync.");
+}
+
 static const char *result_name(int rc, int outcome)
 {
     if (rc == AFV_E_CANCELLED)
@@ -586,6 +634,7 @@ static int sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r
     rsl_sync_out out;
     Prog pr = {ui, AFV_SYNC_STAGE_SYNC};
     int rc, rr = RSL_OK, synced = 0, opened = 0, pending = 0, uploaded = 0;
+    int64_t mod_before = 0, usn_before = 0;
     int64_t last_sync, col_mod = 0, col_usn = 0;
     memset(r, 0, sizeof(*r));
     r->index_keys = -1;
@@ -635,6 +684,7 @@ static int sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r
             goto done;
         }
     }
+    remove_stale_temps();
     if ((rr = rsl_open(ctx, col, media, mdb)) != RSL_OK) {
         rc = map_rc(rr);
         goto bridge_error;
@@ -648,6 +698,7 @@ static int sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r
     if (ui && ui->progress)
         ui->progress(ui->ud, AFV_SYNC_STAGE_CHECK, 0, 0);
     memset(&out, 0, sizeof(out));
+    rsl_collection_info(ctx, &mod_before, &usn_before);
     rr = rsl_sync(ctx, &auth, mode == AFV_SYNC_NORMAL ? RSL_SYNC_MEDIA : 0, &out, on_progress, &pr);
     if (rr == RSL_OK && out.new_endpoint[0] && afv_endpoint_lower(out.new_endpoint, out.new_endpoint, sizeof(out.new_endpoint))) {
         out.new_endpoint[0] = '\0'; /* (not an address of the app's grammar: the old one stays) */
@@ -695,8 +746,10 @@ static int sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r
                  * that was not (an empty Vita over the server's collection stays refused). */
                 if (ui && ui->progress)
                     ui->progress(ui->ud, AFV_SYNC_STAGE_INBOX, 0, 0);
-                if ((rc = afv_inbox_add(&env, a, &k)))
+                if ((rc = afv_inbox_add(&env, a, &k))) {
+                    inbox_sentence(rc, r->message, sizeof(r->message));
                     goto done;
+                }
                 uploaded = 1;
             }
             pr.stage = upload ? AFV_SYNC_STAGE_UPLOAD : AFV_SYNC_STAGE_DOWNLOAD;
@@ -708,8 +761,14 @@ static int sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r
             r->outcome = AFV_SYNC_SYNCED;
         }
     } else {
+        int64_t mod_after = 0, usn_after = 0;
         synced = 1;
-        r->outcome = out.required == RSL_SYNC_NO_CHANGES ? AFV_SYNC_NO_CHANGES : AFV_SYNC_SYNCED;
+        /* rslib says "no changes" after a normal sync that moved some (audit-afv-deep F2): the
+         * collection's mod and usn tell */
+        rsl_collection_info(ctx, &mod_after, &usn_after);
+        r->outcome = out.required == RSL_SYNC_NO_CHANGES && mod_after == mod_before && usn_after == usn_before
+                         ? AFV_SYNC_NO_CHANGES
+                         : AFV_SYNC_SYNCED;
         if (mode != AFV_SYNC_NORMAL && (rr = rsl_media_sync(ctx, &auth, on_progress, &pr)) != RSL_OK) {
             rc = map_rc(rr);
             goto bridge_error;
@@ -731,8 +790,10 @@ static int sync_run(AfvArena *a, int mode, const AfvSyncUi *ui, AfvSyncResult *r
             rc = map_rc(rr);
             goto bridge_error;
         }
-        if ((rc = afv_inbox_add(&env, a, &k)))
+        if ((rc = afv_inbox_add(&env, a, &k))) {
+            inbox_sentence(rc, r->message, sizeof(r->message));
             goto done;
+        }
         if ((rr = rsl_collection_info(ctx, &mod1, &col_usn)) != RSL_OK) {
             rc = map_rc(rr);
             goto bridge_error;

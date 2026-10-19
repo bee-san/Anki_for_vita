@@ -640,6 +640,36 @@ def scenario_interrupted(srv, v, desk):
     check(all(len(notes_by(vd, "Front", "机%d" % k)) == 1 for k in range(1, n + 1)), "interrupted: the Vita has every desktop note once")
 
 
+def scenario_killat(srv, v, desk):
+    """Audit F8: one sync of three new notes with media, killed at its N-th file-system step (a write,
+    a flush, a rename, a removal, a sync: AFV_KILL_AT in host/fs_posix.c), N = 1, 2, ... until a run
+    completes, whatever the host's speed; then one clean sync converges, no note twice, every note
+    'added'. A desktop note per round keeps the first sync moving changes too."""
+    ids, fronts = [], []
+    for k in range(1, 4):
+        nid = "z%02d" % k
+        v.media("rubi", "z%02d.jpg" % k, b"Z-BYTES-%d" % k * 300)
+        v.inbox("rubi", nid, {"notetype": {"name": "Basic"}, "fields": {"Front": "段%d" % k, "Back": '<img src="z%02d.jpg">' % k},
+                              "media": ["z%02d.jpg" % k]})
+        ids.append(nid)
+        fronts.append("段%d" % k)
+    n, completed, kills = 0, False, 0
+    while not completed and n < 400:
+        n += 1
+        if n % 10 == 1:
+            srv.ref(desk, "add-basic", "階%d" % n, "desk")
+            srv.ref(desk, "sync")
+        env = dict(os.environ, AFV_KILL_AT=str(n), ASAN_OPTIONS="detect_leaks=0")
+        p = subprocess.run([AFV_SYNC, "--root", v.root, "sync"], stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=600)
+        completed = p.returncode >= 0  # (a negative return code: killed)
+        kills += not completed
+    print("  killat: %d runs killed, one at each file-system step, then a run completed (kill point %d)" % (kills, n), flush=True)
+    check(completed and kills >= 10, "killat: a sync was killed at each of its file-system steps (%d), then one completed" % kills)
+    r = v.sync()
+    check(r["exit"] == 0, "killat: a clean sync afterwards (%s)" % r)
+    converged(srv, v, desk, ids, fronts, "killat")
+
+
 def scenario_sigkill(srv, v, desk, rng):
     ids, fronts, killed_n = [], [], 0
     for k in range(1, 25):
@@ -667,7 +697,7 @@ def scenario_sigkill(srv, v, desk, rng):
         r = v.sync()
         if r["exit"] == 0:
             break
-    check(killed_n >= 6, "sigkill: at least 6 of 24 runs were killed mid-way (%d)" % killed_n)
+    print("  sigkill: %d of 24 runs were killed mid-way (timing; the deterministic kills are scenario_killat's)" % killed_n, flush=True)
     check(r["exit"] == 0, "sigkill: a clean sync afterwards (%s)" % r)
     converged(srv, v, desk, ids, fronts, "sigkill")
 
@@ -688,6 +718,7 @@ def main():
         scenario_redownload(srv, v, desk)
         scenario_upload(srv, v, desk)
         scenario_interrupted(srv, v, desk)
+        scenario_killat(srv, v, desk)
         scenario_sigkill(srv, v, desk, random.Random(seed))
         check_index(srv, v, "after every scenario", [("猫", "ねこ", "pair"), ("馬", "うま", "none")])
         no_secrets(v, "after every scenario", extra_words=["shot_r02.jpg", "shared.jpg", "s02.jpg", "i01.jpg", "k01.jpg"])

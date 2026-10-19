@@ -1608,3 +1608,29 @@ int afv_inbox_dry_run(const AfvInboxEnv *env, AfvArena *a, AfvInboxDry *out)
         return AFV_E_SYNC_LOCAL;
     return env->fs->list(env->fs->ud, dir, dry_client, &d);
 }
+
+int afv_inbox_file_later(AfvArena *a, const char *json, size_t n)
+{
+    size_t mark = afv_arena_mark(a);
+    const char *why;
+    char *str;
+    int rc = file_check(a, json, n, &why), later = 0;
+    if (rc < 0)
+        return rc;
+    if (!rc) {
+        if (!(str = (char *)afv_arena_alloc(a, n + 64))) {
+            afv_arena_release(a, mark);
+            return AFV_E_OOM;
+        }
+        later = top_v(json, n, str, n + 64) >= 2;
+    }
+    afv_arena_release(a, mark);
+    return later;
+}
+
+size_t afv_inbox_later_arena(size_t n)
+{
+    /* file_check: the string buffer, the keys' copies, the key records; then top_v's buffer; and the
+     * arena's alignment (64 B an allocation, a few) */
+    return (n + 64) + (n + 1) + sizeof(KeyRec) * (n / 4 + 1) + (n + 64) + 4 * 64;
+}

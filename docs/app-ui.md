@@ -162,18 +162,14 @@ The Vita build's engine is a choice (`vita/CMakeLists.txt` `AFV_ENGINE`):
   app is AGPL-3.0-or-later then. `tools/check_app_imports.py` checks the eboot: no network library
   without the engine; SceNet and SceNetCtl, never SceHttp or SceSsl, with it.
 
-**The rslib link, measured** (the vitasdk 2026.08 container, 2026-10-19): feat/engine `a5f264d`'s
-`store_rslib.c` calls the bridge's ABI 2 (`rsl_notetype_find`, `rsl_notetype_get`,
-`rsl_notetype_add_schema11`, `rsl_notes_foreach`, `rsl_media_status`), but the committed
-`engine/rslib/bridge/include/afv_rslib.h` and the only Vita build of the bridge (exp/engine-rslib
-`2c234e3`, anki-sync-rust's `fresh/target-vita/.../vita-z/libafv_rslib.a`) are ABI 1. With ABI 2's
-header, everything compiles and links but those five functions. With them stubbed (an experiment,
-not committed): `eboot.bin` 2,915,513 B, the VPK 2,898,324 B, text 4,150,228 B, data 12,996 B, bss
-603,892 B (SceNet's pool included), 23 import libraries, the network's SceNet and SceNetCtl only. The
-app's link waits for the bridge's ABI 2 for the Vita.
+**The rslib link, measured** (the vitasdk 2026.08 container, 2026-10-19): with the bridge of
+exp/engine-rslib `f108493` (ABI 2, vita-z, `libafv_rslib.a` 14,711,508 B, sha256 `a610b420…b7c4`,
+built by CI's rslib-vita job), `eboot.bin` is 2,945,065 B, the VPK 2,927,997 B; the ELF's text
+4,153,268 B, data 13,020 B, bss 603,892 B (SceNet's pool included); 23 import libraries, the network's
+SceNet and SceNetCtl only. CI's `app-vita-rslib` job builds the bridge and links it so
+(`ci/jobs/app-vita-rslib.sh`); `app-vita` stays the build with no engine.
 
 What the engine's link still needs:
 
-- the bridge's ABI 2, committed and built for the Vita;
 - its worker stack's need (`AFV_JOB_STACK`, 2 MiB [estimate]) and its heap's (`AFV_HEAP_BYTES`,
   48 MiB [estimate] for engine.h's `AFV_BRIDGE_HEAP_ESTIMATE`, 8 MiB [host-measured], with room);

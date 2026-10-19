@@ -1,0 +1,5 @@
+# CI job app-vita-rslib (ci/jobs/app-vita-rslib.sh): the rslib-vita job's image (ci/Dockerfile.rslib-vita):
+# VitaSDK 2026.08 by digest, plus the bridge's pinned toolchain (engine/rslib/ci/install-toolchain.sh).
+FROM vitasdk/vitasdk@sha256:fd82d88ff456d118eef16533ebf9a3a6ae0e292684fb8a3a35f15f0707b4692d
+COPY engine/rslib/ci/install-toolchain.sh /tmp/install-toolchain.sh
+RUN bash /tmp/install-toolchain.sh /opt/afv-toolchain && chmod -R a+rX /opt/afv-toolchain

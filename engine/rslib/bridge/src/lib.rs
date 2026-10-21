@@ -112,9 +112,9 @@ const GUID_MAX: usize = 64;
 const TICK: Duration = Duration::from_millis(100);
 
 #[cfg(not(feature = "insecure-http"))]
-const VERSION: &CStr = c"afv_rslib 0.2.3 (rslib 26.09.3 29bb700b)";
+const VERSION: &CStr = c"afv_rslib 0.2.4 (rslib 26.09.3 29bb700b)";
 #[cfg(feature = "insecure-http")]
-const VERSION: &CStr = c"afv_rslib 0.2.3 (rslib 26.09.3 29bb700b) +insecure-http";
+const VERSION: &CStr = c"afv_rslib 0.2.4 (rslib 26.09.3 29bb700b) +insecure-http";
 
 /// A marker that only an insecure-http build has: CI's Vita check looks for its text.
 #[cfg(feature = "insecure-http")]
@@ -1674,19 +1674,32 @@ fn tempfiles_in(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Removes what a stop left of rslib's temporary files (no other call of this context runs while
-/// rsl_open does).
+/// Removes a temporary file and the side files SQLite may have made beside it (its WAL, the WAL's
+/// index, a rollback journal).
+fn remove_with_side_files(p: &Path) {
+    let _ = std::fs::remove_file(p);
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut side = p.as_os_str().to_owned();
+        side.push(suffix);
+        let _ = std::fs::remove_file(PathBuf::from(side));
+    }
+}
+
+/// Removes what a stop left of rslib's temporary files, and their SQLite side files (no other
+/// call of this context runs while rsl_open does).
 fn remove_stale_tempfiles(dir: &Path) {
     for p in tempfiles_in(dir) {
-        let _ = std::fs::remove_file(p);
+        remove_with_side_files(&p);
     }
 }
 
 /// A missing collection, and exactly one of rslib's temporary files beside it that is an SQLite
 /// database: a full download stopped between newlib's remove and rename (its file was synced and
-/// its integrity checked before the rename). It is renamed into place. With none, or more than
-/// one, nothing is done: rsl_open makes an empty collection, and the next sync offers the download
-/// again (the server keeps the collection; an empty one is never uploaded over it).
+/// its integrity checked before the rename). It is renamed into place when it is a whole Anki
+/// collection (collection_file_ok); a file that is not (a download stopped in the middle, with the
+/// collection removed by something else) is removed. With none, or more than one, nothing is
+/// done. Either way, without a collection rsl_open makes an empty one, and the next sync offers
+/// the download again (the server keeps the collection; an empty one is never uploaded over it).
 fn recover_full_download(dir: &Path, col_path: &Path) {
     let sqlite: Vec<PathBuf> = tempfiles_in(dir)
         .into_iter()
@@ -1696,8 +1709,42 @@ fn recover_full_download(dir: &Path, col_path: &Path) {
         })
         .collect();
     if let [only] = &sqlite[..] {
-        let _ = std::fs::rename(only, col_path);
+        if collection_file_ok(only) {
+            let _ = std::fs::rename(only, col_path);
+        } else {
+            remove_with_side_files(only);
+        }
     }
+}
+
+/// Whether a file is a whole Anki collection: SQLite's quick_check finds nothing wrong (every
+/// page, every b-tree, every record's form; not indexes against their tables) and it has Anki's
+/// col, notes and cards tables. Opened read and write without create (a WAL-mode file's index
+/// needs it; nothing is written) and closed before rsl_open renames it. Its memory is SQLite's
+/// page cache (2 MiB, its default), whatever the file's size.
+fn collection_file_ok(p: &Path) -> bool {
+    use rusqlite::OpenFlags;
+    let Ok(db) = rusqlite::Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+    else {
+        return false;
+    };
+    // Anki's schema names the "unicase" collation (decks, note types, tags, ...): SQLite cannot
+    // prepare the check without it. The comparison is rslib's own (storage/sqlite.rs,
+    // unicase_compare), with the same pinned crate.
+    if db
+        .create_collation("unicase", |a: &str, b: &str| unicase::UniCase::new(a).cmp(&unicase::UniCase::new(b)))
+        .is_err()
+    {
+        return false;
+    }
+    let quick: rusqlite::Result<String> = db.query_row("pragma quick_check", [], |r| r.get(0));
+    let tables: rusqlite::Result<i64> = db.query_row(
+        "select count() from sqlite_master where type = 'table' and name in ('col', 'notes', 'cards')",
+        [],
+        |r| r.get(0),
+    );
+    let ok = matches!(quick.as_deref(), Ok("ok")) && matches!(tables, Ok(3));
+    ok && db.close().is_ok()
 }
 
 /// Overwrites a secret's bytes before it is freed (AGENTS.md: the password and the host key are

@@ -18,6 +18,7 @@
   <img alt="PS Vita homebrew" src="https://img.shields.io/badge/PS%20Vita-homebrew-003791">
   <a href="https://github.com/bee-san/Anki_for_vita/releases/tag/v0.1.0"><img alt="Release: v0.1.0 (pre-release)" src="https://img.shields.io/badge/release-v0.1.0%20(pre--release)-orange"></a>
   <a href="LICENSE"><img alt="Licence: AGPL-3.0-or-later" src="https://img.shields.io/badge/licence-AGPL--3.0--or--later-blue"></a>
+  <a href="https://discord.skerritt.blog"><img alt="Discord" src="https://img.shields.io/discord/754001738184392704?logo=discord&label=Discord"></a>
 </p>
 
 <p align="center">

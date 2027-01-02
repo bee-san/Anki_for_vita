@@ -712,6 +712,29 @@ rm -f "$W/dev2/collection.anki2"
 d2 counts
 [ "$out" = "$before" ] && [ ! -e "$W/dev2/.tmpAbC123" ] && ok "F5: a full download stopped between the Vita's remove and rename: rsl_open takes the checked temporary file as the collection" ||
     bad "full download recovery: $before -> $out"
+# ... but only a whole collection (0.2.4: SQLite's quick_check and Anki's tables). A download stopped
+# in the middle, with the collection removed by something else: half the file, its SQLite header
+# whole. Then an SQLite file that is not a collection. Each is removed, and rsl_open makes an empty
+# collection; dev2's collection is put back after.
+cp "$W/dev2/collection.anki2" "$W/dev2.keep"
+recovery_refused() { # recovery_refused LABEL TMPNAME
+    rm -f "$W/dev2/collection.anki2"
+    d2 counts
+    local left
+    left=$(find "$W/dev2" -maxdepth 1 -name '.tmp*' | wc -l)
+    [ "$(field "$out" rc)" = 0 ] && [ "$(field "$out" notes)" = 0 ] && [ ! -e "$W/dev2/$2" ] && [ "$left" = 0 ] &&
+        ok "  ... $1: refused and removed (no temporary or side file left); rsl_open made an empty collection" ||
+        bad "recovery of $1: $out, $left temporary files"
+}
+size=$(stat -c %s "$W/dev2/collection.anki2")
+head -c $((size / 2)) "$W/dev2/collection.anki2" > "$W/dev2/.tmpPart01"
+recovery_refused "a partial download (the first $((size / 2)) of $size bytes)" .tmpPart01
+python3 -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('create table t (x)'); c.commit(); c.close()" "$W/dev2/.tmpNotCol"
+recovery_refused "an SQLite file without Anki's tables" .tmpNotCol
+rm -f "$W/dev2/collection.anki2"
+cp "$W/dev2.keep" "$W/dev2/collection.anki2"
+d2 counts
+[ "$out" = "$before" ] && ok "  ... dev2's collection put back for the tests after" || bad "dev2 put back: $before -> $out"
 
 # F5: an extra-roots file of more than one certificate is refused: the user is shown and confirms one
 cat "$ANKI_SYNC_CA" "$ANKI_SYNC_DIR/certs/otherca.pem" > "$W/two_cas.pem"

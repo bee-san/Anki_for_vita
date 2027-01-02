@@ -1,6 +1,6 @@
 [package]
 name = "afv_rslib"
-version = "0.2.3"
+version = "0.2.4"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 publish = false
@@ -41,6 +41,9 @@ rusqlite = { workspace = true }
 serde_json = { workspace = true }
 sha1 = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time", "macros"] }
+# rslib's "unicase" collation (the same crate, pinned by the workspace): rsl_open's check of a
+# recovered full download
+unicase = { workspace = true }
 unicode-normalization = { workspace = true }
 webpki-roots = { version = "1", optional = true }
 

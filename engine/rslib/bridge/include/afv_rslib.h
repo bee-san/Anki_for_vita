@@ -185,7 +185,11 @@ void rsl_free(rsl_ctx *ctx);     /* closes the collection; does nothing while th
 /* The last call's message (empty after RSL_OK). Returns the full length, like snprintf. */
 size_t rsl_last_error(const rsl_ctx *ctx, char *buf, size_t len);
 
-/* Opens (creating when missing) a collection and its media folder and media database. */
+/* Opens (creating when missing) a collection and its media folder and media database. A missing
+ * collection with one full download beside it, as rslib's temporary file (a stop between the
+ * Vita's remove and rename of the downloaded collection), is that download: since afv_rslib 0.2.3
+ * rsl_open renames it into place, and since 0.2.4 only after SQLite's quick_check passes and it
+ * has Anki's tables; a file that fails is removed (docs/engine-rslib.md, "The Vita's rename"). */
 int rsl_open(rsl_ctx *ctx, const char *collection_path, const char *media_folder, const char *media_db);
 int rsl_close(rsl_ctx *ctx);
 

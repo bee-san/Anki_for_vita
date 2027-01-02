@@ -149,8 +149,9 @@ The buffers, by name:
   the 64 KiB it is read through;
 - media: rslib's batches of at most 25 files or 2.5 MB, each zip written to a temporary file on the
   card (at most 108 MiB) and each file streamed out of it through a 64 KiB buffer, so memory does
-  not grow with a file: a 30 MiB file took 0.2 MiB of the bridge's heap and 3.8 MiB in all
-  (heapcount), where 0.2.2 needed 61.9 MiB [measured on the host, suite section 12, 0.2.3];
+  not grow with a file: a 30 MiB file's download peaked at 5.4 MiB of heap in all (3.8 MiB over
+  the open collection's; the bridge's own heap 0.2 MiB) [measured on the host with heapcount, the
+  Vita-VFS build, suite section 12, 0.2.3], where audit-afv-deep measured a 61.9 MiB peak on 0.2.2;
 - `rsl_add_media` and `rsl_media_status` hold the caller's bytes; `rsl_media_sha1` reads 64 KiB at a
   time; `rsl_notes_foreach` holds one note's fields.
 
@@ -304,21 +305,28 @@ vitasdk's newlib renames onto an existing name as `sceIoRemove(new)` then `sceIo
 two leaves neither under the name:
 - **a full download's collection**: no `collection.anki2`, and the new collection, synced and
   integrity-checked, as rslib's temporary file (`.tmpXXXXXX`) beside it. Since 0.2.3 `rsl_open`
-  takes that file as the collection when it is the only SQLite file of that kind there (tested on
-  the host by removing the collection and leaving the file); otherwise it makes an empty collection
-  and the next sync offers the full download again (the server keeps the collection, and an empty
-  one is never uploaded over it);
+  takes that file as the collection when it is the only SQLite file of that kind there, and since
+  0.2.4 only when it is a whole Anki collection: SQLite's `quick_check` passes (every page, b-tree
+  and record checked; indexes are not compared with their tables) and it has the `col`, `notes`
+  and `cards` tables. A file that fails (a download stopped in the middle, with the collection
+  removed by something else) is removed, with its SQLite side files. Otherwise `rsl_open` makes an
+  empty collection and the next sync offers the full download again (the server keeps the
+  collection, and an empty one is never uploaded over it). Tested on the host by removing the
+  collection and leaving: the whole file (taken), half of it (refused), an SQLite file without
+  Anki's tables (refused). The check reads the whole file through SQLite's 2 MiB default page
+  cache: its time on a memory card is to be measured on a console;
 - **a media file the server changed**: the file is missing until the next media sync. Its scan
   marks the file deleted, but the server's change is fetched again from the same point, and rslib
   takes a server's file over a pending local deletion (`sync/media/changes.rs`): it is downloaded
   again, and no deletion is sent [code read];
-- `rsl_open` removes rslib's other temporary files (a stopped media write or zip) once a collection
-  is there.
+- `rsl_open` removes rslib's other temporary files (a stopped media write or zip), and since 0.2.4
+  their SQLite side files (`-wal`, `-shm`, `-journal`), once a collection is there.
 
 ## To test on a console
 
 SceNet and DNS through newlib; the TLS handshake's time on the Cortex-A9 (ring detects no NEON on
 the Vita and runs its plain ARM code; audit-afv-bridge N13); the VFS on the memory card (fsync's
 cost, a directory's sync through `sceIoDopen`, rename); a power cut during a full download's
-rename, and during a media file's (the recovery above); the peak heap and the stacks; the time of a
+rename, and during a media file's (the recovery above, and the time of its `quick_check` on a
+36 MB collection); the peak heap and the stacks; the time of a
 36 MB full download and its integrity check.
